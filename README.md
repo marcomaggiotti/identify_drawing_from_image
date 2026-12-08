@@ -15,6 +15,24 @@ Classical computer vision does the geometry, a **pluggable VLM** of your choice 
 
 *Classical CV pass only, no VLM: nested ovals (S#), heavy lines and connectors (C#), and text regions (T#) to be read.*
 
+## In short
+
+1. **Clean the page**: crop it out of the scanner frame, fix the rotation, binarise the ink and optionally drop paragraphs of prose.
+2. **Find the geometry** with classical CV (plus, as options, a YOLO detector trained on synthetic pages and an oval ensemble): the shapes, the lines and arrows between them, and where text is written.
+3. **Work out the structure**: what is nested in what, which text is inside or near which shape, and what each line end touches.
+4. **Ask a VLM** for an overall reading and merge it with the geometry. Any provider can be used, including none.
+5. **Read every text** with a local-first consensus: free local OCR first, then small and large local VLMs, then the cloud, moving up a tier only while engines disagree.
+6. **Verify**: the VLM checks a numbered overlay of the detections and corrects it.
+7. **Output** a JSON graph, an overlay image, DOT / Mermaid, a text description and a searchable index.
+
+The system learns in two loops: synthetic pages with exact ground truth train the detector and VLM, and transcriptions you correct in the Benchmark tab fine-tune the OCR engines.
+
+![workflow](docs/images/workflow.png)
+
+![architecture](docs/images/architecture.png)
+
+*The diagram sources are in [`docs/diagrams/`](docs/diagrams) as HTML. Edit them and re-render with any browser screenshot tool.*
+
 ---
 
 ## Architecture

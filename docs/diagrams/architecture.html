@@ -1,0 +1,105 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Architecture</title><link rel="stylesheet" href="style.css">
+<style>
+.layer { border-radius: 12px; padding: 12px 14px; margin-bottom: 0; }
+.layer > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: #52606d; margin-bottom: 8px; }
+.grid { display: grid; gap: 10px; }
+.g3 { grid-template-columns: repeat(3, 1fr); }
+.g4 { grid-template-columns: repeat(4, 1fr); }
+.down { text-align: center; color: #7b8794; font-size: 22px; line-height: 26px; height: 26px; }
+.wrap { display: grid; grid-template-columns: 1fr 300px; gap: 22px; }
+.side { display: flex; flex-direction: column; gap: 10px; }
+.side .box { flex: none; }
+.mono { font-family: Consolas, "SF Mono", monospace; font-size: 12px; color: #52606d; }
+.agents { display: grid; grid-template-columns: 1.6fr 1fr; gap: 10px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.chip { font-size: 12.5px; font-weight: 600; padding: 4px 9px; border-radius: 7px; background: #fff; border: 1px solid rgba(0,0,0,.15); }
+.bb { border: 2px solid #1f2933; background: #fffbe6; }
+.feedback { font-size: 12.5px; color: #007a7a; font-weight: 600; text-align: center; margin-top: 8px; }
+</style></head>
+<body>
+<h1>Architecture: agents on a shared blackboard, pluggable models underneath</h1>
+<div class="sub">Package <span class="mono">drawing_identifier/</span>. Arrows point from caller to callee. Every model is chosen in the config, per agent if needed.</div>
+
+<div class="wrap">
+<div>
+  <div class="layer" style="background:#f5f7fa">
+    <h2>Interfaces</h2>
+    <div class="grid g4">
+      <div class="box in"><b>Web UI</b><span>Analyze tab (VLM picker, detector, OCR mode) · Benchmark tab (engine comparison, corrections)</span><div class="mono">ui.py · ui_bench.py</div></div>
+      <div class="box in"><b>CLI <span class="mono">drawid</span></b><span>analyze · synth · train · transcribe · bench · tune-ovals · finetune-* · index / search</span><div class="mono">cli.py</div></div>
+      <div class="box in"><b>Python API</b><span><span class="mono">Orchestrator(cfg).analyze(img)</span></span></div>
+      <div class="box in"><b>Launchers</b><span>start.bat / start.sh: venv, install, open the UI</span></div>
+    </div>
+  </div>
+  <div class="down">↓</div>
+
+  <div class="layer" style="background:#fffdf0">
+    <h2>Orchestration</h2>
+    <div class="grid" style="grid-template-columns: 1fr 1.25fr;">
+      <div class="box pre"><b>Orchestrator</b><span><b style="display:inline;font-size:12.5px">pipeline</b> mode: a fixed agent order · <b style="display:inline;font-size:12.5px">planner</b> mode: a VLM chooses the next agent; agents can request re-runs</span><div class="mono">agents/orchestrator.py</div></div>
+      <div class="box bb"><b>Blackboard: DiagramGraph</b><span>shapes (type, polygon, depth, parent) · connections (endpoints, arrows) · texts (box, reading, consensus) · trace of every agent step</span><div class="mono">schema.py · agents/base.py</div></div>
+    </div>
+  </div>
+  <div class="down">↓</div>
+
+  <div class="layer" style="background:#f7fbf8">
+    <h2>Agents</h2>
+    <div class="agents">
+      <div class="box per"><b>Perception agents (geometry; run without a VLM)</b>
+        <div class="chips"><span class="chip">preprocess</span><span class="chip">triage</span><span class="chip">shapes</span><span class="chip">connections</span><span class="chip">text_layout</span><span class="chip">topology</span></div>
+        <div class="mono" style="margin-top:6px">agents/perception.py</div></div>
+      <div class="box vlm"><b>Reasoning agents (use VLMs / OCR)</b>
+        <div class="chips"><span class="chip">vlm_analyst</span><span class="chip">text_reader</span><span class="chip">verifier</span></div>
+        <div class="mono" style="margin-top:6px">agents/reasoning.py</div></div>
+    </div>
+  </div>
+  <div class="down">↓</div>
+
+  <div class="layer" style="background:#fafafa">
+    <h2>Services</h2>
+    <div class="grid g3">
+      <div class="box per"><b>vision/</b><ul>
+        <li>preprocess: page crop, rotation, binarisation</li>
+        <li>shapes: hole and merge detection, classification</li>
+        <li>oval_ensemble: 12-trace oval voting (tunable)</li>
+        <li>lines: skeleton tracing, line vs. cursive test</li>
+        <li>text_layout · topology · clean (prose removal)</li></ul></div>
+      <div class="box ocr"><b>transcription/</b><ul>
+        <li>engines: Tesseract, EasyOCR, TrOCR, SmolVLM, every VLM</li>
+        <li>consensus: tiered cascade, family votes, word fusion</li>
+        <li>bench: compare all engines on one segment</li>
+        <li>corrections · metrics (CER / WER)</li></ul></div>
+      <div class="box vlm"><b>vlm/</b><ul>
+        <li>registry: named profiles, <i>auto</i> picks the first available</li>
+        <li>backends: Anthropic · OpenAI · OpenAI-compatible (vLLM, LM Studio) · Gemini · Ollama · HuggingFace local · mock</li>
+        <li>base: robust JSON parsing of replies</li></ul></div>
+    </div>
+  </div>
+  <div class="down">↓</div>
+
+  <div class="layer" style="background:#f5f7fa">
+    <h2>Results</h2>
+    <div class="grid g3">
+      <div class="box out"><b>export/</b><span>overlay renderer · DOT · Mermaid · text description</span></div>
+      <div class="box out"><b>index.py</b><span>one search document per shape; local store or Qdrant; human corrections survive re-indexing</span></div>
+      <div class="box out"><b>evaluation.py</b><span>shape / connection / text metrics against ground truth; VLM comparison</span></div>
+    </div>
+  </div>
+</div>
+
+<div class="side">
+  <div class="box" style="border-color:#7b8794;background:#fff"><b>Configuration</b><span>config.py + resources/default.yaml: VLM profiles, per-agent VLMs, detector, OCR mode, consensus tiers. Override with a YAML file or UI controls. API keys only from the environment or <span class="mono">.env</span>.</span></div>
+  <div class="box trn"><b>synthetic/</b><span>handdraw primitives · handwriting fonts · scene generator with exact ground truth · exporters (YOLO, COCO, VLM JSONL, OCR crops)</span></div>
+  <div class="down">↓</div>
+  <div class="box trn"><b>training/</b><ul>
+    <li>yolo / local_detector: shape detector</li>
+    <li>finetune_vlm: LoRA on Qwen2.5-VL</li>
+    <li>finetune_tesseract · finetune_ocr (TrOCR, SmolVLM)</li></ul></div>
+  <div class="down">↓</div>
+  <div class="box trn"><b>Trained models</b><span>plug back in as config options: <span class="mono">detector: cv+yolo</span>, VLM profile <span class="mono">local-finetuned</span>, engines in <span class="mono">consensus.extra_engines</span></span></div>
+  <div class="feedback">↖ feeds the shapes agent, the VLM agents and the consensus</div>
+  <div class="box ocr" style="margin-top:6px"><b>Corrections</b><span>from the Benchmark tab → OCR dataset → training/</span></div>
+</div>
+</div>
+</body></html>
