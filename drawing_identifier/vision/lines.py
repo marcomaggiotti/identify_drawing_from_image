@@ -70,10 +70,8 @@ def _bfs_far(skel_pts: set, start):
     dist = {start: 0}
     prev = {start: None}
     q = deque([start])
-    last = start
     while q:
         p = q.popleft()
-        last = p
         for dx, dy in N8:
             n = (p[0] + dx, p[1] + dy)
             if n in skel_pts and n not in dist:

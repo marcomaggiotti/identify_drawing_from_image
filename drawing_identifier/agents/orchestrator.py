@@ -21,6 +21,7 @@ from ..vision.preprocess import load_image
 from ..vlm.base import VLMBackend
 from ..vlm.registry import VLMRegistry
 from ..workflow import Workflow, WorkflowError, agent_catalog, default_workflow
+from ..eg import egif_file
 from .base import Agent, AgentReport, AnalysisContext
 from .logic import ExistentialGraphAgent
 from .perception import (
@@ -92,7 +93,7 @@ class AnalysisResult:
         paths["mermaid"].write_text(to_mermaid(self.graph), encoding="utf-8")
         if self.graph.eg:
             paths["egif"] = out / f"{stem}.egif"
-            paths["egif"].write_text(f"{self.graph.eg['egif']}\n# {self.graph.eg['fol']}\n", encoding="utf-8")
+            paths["egif"].write_text(egif_file(self.graph.eg["egif"], self.graph.eg["fol"]), encoding="utf-8")
         md = [f"# {stem}", ""]
         if self.graph.summary:
             md += [f"> {self.graph.summary}", ""]

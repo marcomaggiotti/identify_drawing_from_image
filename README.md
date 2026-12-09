@@ -398,7 +398,7 @@ What the measurements say (in this container):
 
 ```
 drawing_identifier/
-  agents/        base (Agent, blackboard), perception agents, VLM agents, orchestrator (pipeline + planner)
+  agents/        base (Agent, blackboard), perception agents, VLM agents, logic (existential graphs), orchestrator (workflow / planner)
   vision/        preprocess, shapes, lines, text_layout, topology, geometry, oval_ensemble, clean
   vlm/           backends (anthropic, openai/compatible, gemini, ollama, hf, mock) + registry
   synthetic/     hand-drawing primitives, handwriting, scene generator, dataset exporters
@@ -408,10 +408,12 @@ drawing_identifier/
   index.py       per-shape search index (local store or Qdrant)
   evaluation.py  metrics, coordinate mapping, VLM benchmark
   prompts.py     prompts + the JSON contract shared by agents and fine-tuning data
-  cli.py, ui.py, ui_bench.py (Benchmark tab)
+  cli/           drawid commands, one module per group: analysis, evaluation, data, training
+  eg.py          existential-graph interpreter (EGIF + first-order logic)   workflow.py  editable agent workflow
+  ui.py, ui_bench.py (Benchmark tab), ui_workflow.py + resources/workflow_editor.* (Workflow tab)
 configs/example.yaml   examples/images   scripts/download_fonts.py   tests/
 ```
 
 ```bash
-pytest          # 67 tests (1 skipped without Tesseract training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
+pytest          # 80 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
 ```

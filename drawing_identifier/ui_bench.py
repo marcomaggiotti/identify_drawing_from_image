@@ -337,6 +337,139 @@ def load_example(name: str) -> np.ndarray | None:
 
 
 # ----------------------------------------------------------------- gradio wiring
+def _selection(img: np.ndarray, bx, by, ex, ey, rotation, pad) -> tuple[Box, np.ndarray]:
+    """The selected box (whole image when unset) and its upright, padded crop."""
+    box = clean_box(img, (bx, by, ex, ey)) or full_box(img)
+    return box, segment(img, box, rotation, pad)
+
+
+def _preset_of(which: str):
+    return lambda infos: preset(infos, which)
+
+
+class BenchCallbacks:
+    """Event handlers of the Benchmark tab; thin wrappers around the functions above."""
+
+    def __init__(self, gr, config_path: str | None = None):
+        self.gr = gr
+        self.config_path = config_path
+        # postponed annotations hide the event type from gradio, which injects it by annotation
+        type(self).on_click.__annotations__["evt"] = gr.SelectData
+
+    def _view(self, img, bx, by, ex, ey, r, p, regs, pts=None):
+        box = clean_box(img, (bx, by, ex, ey))
+        pending = pts[0] if pts and len(pts) == 1 else None
+        seg = segment(img, box, r, p) if img is not None else None
+        return render_page(img, box, regs, pending), seg, variant_gallery(seg)
+
+    def on_image(self, img):
+        b = full_box(img)
+        page_img, seg, g = self._view(img, *b, 0, 4, {})
+        return img, [], {}, self.gr.update(choices=[], value=None), *b, 0, page_img, seg, g
+
+    def on_example(self, name):
+        return load_example(name) if name else self.gr.update()
+
+    def on_sample(self, d, split, idx):
+        img, ref, msg = load_synthetic_sample(d, split, idx)
+        return (img if img is not None else self.gr.update()), ref, msg
+
+    def on_click(self, img, pts, bx, by, ex, ey, r, p, regs, evt):
+        if img is None or evt is None or evt.index is None:
+            return pts, bx, by, ex, ey, self.gr.update(), self.gr.update(), self.gr.update()
+        pts, box = click(img, pts, (evt.index[0], evt.index[1]))
+        if box is not None:
+            bx, by, ex, ey = box
+        page_img, seg, g = self._view(img, bx, by, ex, ey, r, p, regs, pts)
+        return pts, bx, by, ex, ey, page_img, seg, g
+
+    def on_box(self, img, bx, by, ex, ey, r, p, regs):
+        return self._view(img, bx, by, ex, ey, r, p, regs)
+
+    def on_whole(self, img, r, p, regs):
+        b = full_box(img)
+        return (*b, *self._view(img, *b, r, p, regs))
+
+    def on_detect(self, img):
+        if img is None:
+            return {}, self.gr.update(choices=[], value=None), self.gr.update(), "Upload an image first."
+        regs, rotation = detect_regions(img, self.config_path)
+        msg = f"{len(regs)} text region(s) found" + (f"; the page is rotated {rotation}° (segments are turned upright)" if rotation else "")
+        return regs, self.gr.update(choices=list(regs), value=None), render_page(img, None, regs), msg
+
+    def on_region(self, label, img, regs, p):
+        if not label or label not in (regs or {}):
+            return (self.gr.update(),) * 8
+        r = regs[label]
+        bx, by, ex, ey = r["box"]
+        page_img, seg, g = self._view(img, bx, by, ex, ey, r["rotation"], p, regs)
+        return bx, by, ex, ey, r["rotation"], page_img, seg, g
+
+    def on_refresh(self, spec):
+        cfg = load_config(self.config_path)
+        inf = engine_catalogue(cfg, spec)
+        extra = [i["id"] for i in inf if i["id"].startswith("vlm:") and i["available"] and i["id"][4:] in [s.strip() for s in (spec or "").split(",")]]
+        return inf, self.gr.update(choices=engine_choices(inf), value=preset(inf, "ready") + extra), unavailable_markdown(inf)
+
+    def on_compare(self, img, bx, by, ex, ey, r, p, eng, spec, vars_, ref, ma, ag, si, cs, rem, pe, sort_by):
+        if img is None:
+            return [], "Upload an image first.", "", [], None, {}
+        box, seg = _selection(img, bx, by, ex, ey, r, p)
+        params = consensus_params(ma, ag, si, cs, rem, pe)
+        cfg = load_config(self.config_path)
+        rows, cons, sel = compare(cfg, seg, eng, spec, vars_, ref, params)
+        target, label = (ref, "reference") if ref else ((cons.text if cons else "") or "", "consensus")
+        st = {"box": box, "consensus": cons.to_dict() if cons else None}
+        return (
+            table(rows, sort_by),
+            summary_markdown(rows, cons, ref, sel),
+            diff_panel(rows, target, label, sort_by),
+            [r_.__dict__ for r_ in rows],
+            export(rows, cons, None, ref, box) if rows else None,
+            st,
+        )
+
+    def on_cascade(self, img, bx, by, ex, ey, r, p, eng, spec, ref, ma, ag, si, cs, rem, pe, sort_by):
+        if img is None:
+            return "Upload an image first.", [], "", "", [], None
+        box, seg = _selection(img, bx, by, ex, ey, r, p)
+        params = consensus_params(ma, ag, si, cs, rem, pe)
+        cfg = load_config(self.config_path)
+        res, sel, plan_lines = cascade(cfg, seg, eng, spec, params)
+        if res is None:
+            return cascade_markdown(None, [], sel), [], "", "", [], None
+        rows = rows_from_cascade(res, ref, params)
+        target, label = (ref, "reference") if ref else (res.text, "cascade answer")
+        return (
+            cascade_markdown(res, plan_lines, sel),
+            table(rows, sort_by),
+            summary_markdown(rows, res, ref, sel),
+            diff_panel(rows, target, label, sort_by),
+            [r_.__dict__ for r_ in rows],
+            export(rows, None, res, ref, box),
+        )
+
+    def on_rescore(self, rows_d, ref, ma, ag, si, cs, rem, pe, sort_by, st):
+        rows = [BenchRow(**d) for d in (rows_d or [])]
+        if not rows:
+            return [], "Run a comparison first.", "", rows_d, None
+        params = consensus_params(ma, ag, si, cs, rem, pe)
+        rows = score_rows(rows, ref or None, params.case_sensitive, params)
+        cons = consensus_of_rows(rows, params)
+        target, label = (ref, "reference") if ref else (cons.text, "consensus")
+        box = (st or {}).get("box")
+        return table(rows, sort_by), summary_markdown(rows, cons, ref), diff_panel(rows, target, label, sort_by), [r_.__dict__ for r_ in rows], export(rows, cons, None, ref, box)
+
+    def on_save(self, img, bx, by, ex, ey, r, p, ref, folder, rows_d):
+        if img is None or not (ref or "").strip():
+            return "Select a segment and type the correct text in the reference box first."
+        box, seg = _selection(img, bx, by, ex, ey, r, p)
+        readings = {d["engine_id"]: d["text"] for d in (rows_d or []) if not d.get("error")}
+        rec = save_correction(folder or "data/corrections", np.ascontiguousarray(seg[:, :, ::-1]), ref, {"box": [round(v, 1) for v in box], "rotation": int(r or 0), "engine_readings": readings})
+        n = len(load_manifest(folder or "data/corrections"))
+        return f"Saved `{rec['file']}` = **{html.escape(rec['text'])}** — {n} correction(s) in `{folder}`."
+
+
 def build_benchmark_tab(gr, config_path: str | None = None) -> None:
     """Create the Benchmark tab inside the current ``gr.Blocks`` context."""
     base_cfg = load_config(config_path)
@@ -421,158 +554,37 @@ def build_benchmark_tab(gr, config_path: str | None = None) -> None:
                     result_table = gr.Dataframe(headers=COLUMNS, value=[], interactive=False, wrap=True, label="All readings")
                 files = gr.File(label="Download results", file_count="multiple")
 
-        # ---- callbacks (thin wrappers)
-        def _view(img, bx, by, ex, ey, r, p, regs, pts=None):
-            box = clean_box(img, (bx, by, ex, ey))
-            pending = pts[0] if pts and len(pts) == 1 else None
-            seg = segment(img, box, r, p) if img is not None else None
-            return render_page(img, box, regs, pending), seg, variant_gallery(seg)
-
-        def on_image(img):
-            b = full_box(img)
-            page_img, seg, g = _view(img, *b, 0, 4, {})
-            return img, [], {}, gr.update(choices=[], value=None), *b, 0, page_img, seg, g
-
-        def on_example(name):
-            return load_example(name) if name else gr.update()
-
-        def on_sample(d, split, idx):
-            img, ref, msg = load_synthetic_sample(d, split, idx)
-            return (img if img is not None else gr.update()), ref, msg
-
-        def on_click(img, pts, bx, by, ex, ey, r, p, regs, evt: gr.SelectData):
-            if img is None or evt is None or evt.index is None:
-                return pts, bx, by, ex, ey, gr.update(), gr.update(), gr.update()
-            pts, box = click(img, pts, (evt.index[0], evt.index[1]))
-            if box is not None:
-                bx, by, ex, ey = box
-            page_img, seg, g = _view(img, bx, by, ex, ey, r, p, regs, pts)
-            return pts, bx, by, ex, ey, page_img, seg, g
-
-        on_click.__annotations__["evt"] = gr.SelectData  # postponed annotations hide the type from gradio
-
-        def on_box(img, bx, by, ex, ey, r, p, regs):
-            return _view(img, bx, by, ex, ey, r, p, regs)
-
-        def on_whole(img, r, p, regs):
-            b = full_box(img)
-            return (*b, *_view(img, *b, r, p, regs))
-
-        def on_detect(img):
-            if img is None:
-                return {}, gr.update(choices=[], value=None), gr.update(), "Upload an image first."
-            regs, rotation = detect_regions(img, config_path)
-            msg = f"{len(regs)} text region(s) found" + (f"; the page is rotated {rotation}° (segments are turned upright)" if rotation else "")
-            return regs, gr.update(choices=list(regs), value=None), render_page(img, None, regs), msg
-
-        def on_region(label, img, regs, p):
-            if not label or label not in (regs or {}):
-                return (gr.update(),) * 8
-            r = regs[label]
-            bx, by, ex, ey = r["box"]
-            page_img, seg, g = _view(img, bx, by, ex, ey, r["rotation"], p, regs)
-            return bx, by, ex, ey, r["rotation"], page_img, seg, g
-
-        def on_preset(inf, which):
-            return preset(inf, which)
-
-        def on_refresh(spec):
-            cfg = load_config(config_path)
-            inf = engine_catalogue(cfg, spec)
-            extra = [i["id"] for i in inf if i["id"].startswith("vlm:") and i["available"] and i["id"][4:] in [s.strip() for s in (spec or "").split(",")]]
-            return inf, gr.update(choices=engine_choices(inf), value=preset(inf, "ready") + extra), unavailable_markdown(inf)
-
-        def on_compare(img, bx, by, ex, ey, r, p, eng, spec, vars_, ref, ma, ag, si, cs, rem, pe, sort_by):
-            if img is None:
-                return [], "Upload an image first.", "", [], None, {}
-            box = clean_box(img, (bx, by, ex, ey)) or full_box(img)
-            seg = segment(img, box, r, p)
-            params = consensus_params(ma, ag, si, cs, rem, pe)
-            cfg = load_config(config_path)
-            rows, cons, sel = compare(cfg, seg, eng, spec, vars_, ref, params)
-            target, label = (ref, "reference") if ref else ((cons.text, "consensus") if cons and cons.text else ("", "consensus"))
-            st = {"box": box, "consensus": cons.to_dict() if cons else None}
-            return (
-                table(rows, sort_by),
-                summary_markdown(rows, cons, ref, sel),
-                diff_panel(rows, target, label, sort_by),
-                [r_.__dict__ for r_ in rows],
-                export(rows, cons, None, ref, box) if rows else None,
-                st,
-            )
-
-        def on_cascade(img, bx, by, ex, ey, r, p, eng, spec, ref, ma, ag, si, cs, rem, pe, sort_by):
-            if img is None:
-                return "Upload an image first.", [], "", "", [], None
-            box = clean_box(img, (bx, by, ex, ey)) or full_box(img)
-            seg = segment(img, box, r, p)
-            params = consensus_params(ma, ag, si, cs, rem, pe)
-            cfg = load_config(config_path)
-            res, sel, plan_lines = cascade(cfg, seg, eng, spec, params)
-            if res is None:
-                return cascade_markdown(None, [], sel), [], "", "", [], None
-            rows = rows_from_cascade(res, ref, params)
-            target, label = (ref, "reference") if ref else (res.text, "cascade answer")
-            return (
-                cascade_markdown(res, plan_lines, sel),
-                table(rows, sort_by),
-                summary_markdown(rows, res, ref, sel),
-                diff_panel(rows, target, label, sort_by),
-                [r_.__dict__ for r_ in rows],
-                export(rows, None, res, ref, box),
-            )
-
-        def on_rescore(rows_d, ref, ma, ag, si, cs, rem, pe, sort_by, st):
-            rows = [BenchRow(**d) for d in (rows_d or [])]
-            if not rows:
-                return [], "Run a comparison first.", "", rows_d, None
-            params = consensus_params(ma, ag, si, cs, rem, pe)
-            rows = score_rows(rows, ref or None, params.case_sensitive, params)
-            cons = consensus_of_rows(rows, params)
-            target, label = (ref, "reference") if ref else (cons.text, "consensus")
-            box = (st or {}).get("box")
-            return table(rows, sort_by), summary_markdown(rows, cons, ref), diff_panel(rows, target, label, sort_by), [r_.__dict__ for r_ in rows], export(rows, cons, None, ref, box)
+        cb = BenchCallbacks(gr, config_path)
 
         coords = [x0, y0, x1, y1]
         views = [page, seg_view, gal]
-        src.change(on_image, [src], [orig, points, regions, region_dd, *coords, rot, page, seg_view, gal])
-        example.change(on_example, [example], [src])
-        ds_btn.click(on_sample, [ds_dir, ds_split, ds_index], [src, reference, ds_msg])
-        page.select(on_click, [orig, points, *coords, rot, pad, regions], [points, *coords, *views])
+        src.change(cb.on_image, [src], [orig, points, regions, region_dd, *coords, rot, page, seg_view, gal])
+        example.change(cb.on_example, [example], [src])
+        ds_btn.click(cb.on_sample, [ds_dir, ds_split, ds_index], [src, reference, ds_msg])
+        page.select(cb.on_click, [orig, points, *coords, rot, pad, regions], [points, *coords, *views])
         for comp in coords:
-            comp.input(on_box, [orig, *coords, rot, pad, regions], views)
-        rot.input(on_box, [orig, *coords, rot, pad, regions], views)
-        pad.release(on_box, [orig, *coords, rot, pad, regions], views)
-        whole_btn.click(on_whole, [orig, rot, pad, regions], [*coords, *views])
-        detect_btn.click(on_detect, [orig], [regions, region_dd, page, summary])
-        region_dd.input(on_region, [region_dd, orig, regions, pad], [*coords, rot, *views])
-        b_ready.click(lambda inf: on_preset(inf, "ready"), [infos], [engines_cb])
-        b_local.click(lambda inf: on_preset(inf, "local"), [infos], [engines_cb])
-        b_all.click(lambda inf: on_preset(inf, "all"), [infos], [engines_cb])
-        b_none.click(lambda inf: on_preset(inf, "none"), [infos], [engines_cb])
-        b_refresh.click(on_refresh, [custom], [infos, engines_cb, unavail_md])
+            comp.input(cb.on_box, [orig, *coords, rot, pad, regions], views)
+        rot.input(cb.on_box, [orig, *coords, rot, pad, regions], views)
+        pad.release(cb.on_box, [orig, *coords, rot, pad, regions], views)
+        whole_btn.click(cb.on_whole, [orig, rot, pad, regions], [*coords, *views])
+        detect_btn.click(cb.on_detect, [orig], [regions, region_dd, page, summary])
+        region_dd.input(cb.on_region, [region_dd, orig, regions, pad], [*coords, rot, *views])
+        for btn, which in ((b_ready, "ready"), (b_local, "local"), (b_all, "all"), (b_none, "none")):
+            btn.click(_preset_of(which), [infos], [engines_cb])
+        b_refresh.click(cb.on_refresh, [custom], [infos, engines_cb, unavail_md])
         settings = [min_agree, agreement, simil, case_cb, remote_cb, per_engine_cb]
         run_all.click(
-            on_compare,
+            cb.on_compare,
             [orig, *coords, rot, pad, engines_cb, custom, variants_cb, reference, *settings, sort_dd],
             [result_table, summary, diff_view, rows_state, files, last],
         )
         run_casc.click(
-            on_cascade,
+            cb.on_cascade,
             [orig, *coords, rot, pad, engines_cb, custom, reference, *settings, sort_dd],
             [casc_md, result_table, summary, diff_view, rows_state, files],
         )
-        def on_save(img, bx, by, ex, ey, r, p, ref, folder, rows_d):
-            if img is None or not (ref or "").strip():
-                return "Select a segment and type the correct text in the reference box first."
-            box = clean_box(img, (bx, by, ex, ey)) or full_box(img)
-            seg = segment(img, box, r, p)
-            readings = {d["engine_id"]: d["text"] for d in (rows_d or []) if not d.get("error")}
-            rec = save_correction(folder or "data/corrections", np.ascontiguousarray(seg[:, :, ::-1]), ref, {"box": [round(v, 1) for v in box], "rotation": int(r or 0), "engine_readings": readings})
-            n = len(load_manifest(folder or "data/corrections"))
-            return f"Saved `{rec['file']}` = **{html.escape(rec['text'])}** — {n} correction(s) in `{folder}`."
 
-        save_btn.click(on_save, [orig, *coords, rot, pad, reference, corr_dir, rows_state], [corr_msg])
-        rescore_btn.click(on_rescore, [rows_state, reference, *settings, sort_dd, last], [result_table, summary, diff_view, rows_state, files])
-        sort_dd.input(on_rescore, [rows_state, reference, *settings, sort_dd, last], [result_table, summary, diff_view, rows_state, files])
+        save_btn.click(cb.on_save, [orig, *coords, rot, pad, reference, corr_dir, rows_state], [corr_msg])
+        rescore_btn.click(cb.on_rescore, [rows_state, reference, *settings, sort_dd, last], [result_table, summary, diff_view, rows_state, files])
+        sort_dd.input(cb.on_rescore, [rows_state, reference, *settings, sort_dd, last], [result_table, summary, diff_view, rows_state, files])
 

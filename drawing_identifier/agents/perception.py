@@ -224,9 +224,8 @@ class ShapeDetectionAgent(Agent):
                 n += 1
         return n
 
-    def run(self, ctx: AnalysisContext, mode: str = "replace", relax: bool = False, **overrides: Any) -> AgentReport:
+    def _params(self, prep, relax: bool, overrides: dict[str, Any]) -> ShapeDetectorParams:
         cfg = self.config.shapes
-        prep = ctx.prep
         params = ShapeDetectorParams(
             stroke_width=prep.stroke_width,
             heavy_width=prep.heavy_width,
@@ -236,84 +235,90 @@ class ShapeDetectionAgent(Agent):
             keep_subregions=cfg.keep_subregions,
             max_merge=cfg.max_merge,
         )
-        relax = _flag(relax)
         if relax:
             params.min_shape_scale *= 0.7
             params.gap_close_scale *= 1.6
             params.bridge_gap_scale *= 1.5
             params.fit_threshold -= 0.04
-        shapes: list[Shape] = []
-        tokens = set(cfg.detector.split("+"))
-        if "cv" in tokens or (self._local_detector() is None and "spiral" not in tokens):
-            for c in detect_shapes(prep.ink, params):
-                x0, y0, x1, y1 = c.bbox_xyxy
-                attrs = {"fit_scores": c.fit.scores, **{k: v for k, v in c.fit.attributes.items()}}
-                shapes.append(
-                    Shape(
-                        id="",
-                        type=c.type,
-                        bbox=BBox.from_xyxy(x0, y0, x1, y1).round(),
-                        polygon=simplify(c.contour.tolist(), max(1.0, 0.6 * prep.stroke_width), closed=True),
-                        confidence=round(float(min(1.0, c.fit.score)), 3),
-                        source=["cv"],
-                        attributes=attrs,
-                    )
-                )
-        n_local = 0
-        det = self._local_detector()
-        if det is not None:
-            local = [d for d in det.detect(prep.image) if d["class"] in {t.value for t in ShapeType}]
-            n_local = len(local)
-            for d in local:
-                box = d["bbox"]
-                match = max(shapes, key=lambda s: _iou_xyxy(s.bbox.xyxy, box), default=None)
-                if match is not None and _iou_xyxy(match.bbox.xyxy, box) >= 0.5:
-                    if "yolo" not in match.source:
-                        match.source.append("yolo")
-                    if match.type in (ShapeType.REGION, ShapeType.POLYGON, ShapeType.UNKNOWN) or d["conf"] > match.confidence:
-                        match.attributes["cv_type"] = match.type.value
-                        match.type = ShapeType(d["class"])
-                    match.confidence = round(max(match.confidence, d["conf"]), 3)
-                else:
-                    poly = d.get("polygon") or []
-                    b = BBox.from_xyxy(*box)
-                    if len(poly) < 3:
-                        from ..prompts import bbox_polygon
+        return params
 
-                        poly = bbox_polygon(b, ShapeType(d["class"]))
-                    shapes.append(
-                        Shape(id="", type=ShapeType(d["class"]), bbox=b.round(), polygon=[tuple(p) for p in poly], confidence=round(d["conf"], 3), source=["yolo"])
-                    )
-        n_spiral = 0
-        if "spiral" in tokens:
-            n_spiral = self._fuse_spiral(prep, shapes)
-        g = ctx.graph
-        stale = None
+    @staticmethod
+    def _detect_cv(prep, params: ShapeDetectorParams) -> list[Shape]:
+        out = []
+        for c in detect_shapes(prep.ink, params):
+            out.append(
+                Shape(
+                    id="",
+                    type=c.type,
+                    bbox=BBox.from_xyxy(*c.bbox_xyxy).round(),
+                    polygon=simplify(c.contour.tolist(), max(1.0, 0.6 * prep.stroke_width), closed=True),
+                    confidence=round(float(min(1.0, c.fit.score)), 3),
+                    source=["cv"],
+                    attributes={"fit_scores": c.fit.scores, **c.fit.attributes},
+                )
+            )
+        return out
+
+    def _fuse_local(self, prep, shapes: list[Shape]) -> int:
+        """Detections of the trained detector confirm / retype a matching shape or are added."""
+        det = self._local_detector()
+        if det is None:
+            return 0
+        local = [d for d in det.detect(prep.image) if d["class"] in {t.value for t in ShapeType}]
+        for d in local:
+            box = d["bbox"]
+            match = max(shapes, key=lambda s: _iou_xyxy(s.bbox.xyxy, box), default=None)
+            if match is not None and _iou_xyxy(match.bbox.xyxy, box) >= 0.5:
+                if "yolo" not in match.source:
+                    match.source.append("yolo")
+                if match.type in (ShapeType.REGION, ShapeType.POLYGON, ShapeType.UNKNOWN) or d["conf"] > match.confidence:
+                    match.attributes["cv_type"] = match.type.value
+                    match.type = ShapeType(d["class"])
+                match.confidence = round(max(match.confidence, d["conf"]), 3)
+                continue
+            poly = d.get("polygon") or []
+            b = BBox.from_xyxy(*box)
+            if len(poly) < 3:
+                from ..prompts import bbox_polygon
+
+                poly = bbox_polygon(b, ShapeType(d["class"]))
+            shapes.append(Shape(id="", type=ShapeType(d["class"]), bbox=b.round(), polygon=[tuple(p) for p in poly], confidence=round(d["conf"], 3), source=["yolo"]))
+        return len(local)
+
+    @staticmethod
+    def _store(g, shapes: list[Shape], mode: str, relax: bool) -> str:
+        """Put the new shapes in the graph: ``merge`` adds only new outlines, ``replace`` swaps detector output."""
         if mode == "merge":
-            stale = ["topology", "verified"]  # existing connections/texts stay valid
             added = 0
             for s in shapes:
                 if all(_iou_xyxy(s.bbox.xyxy, o.bbox.xyxy) < 0.5 for o in g.shapes):
                     s.id = g.next_id("S")
                     g.shapes.append(s)
                     added += 1
-            summary = f"re-scan ({'relaxed' if relax else 'default'}) added {added} shape(s)"
-        else:
-            keep = [s for s in g.shapes if "cv" not in s.source and "yolo" not in s.source]
-            g.shapes = keep
-            for s in shapes:
-                s.id = g.next_id("S")
-                g.shapes.append(s)
-            summary = f"{len(shapes)} shape(s): " + ", ".join(
-                f"{n} {t}" for t, n in sorted(_count(s.type.value for s in shapes).items())
-            )
+            return f"re-scan ({'relaxed' if relax else 'default'}) added {added} shape(s)"
+        g.shapes = [s for s in g.shapes if "cv" not in s.source and "yolo" not in s.source]
+        for s in shapes:
+            s.id = g.next_id("S")
+            g.shapes.append(s)
+        return f"{len(shapes)} shape(s): " + ", ".join(f"{n} {t}" for t, n in sorted(_count(s.type.value for s in shapes).items()))
+
+    def run(self, ctx: AnalysisContext, mode: str = "replace", relax: bool = False, **overrides: Any) -> AgentReport:
+        prep = ctx.prep
+        relax = _flag(relax)
+        tokens = set(self.config.shapes.detector.split("+"))
+        shapes: list[Shape] = []
+        if "cv" in tokens or (self._local_detector() is None and "spiral" not in tokens):
+            shapes = self._detect_cv(prep, self._params(prep, relax, overrides))
+        n_local = self._fuse_local(prep, shapes)
+        n_spiral = self._fuse_spiral(prep, shapes) if "spiral" in tokens else 0
+        summary = self._store(ctx.graph, shapes, mode, relax)
         if n_local:
             summary += f" (local detector: {n_local} detections)"
         if "spiral" in tokens:
             summary += f" (oval ensemble: {n_spiral} added/confirmed)"
-        data: dict[str, Any] = {"n_shapes": len(g.shapes)}
-        if stale is not None:
-            data["invalidates"] = stale
+        data: dict[str, Any] = {"n_shapes": len(ctx.graph.shapes)}
+        if mode == "merge":
+            data["invalidates"] = ["topology", "verified"]  # existing connections/texts stay valid
         return AgentReport(self.name, summary, data)
 
 

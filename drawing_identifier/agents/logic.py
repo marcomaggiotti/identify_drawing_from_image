@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..eg import CUT_TYPES, interpret
+from ..eg import CUT_TYPES, interpret_with
 from .base import Agent, AgentReport, AnalysisContext
 
 
@@ -28,7 +28,7 @@ class ExistentialGraphAgent(Agent):
         if not (enabled or force):
             g.eg = None
             return AgentReport(self.name, "skipped: no cut on the page (eg.enabled: auto)", skipped=True)
-        eg = interpret(g, line_mode=cfg.line_mode, join_scale=cfg.join_scale, sheet_text=cfg.sheet_text, max_spot_words=cfg.max_spot_words)
+        eg = interpret_with(g, cfg)
         g.eg = eg.to_dict()
         errors = [i for i in eg.issues if i.severity == "error"]
         return AgentReport(

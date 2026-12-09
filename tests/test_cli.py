@@ -3,7 +3,7 @@ from drawing_identifier.cli import build_parser, main
 
 def test_parser_and_config(capsys):
     args = build_parser().parse_args(["analyze", "x.png", "--vlm", "ollama:qwen2.5vl:7b", "--agent-vlm", "verifier=claude", "--set", "shapes.fit_threshold=0.8"])
-    from drawing_identifier.cli import _config
+    from drawing_identifier.cli import config_from as _config
 
     cfg = _config(args)
     assert cfg.default_vlm == "ollama:qwen2.5vl:7b"
