@@ -770,6 +770,10 @@ def build_ground_truth(sc: SceneBuilder, M: np.ndarray, size: tuple[int, int], i
     build_relations(g, overlaps, touches)
     g.notes.append(f"synthetic: text_height={th:.1f}px stroke={sc.sw * scale:.2f}px two_page={sc.two_page} {info}")
     g.image.content_rotation = int(info.get("rotated", 0))
+    for s in g.shapes:
+        x0, y0, x1, y1 = s.bbox.xyxy
+        if x0 < -2 or y0 < -2 or x1 > g.image.width + 2 or y1 > g.image.height + 2:
+            s.attributes["clipped_by_page"] = True  # drawn partly off the page (p_edge_clip)
     if sc.shaded:
         for s in g.shapes:
             s.attributes["shaded_area"] = s.depth % 2 == 0  # the area just inside an even-depth cut is oddly enclosed

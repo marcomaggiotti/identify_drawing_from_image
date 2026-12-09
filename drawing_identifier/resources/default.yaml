@@ -76,6 +76,7 @@ orchestrator:
   mode: pipeline          # pipeline | planner (a VLM decides which agent runs next)
   max_steps: 20
   stop_if_not_drawing: false
+  workflow: null          # a workflow graph (JSON file) to run instead of the built-in order (UI: Workflow tab)
 
 preprocess:
   max_side: 1800
@@ -118,6 +119,14 @@ vlm_analyst:
 verifier:
   enabled: true
   max_rounds: 2
+
+# Peirce's existential graphs: cuts, spots, lines of identity -> EGIF + first-order logic
+eg:
+  enabled: auto           # auto = when the page has at least one closed curve; true | false
+  line_mode: auto         # heavy | all | auto (only heavy strokes when there are any)
+  join_scale: 4.0         # line ends closer than this many stroke widths form one ligature
+  sheet_text: attached    # attached | all: which texts outside every cut count as spots
+  max_spot_words: 4       # longer free text on the sheet is treated as prose
 
 # Consensus between transcription engines (text.ocr: consensus, `drawid transcribe --consensus`,
 # and the Benchmark tab of the UI). Engines are ordered local first, then by size and price;

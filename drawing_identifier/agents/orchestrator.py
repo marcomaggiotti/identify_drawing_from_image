@@ -20,7 +20,9 @@ from ..schema import DiagramGraph
 from ..vision.preprocess import load_image
 from ..vlm.base import VLMBackend
 from ..vlm.registry import VLMRegistry
+from ..workflow import Workflow, WorkflowError, agent_catalog, default_workflow
 from .base import Agent, AgentReport, AnalysisContext
+from .logic import ExistentialGraphAgent
 from .perception import (
     ConnectionAgent,
     PreprocessAgent,
@@ -43,20 +45,11 @@ AGENT_CLASSES: list[type[Agent]] = [
     VLMAnalystAgent,
     TextReaderAgent,
     VerifierAgent,
+    ExistentialGraphAgent,
 ]
 
-PIPELINE = [
-    "preprocess",
-    "triage",
-    "shapes",
-    "connections",
-    "text_layout",
-    "topology",
-    "vlm_analyst",
-    "topology",
-    "text_reader",
-    "topology",
-]
+# the built-in analysis order (the default workflow without the verification loop)
+PIPELINE = [n.agent for n in default_workflow().order() if n.agent != "verifier"]
 
 PLANNER_PARAMS = {
     "preprocess": {"rotation"},
@@ -97,6 +90,9 @@ class AnalysisResult:
         cv2.imwrite(str(paths["working"]), self.context.image)
         paths["dot"].write_text(to_dot(self.graph), encoding="utf-8")
         paths["mermaid"].write_text(to_mermaid(self.graph), encoding="utf-8")
+        if self.graph.eg:
+            paths["egif"] = out / f"{stem}.egif"
+            paths["egif"].write_text(f"{self.graph.eg['egif']}\n# {self.graph.eg['fol']}\n", encoding="utf-8")
         md = [f"# {stem}", ""]
         if self.graph.summary:
             md += [f"> {self.graph.summary}", ""]
@@ -148,6 +144,11 @@ class Orchestrator:
             backend = self.registry.for_agent(cls.name) if cls.uses_vlm else None
             self.agents[cls.name] = cls(self.config, backend)
         self.planner_vlm = self.registry.for_agent("planner")
+        wf = self.config.orchestrator.workflow
+        self.workflow = Workflow.parse(wf) if wf else default_workflow()
+        errors = [m for sev, m in self.workflow.validate(agent_catalog()) if sev == "error"]
+        if errors:
+            raise WorkflowError("invalid workflow: " + "; ".join(errors))
 
     # ------------------------------------------------------------------ public
     def describe_agents(self) -> list[str]:
@@ -182,23 +183,29 @@ class Orchestrator:
         return rep
 
     def _run_pipeline(self, ctx: AnalysisContext) -> None:
-        for name in PIPELINE:
+        """Run the workflow graph (the default one unless orchestrator.workflow is set)."""
+        for node in self.workflow.order():
             if "stop" in ctx.facts:
                 break
-            agent = self.agents[name]
+            if not node.enabled:
+                continue
+            if node.agent == "verifier":
+                self._verification_loop(ctx, node.params.get("max_rounds"))
+                continue
+            agent = self.agents[node.agent]
             if not agent.ready(ctx):
                 continue
             if not agent.can_run():
-                ctx.log(name, "skipped: no VLM configured" if agent.needs_vlm or agent.uses_vlm else "skipped")
+                ctx.log(node.agent, "skipped: no VLM configured" if agent.needs_vlm or agent.uses_vlm else "skipped")
                 continue
-            self._run(ctx, name)
-        self._verification_loop(ctx)
+            self._run(ctx, node.agent, **node.params)
 
-    def _verification_loop(self, ctx: AnalysisContext) -> None:
+    def _verification_loop(self, ctx: AnalysisContext, max_rounds: int | None = None) -> None:
         verifier = self.agents["verifier"]
         if "stop" in ctx.facts or not verifier.can_run() or not self.config.verifier.enabled:
             return
-        for _ in range(max(0, self.config.verifier.max_rounds)):
+        rounds = self.config.verifier.max_rounds if max_rounds is None else int(max_rounds)
+        for _ in range(max(0, rounds)):
             if not verifier.ready(ctx):
                 return
             self._run(ctx, "verifier")
@@ -296,6 +303,9 @@ class Orchestrator:
             if self.agents["topology"].ready(ctx):
                 self._run(ctx, "topology")
         g.renumber()
+        if g.eg is not None:
+            # the reading refers to shape/text ids and may predate the verifier: redo it on the final graph
+            self._run(ctx, "eg", force=True)
         if not g.summary and (g.shapes or g.texts):
             g.summary = describe(g).splitlines()[0]
         vlms = sorted({a.vlm.name for a in self.agents.values() if a.vlm is not None})

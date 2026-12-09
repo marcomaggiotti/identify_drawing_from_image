@@ -35,6 +35,8 @@ def _overrides(args) -> dict:
         set_dotted(o, "text.ocr", args.ocr)
     if getattr(args, "no_verify", False):
         set_dotted(o, "verifier.enabled", False)
+    if getattr(args, "workflow", None):
+        set_dotted(o, "orchestrator.workflow", args.workflow)
     for item in getattr(args, "set", None) or []:
         key, _, val = item.partition("=")
         set_dotted(o, key.strip(), yaml.safe_load(val))
@@ -57,6 +59,7 @@ def _add_common(p: argparse.ArgumentParser, vlm_multi: bool = False) -> None:
     p.add_argument("--weights", help="local detector weights (drawid train-detector)")
     p.add_argument("--ocr", help="how text is read: vlm | consensus | tesseract | easyocr | trocr | <engine id> | none")
     p.add_argument("--no-verify", action="store_true", help="skip the VLM verification loop")
+    p.add_argument("--workflow", help="workflow graph JSON (drawid workflow / the UI's Workflow tab) to run instead of the default order")
     p.add_argument("--set", action="append", metavar="KEY=VALUE", help="override any config value, e.g. shapes.fit_threshold=0.84")
 
 
@@ -78,9 +81,42 @@ def cmd_analyze(args) -> int:
         paths = res.save(args.out)
         st = res.graph.stats()
         print(f"{img.name}: {st['shapes']} shapes {st['shape_types']}, {st['connections']} connections, {st['texts']} texts ({st['texts_read']} read)")
+        if res.graph.eg:
+            print(f"  EGIF: {res.graph.eg['egif'] or '(empty sheet)'}\n  FOL:  {res.graph.eg['fol']}")
         if args.print:
             print(res.description())
         print("  -> " + ", ".join(f"{k}: {v}" for k, v in paths.items()))
+    return 0
+
+
+def cmd_workflow(args) -> int:
+    from .workflow import Workflow, default_workflow
+
+    wf = Workflow.parse(args.check) if args.check else default_workflow()
+    problems = wf.validate()
+    if args.out:
+        print(f"workflow written to {wf.save(args.out)}")
+    print(f"{wf.name}: {wf.run_order_text()}")
+    for sev, msg in problems:
+        print(f"  {sev}: {msg}")
+    return 1 if any(sev == "error" for sev, _ in problems) else 0
+
+
+def cmd_eg(args) -> int:
+    """Re-read saved analyses (JSON) as existential graphs, e.g. after correcting texts by hand."""
+    from .eg import describe, interpret
+    from .schema import DiagramGraph
+
+    cfg = _config(args).eg
+    for path in args.files:
+        g = DiagramGraph.from_json(Path(path).read_text(encoding="utf-8"))
+        eg = interpret(g, line_mode=args.lines or cfg.line_mode, join_scale=cfg.join_scale, sheet_text=cfg.sheet_text, max_spot_words=cfg.max_spot_words)
+        print(f"# {Path(path).name}\n")
+        print(describe(eg) + "\n")
+        if args.write:
+            g.eg = eg.to_dict()
+            Path(path).write_text(g.to_json(), encoding="utf-8")
+            Path(path).with_suffix(".egif").write_text(f"{eg.egif}\n# {eg.fol}\n", encoding="utf-8")
     return 0
 
 
@@ -599,6 +635,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--share", action="store_true")
     p.add_argument("--open", action="store_true", help="open the UI in the default browser")
     p.set_defaults(func=cmd_ui)
+
+    p = sub.add_parser("workflow", help="export the default workflow graph, or check one (--check file.json)")
+    p.add_argument("--out", help="write the workflow JSON here")
+    p.add_argument("--check", help="validate this workflow JSON instead of the default")
+    p.set_defaults(func=cmd_workflow)
+
+    p = sub.add_parser("eg", help="read saved analyses (JSON) as Peirce existential graphs: EGIF + first-order logic")
+    p.add_argument("files", nargs="+")
+    p.add_argument("--config")
+    p.add_argument("--lines", choices=["auto", "heavy", "all"], help="which connectors are lines of identity")
+    p.add_argument("--write", action="store_true", help="store the reading in the JSON and write a .egif file next to it")
+    p.add_argument("--set", action="append", metavar="KEY=VALUE")
+    p.set_defaults(func=cmd_eg)
 
     p = sub.add_parser("config", help="print the default configuration")
     p.set_defaults(func=cmd_config)

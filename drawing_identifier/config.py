@@ -35,6 +35,9 @@ class OrchestratorConfig(BaseModel):
     mode: str = "pipeline"
     max_steps: int = 20
     stop_if_not_drawing: bool = False
+    # pipeline mode: a workflow graph (JSON file path or inline dict) instead of the built-in order;
+    # edit it graphically in the UI's Workflow tab or export the default with `drawid workflow`
+    workflow: str | dict | None = None
 
 
 class PreprocessConfig(BaseModel):
@@ -100,6 +103,16 @@ class VerifierConfig(BaseModel):
     max_rounds: int = 2
 
 
+class EGConfig(BaseModel):
+    """Peirce's existential graphs: read the detected diagram as logic (EGIF + first-order)."""
+
+    enabled: str | bool = "auto"  # auto = when the page has at least one closed curve (cut)
+    line_mode: str = "auto"  # heavy | all | auto (heavy strokes when there are any)
+    join_scale: float = 4.0  # line ends this many stroke widths apart are one ligature
+    sheet_text: str = "attached"  # attached | all: which texts outside every cut are spots
+    max_spot_words: int = 4  # longer free text on the sheet is prose
+
+
 class AppConfig(BaseModel):
     default_vlm: str = "auto"
     auto_preference: list[str] = Field(default_factory=list)
@@ -113,6 +126,7 @@ class AppConfig(BaseModel):
     vlm_analyst: ToggleConfig = Field(default_factory=ToggleConfig)
     verifier: VerifierConfig = Field(default_factory=VerifierConfig)
     consensus: ConsensusConfig = Field(default_factory=ConsensusConfig)
+    eg: EGConfig = Field(default_factory=EGConfig)
 
     def vlm_for(self, agent: str) -> str:
         return self.agent_vlms.get(agent, self.default_vlm)

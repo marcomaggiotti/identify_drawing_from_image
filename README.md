@@ -205,6 +205,54 @@ Use it in the pipeline with `--ocr consensus`, or set `text.ocr: consensus`. Eac
 
 API keys are read from environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, or the profile's `api_key_env`). Never put keys in config files.
 
+## Peirce's existential graphs
+
+The last agent, `eg`, reads the finished diagram as one of Peirce's existential graphs and writes it out as logic:
+
+| Detected | Existential-graph meaning |
+|---|---|
+| page outside every closed curve | sheet of assertion |
+| closed curve (oval, box...) | cut: negation of what it encloses |
+| word in an area | spot (predicate); the points where lines touch it are its hooks, read left to right |
+| heavy line, including branches that join | line of identity (ligature): one individual |
+| outermost area a line reaches | where that individual is quantified |
+
+For a scroll drawn as "man" in an outer cut and "mortal" in an inner cut, with one heavy line between them, the output is:
+
+```
+EGIF: ~[ [*x] (man x) ~[ (mortal x) ] ]
+FOL:  ∀x (man(x) → mortal(x))
+```
+
+The result is stored in `graph.eg` (areas, spots, lines, issues), written to `<page>.egif`, and shown in the description and the UI. The rules of the notation also act as a checker. Overlapping cuts, empty cuts, unread spots and loose line ends are reported as issues, because they usually mean a detection error rather than a strange graph.
+
+* `drawid analyze page.jpg` prints the EGIF and the first-order formula.
+* `drawid eg out/page.json --write` re-reads a saved analysis, for example after correcting texts by hand.
+* Settings are in the `eg:` section of the config: which strokes count as lines of identity (`line_mode`), how far apart two line ends can be and still join, and which text on the sheet counts as a spot. Free sentences beside the figure are treated as prose.
+
+## Editing the workflow graphically
+
+The analysis is a graph of agents, and the **Workflow** tab shows it as boxes and arrows you edit with the mouse:
+
+* drag a step to move it;
+* drag from a step's right-hand dot onto another step to connect them ("runs after");
+* click a line to select it, and press Delete to remove the selection;
+* double-click a step to switch it on or off;
+* use "+ Add step" to add any agent, including a second `shapes` pass with `{"mode": "merge", "relax": true}`;
+* use the side panel to rename a step or set its parameters, with hints for each agent.
+
+Each change is checked straight away: the run order, cycles, unknown agents or parameters, and steps placed before what they need. **Analyse** (pipeline mode) runs the graph shown, and you can download it as JSON or load one.
+
+![workflow editor](docs/images/workflow_editor.png)
+
+From the command line:
+
+```bash
+drawid workflow --out my_flow.json                        # export the default graph
+drawid workflow --check my_flow.json                      # validate an edited one
+drawid analyze page.jpg --workflow my_flow.json           # or set orchestrator.workflow in the config
+```
+
 ## Synthetic training data
 
 <img src="docs/images/synthetic_0.jpg" width="49%"> <img src="docs/images/synthetic_1_gt.jpg" width="49%">

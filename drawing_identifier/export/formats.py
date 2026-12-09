@@ -111,4 +111,8 @@ def describe(g: DiagramGraph, max_items: int = 60) -> str:
     free = [t for t in g.texts if t.placement == TextPlacement.FREE and t.text]
     if free:
         out.append(f"Free text: {tx([t.id for t in free[:20]])}")
+    if g.eg:
+        out += ["", "Existential graph (EGIF):", "", "    " + (g.eg.get("egif") or "(empty sheet)"), "", "First-order logic:", "", "    " + g.eg.get("fol", "")]
+        issues = [i for i in g.eg.get("issues", []) if i["severity"] != "info"]
+        out += [f"- {i['severity']}: {i['message']}" for i in issues[:max_items]]
     return "\n".join(out)

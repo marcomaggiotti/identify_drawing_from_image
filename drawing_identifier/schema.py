@@ -217,6 +217,7 @@ class DiagramGraph(BaseModel):
     texts: list[TextItem] = Field(default_factory=list)
     relations: list[Relation] = Field(default_factory=list)
     summary: str | None = None
+    eg: dict[str, Any] | None = None  # existential-graph reading (eg.py): egif, fol, areas, spots, lines, issues
     notes: list[str] = Field(default_factory=list)
     trace: list[TraceEvent] = Field(default_factory=list)
     _id_floor: dict[str, int] = PrivateAttr(default_factory=dict)

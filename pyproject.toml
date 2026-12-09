@@ -50,7 +50,7 @@ drawid = "drawing_identifier.cli:main"
 include = ["drawing_identifier*"]
 
 [tool.setuptools.package-data]
-drawing_identifier = ["resources/*.yaml", "resources/*.txt"]
+drawing_identifier = ["resources/*.yaml", "resources/*.txt", "resources/*.js", "resources/*.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

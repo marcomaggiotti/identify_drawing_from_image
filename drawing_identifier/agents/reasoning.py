@@ -49,7 +49,7 @@ class TextReaderAgent(Agent):
     requires = ("text_regions",)
     provides = ("text_read",)
     uses_vlm = True
-    invalidates = ("verified",)
+    invalidates = ("verified", "eg")
 
     def can_run(self) -> bool:
         mode = self.config.text.ocr
