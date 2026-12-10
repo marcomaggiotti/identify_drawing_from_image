@@ -1,4 +1,4 @@
-"""Each VLM's interpretation of the whole picture, shown in the Analyse tab.
+"""Each VLM's interpretation of the whole picture, and the text-only blocks, shown in the Analyse tab.
 
 The ``vlm_analyst`` agent asks the VLM to read the full drawing at once; that answer is merged
 into the geometric detections. With ``default_vlm: auto`` (no model chosen) every other available
@@ -71,3 +71,15 @@ def vlm_overlays(image_rgb: np.ndarray | None, g: DiagramGraph) -> list[tuple[np
         if vg is not None:
             out.append((render_overlay(bgr, vg)[:, :, ::-1], r["model"] + (" (merged)" if r.get("merged") else "")))
     return out
+
+
+def text_blocks_markdown(g: DiagramGraph) -> str:
+    """The text-only blocks (``text_blocks`` agent) with what was read in them."""
+    if not g.text_blocks:
+        return "No text-only part found (or the `text_blocks` step is switched off in the Workflow tab)."
+    lines = [f"**{len(g.text_blocks)} text-only block(s)**: writing with no drawing in it (prose, formulas)."]
+    for b in g.text_blocks:
+        x0, y0, x1, y1 = b["bbox"]
+        read = f": {b['text']}" if b.get("text") else (" (not read yet: choose a text reader)" if b.get("text_ids") else "")
+        lines.append(f"- **{b['id']}** at ({x0}, {y0})–({x1}, {y1}){read}")
+    return "\n".join(lines)

@@ -57,6 +57,15 @@ def cmd_workflow(args) -> int:
     print(f"{wf.name}: {wf.run_order_text()}")
     for sev, msg in problems:
         print(f"  {sev}: {msg}")
+    if args.langgraph and not any(sev == "error" for sev, _ in problems):
+        from ..agents import Orchestrator, lc_graph
+        from ..config import load_config
+
+        ok, why = lc_graph.available()
+        if not ok:
+            print(f"LangGraph not installed: {why}")
+            return 1
+        print("\n" + lc_graph.mermaid(Orchestrator(load_config(overrides={"default_vlm": "none"})), wf))
     return 1 if any(sev == "error" for sev, _ in problems) else 0
 
 
@@ -137,6 +146,7 @@ def register(sub) -> None:
     p = sub.add_parser("workflow", help="export the default workflow graph, or check one (--check file.json)")
     p.add_argument("--out", help="write the workflow JSON here")
     p.add_argument("--check", help="validate this workflow JSON instead of the default")
+    p.add_argument("--langgraph", action="store_true", help="print the workflow as compiled by LangGraph (orchestrator.mode: langgraph), as Mermaid")
     p.set_defaults(func=cmd_workflow)
 
     p = sub.add_parser("clean", help="remove running prose, keep only the diagrams (writes *_clean.png)")

@@ -22,12 +22,14 @@ from ..vlm.base import VLMBackend
 from ..vlm.registry import VLMRegistry
 from ..workflow import Workflow, WorkflowError, agent_catalog, default_workflow
 from ..eg import egif_file
+from . import lc_graph
 from .base import Agent, AgentReport, AnalysisContext
 from .logic import ExistentialGraphAgent
 from .perception import (
     ConnectionAgent,
     PreprocessAgent,
     ShapeDetectionAgent,
+    TextBlocksAgent,
     TextLayoutAgent,
     TopologyAgent,
     TriageAgent,
@@ -47,6 +49,7 @@ AGENT_CLASSES: list[type[Agent]] = [
     TextReaderAgent,
     VerifierAgent,
     ExistentialGraphAgent,
+    TextBlocksAgent,
 ]
 
 # the built-in analysis order (the default workflow without the verification loop)
@@ -74,6 +77,18 @@ class AnalysisResult:
     def description(self) -> str:
         return describe(self.graph)
 
+    def text_only(self, frame: bool = True) -> np.ndarray:
+        """The prose of the page cut out onto blank paper (BGR, the corrected page geometry)."""
+        from ..vision.text_blocks import find_text_only, text_only_view
+
+        mask = self.context.artifacts.get("text_only_mask")
+        if mask is None:
+            prep = self.context.prep
+            if prep is None:
+                return np.full_like(self.context.image, 255)
+            mask = find_text_only(prep.image, prep.ink, prep.stroke_width, self.graph).mask
+        return text_only_view(self.context.image, mask, self.graph.text_blocks, frame=frame)
+
     def save(self, out_dir: str | Path, stem: str | None = None, include_trace: bool = True) -> dict[str, str]:
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
@@ -91,6 +106,9 @@ class AnalysisResult:
         cv2.imwrite(str(paths["working"]), self.context.image)
         paths["dot"].write_text(to_dot(self.graph), encoding="utf-8")
         paths["mermaid"].write_text(to_mermaid(self.graph), encoding="utf-8")
+        if self.graph.text_blocks:
+            paths["text_only"] = out / f"{stem}_text_only.png"
+            cv2.imwrite(str(paths["text_only"]), self.text_only())
         if self.graph.eg:
             paths["egif"] = out / f"{stem}.egif"
             paths["egif"].write_text(egif_file(self.graph.eg["egif"], self.graph.eg["fol"]), encoding="utf-8")
@@ -182,7 +200,14 @@ class Orchestrator:
             img = normalize_array(image)
         ctx = AnalysisContext(config=self.config, original=img, source=source)
         mode = (mode or self.config.orchestrator.mode).lower()
-        if mode == "planner" and self.planner_vlm is not None:
+        if mode == "langgraph":
+            ok, why = lc_graph.available()
+            if ok:
+                lc_graph.run(self, ctx, self.workflow)
+            else:
+                ctx.graph.notes.append(f"langgraph mode requested but LangGraph is not installed ({why}): used the fixed pipeline")
+                self._run_pipeline(ctx)
+        elif mode == "planner" and self.planner_vlm is not None:
             self._run_planner(ctx)
         else:
             if mode == "planner":
@@ -325,6 +350,8 @@ class Orchestrator:
         if g.eg is not None:
             # the reading refers to shape/text ids and may predate the verifier: redo it on the final graph
             self._run(ctx, "eg", force=True)
+        if "text_blocks" in ctx.facts or g.text_blocks:
+            self._run(ctx, "text_blocks")  # block ids refer to the renumbered text ids
         if not g.summary and (g.shapes or g.texts):
             g.summary = describe(g).splitlines()[0]
         vlms = sorted({a.vlm.name for a in self.agents.values() if a.vlm is not None})

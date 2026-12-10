@@ -7,7 +7,7 @@ rem API keys: put lines like  ANTHROPIC_API_KEY=sk-...  in a file named .env nex
 setlocal
 cd /d "%~dp0"
 
-set "EXTRAS=ui,ocr,anthropic,openai,gemini"
+set "EXTRAS=ui,ocr,anthropic,openai,gemini,langchain"
 if /i "%~1"=="full" set "EXTRAS=all"
 
 rem ---- Python 3.10+ -----------------------------------------------------------
