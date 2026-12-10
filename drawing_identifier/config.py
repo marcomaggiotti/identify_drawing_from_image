@@ -23,6 +23,11 @@ class VLMProfile(BaseModel):
     max_images_per_call: int = 8
     bbox_format: str = "xyxy_1000"  # xyxy_1000 | yxyx_1000 | xyxy_pixels
     timeout: float = 180.0
+    # consensus ordering: inferred from provider/model/base_url when left unset
+    local: bool | None = None  # runs on your own hardware (hf, ollama, localhost servers)
+    params_b: float | None = None  # model size in billions of parameters
+    cost_rank: float | None = None  # relative price: 0 free/local, 1 cheap ... 5 most expensive
+    weight: float | None = None  # vote weight in the consensus (default from the tier)
     extra: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -30,6 +35,9 @@ class OrchestratorConfig(BaseModel):
     mode: str = "pipeline"
     max_steps: int = 20
     stop_if_not_drawing: bool = False
+    # pipeline mode: a workflow graph (JSON file path or inline dict) instead of the built-in order;
+    # edit it graphically in the UI's Workflow tab or export the default with `drawid workflow`
+    workflow: str | dict | None = None
 
 
 class PreprocessConfig(BaseModel):
@@ -38,10 +46,15 @@ class PreprocessConfig(BaseModel):
     orientation: str | int = "auto"
     orientation_use_vlm: bool = True
     remove_rules: bool = True
+    clean_prose: bool = False  # drop running prose, keep only diagram ink (see vision/clean.py)
+    clean_reach: float = 0.012  # cleanliness <-> completeness (x page diagonal)
 
 
 class ShapesConfig(BaseModel):
-    detector: str = "cv"
+    detector: str = "cv"  # any "+" combination of cv, yolo, spiral (e.g. cv+spiral, cv+yolo+spiral)
+    spiral_policy: str | None = None  # tuned AggPolicy json from `drawid tune-ovals`
+    spiral_min_agree: int = 3  # traces that must agree before the ensemble adds / retypes a shape
+    spiral_families: str = "both"  # both | raw | clean
     weights: str | None = None
     yolo_conf: float = 0.35
     min_shape_scale: float = 7.0
@@ -58,11 +71,27 @@ class ConnectionsConfig(BaseModel):
 
 
 class TextConfig(BaseModel):
+    regions: str = "morph"  # morph (ink grouping) | craft (CRAFT word detector, needs easyocr)
     near_scale: float = 2.5
-    ocr: str = "vlm"
+    ocr: str = "vlm"  # vlm | consensus | tesseract | easyocr | trocr | <engine id> | none
     batch_size: int = 6
     crop_pad: int = 6
     max_items: int = 150
+
+
+class ConsensusConfig(BaseModel):
+    """Escalating consensus between transcription engines (cheap/local first, expensive last)."""
+
+    engines: list[str] | str = "auto"  # "auto" = every available engine, or a list of engine ids
+    min_agree: int = 2  # distinct engines that must agree
+    agreement: float = 0.6  # weighted share of the votes the winning answer needs
+    similarity: float = 0.85  # two readings agree when 1 - normalised edit distance >= this
+    case_sensitive: bool = True  # "A" and "a" are different labels in logic diagrams
+    allow_remote: bool = True  # False: never escalate to cloud models
+    max_tier: int = 5  # 0 local OCR, 1 local VLM <=4B, 2 local VLM >4B, 3 cheap cloud, 4 mid cloud, 5 top cloud
+    per_engine: bool = False  # escalate one engine at a time instead of a whole tier
+    include_mock: bool = False
+    extra_engines: list[str] = Field(default_factory=list)  # e.g. ["trocr:models/trocr-eg", "smolvlm:models/smolvlm-eg", "tesseract:psm7:eg@models/tessdata"]
 
 
 class ToggleConfig(BaseModel):
@@ -72,6 +101,16 @@ class ToggleConfig(BaseModel):
 class VerifierConfig(BaseModel):
     enabled: bool = True
     max_rounds: int = 2
+
+
+class EGConfig(BaseModel):
+    """Peirce's existential graphs: read the detected diagram as logic (EGIF + first-order)."""
+
+    enabled: str | bool = "auto"  # auto = when the page has at least one closed curve (cut)
+    line_mode: str = "auto"  # heavy | all | auto (heavy strokes when there are any)
+    join_scale: float = 4.0  # line ends this many stroke widths apart are one ligature
+    sheet_text: str = "attached"  # attached | all: which texts outside every cut are spots
+    max_spot_words: int = 4  # longer free text on the sheet is prose
 
 
 class AppConfig(BaseModel):
@@ -86,6 +125,8 @@ class AppConfig(BaseModel):
     text: TextConfig = Field(default_factory=TextConfig)
     vlm_analyst: ToggleConfig = Field(default_factory=ToggleConfig)
     verifier: VerifierConfig = Field(default_factory=VerifierConfig)
+    consensus: ConsensusConfig = Field(default_factory=ConsensusConfig)
+    eg: EGConfig = Field(default_factory=EGConfig)
 
     def vlm_for(self, agent: str) -> str:
         return self.agent_vlms.get(agent, self.default_vlm)
@@ -108,7 +149,7 @@ def _deep_merge(base: dict, override: dict, _key: str | None = None) -> dict:
 
 
 def default_config_dict() -> dict:
-    text = resources.files("drawing_identifier").joinpath("resources/default.yaml").read_text()
+    text = resources.files("drawing_identifier").joinpath("resources/default.yaml").read_text(encoding="utf-8")
     return yaml.safe_load(text)
 
 

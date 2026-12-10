@@ -18,14 +18,17 @@ vlms:
     provider: anthropic
     model: claude-opus-5-5
     api_key_env: ANTHROPIC_API_KEY
+    cost_rank: 5
   claude-sonnet:
     provider: anthropic
     model: claude-sonnet-5-5
     api_key_env: ANTHROPIC_API_KEY
+    cost_rank: 3
   claude-haiku:
     provider: anthropic
     model: claude-haiku-4-5-20251001
     api_key_env: ANTHROPIC_API_KEY
+    cost_rank: 1
   gpt:
     provider: openai
     model: gpt-5
@@ -35,6 +38,10 @@ vlms:
     provider: gemini
     model: gemini-2.5-flash
     api_key_env: GEMINI_API_KEY
+  ollama-qwen-small:
+    provider: ollama
+    model: qwen2.5vl:3b
+    base_url: http://localhost:11434
   ollama-qwen:
     provider: ollama
     model: qwen2.5vl:7b
@@ -44,6 +51,7 @@ vlms:
     model: llama3.2-vision
     base_url: http://localhost:11434
     max_images_per_call: 1
+    params_b: 11
   vllm-qwen:
     provider: openai_compatible
     model: Qwen/Qwen2.5-VL-7B-Instruct
@@ -68,6 +76,7 @@ orchestrator:
   mode: pipeline          # pipeline | planner (a VLM decides which agent runs next)
   max_steps: 20
   stop_if_not_drawing: false
+  workflow: null          # a workflow graph (JSON file) to run instead of the built-in order (UI: Workflow tab)
 
 preprocess:
   max_side: 1800
@@ -75,9 +84,14 @@ preprocess:
   orientation: auto       # auto | none | 0 | 90 | 180 | 270 (clockwise)
   orientation_use_vlm: true
   remove_rules: true
+  clean_prose: false      # true: drop running prose, keep only the diagrams' ink (`drawid clean`)
+  clean_reach: 0.012      # larger keeps more words attached to a figure, but may grab prose
 
 shapes:
-  detector: cv            # cv | yolo | cv+yolo
+  detector: cv            # "+" combination of cv, yolo, spiral (oval ensemble), e.g. cv+spiral
+  spiral_policy: null     # tuned ensemble policy from `drawid tune-ovals`
+  spiral_min_agree: 3
+  spiral_families: both   # both | raw | clean
   weights: null           # path to YOLO weights trained with `drawid train-detector`
   yolo_conf: 0.35
   min_shape_scale: 7.0    # min shape size in stroke widths
@@ -92,8 +106,9 @@ connections:
   attach_scale: 3.0       # endpoint attachment tolerance in stroke widths
 
 text:
+  regions: morph          # morph | craft (CRAFT word detector via easyocr; better on joined cursive)
   near_scale: 2.5         # "near" distance in text heights
-  ocr: vlm                # vlm | trocr | tesseract | none
+  ocr: vlm                # vlm | consensus | trocr | tesseract | easyocr | none
   batch_size: 6           # crops per VLM call (sheet mode for single-image VLMs)
   crop_pad: 6
   max_items: 150          # cap on text regions read per image (shape labels first)
@@ -104,3 +119,24 @@ vlm_analyst:
 verifier:
   enabled: true
   max_rounds: 2
+
+# Peirce's existential graphs: cuts, spots, lines of identity -> EGIF + first-order logic
+eg:
+  enabled: auto           # auto = when the page has at least one closed curve; true | false
+  line_mode: auto         # heavy | all | auto (only heavy strokes when there are any)
+  join_scale: 4.0         # line ends closer than this many stroke widths form one ligature
+  sheet_text: attached    # attached | all: which texts outside every cut count as spots
+  max_spot_words: 4       # longer free text on the sheet is treated as prose
+
+# Consensus between transcription engines (text.ocr: consensus, `drawid transcribe --consensus`,
+# and the Benchmark tab of the UI). Engines are ordered local first, then by size and price;
+# the next (bigger / more expensive) tier is only called when the cheaper ones disagree.
+consensus:
+  engines: auto           # auto = every available engine; or ids, e.g. [tesseract:psm7, easyocr, vlm:ollama-qwen, vlm:claude-haiku, vlm:claude]
+  min_agree: 2            # distinct engines that must agree
+  agreement: 0.6          # weighted share of the votes the winning reading needs
+  similarity: 0.85        # readings agree when 1 - normalised edit distance >= this
+  case_sensitive: true
+  allow_remote: true      # false = never escalate to cloud models
+  max_tier: 5             # 0 local OCR, 1 local VLM <=4B, 2 local VLM >4B, 3 cheap cloud, 4 mid cloud, 5 top cloud
+  per_engine: false       # true = add one engine at a time instead of a whole tier

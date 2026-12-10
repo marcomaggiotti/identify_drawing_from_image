@@ -21,7 +21,8 @@ def test_ground_truth_is_consistent():
         assert g.image.width == w and g.image.height == h
         for s in g.shapes:
             x0, y0, x1, y1 = s.bbox.xyxy
-            assert -2 <= x0 and x1 <= w + 2 and -2 <= y0 and y1 <= h + 2
+            off_page = not (-2 <= x0 and x1 <= w + 2 and -2 <= y0 and y1 <= h + 2)
+            assert off_page == bool(s.attributes.get("clipped_by_page"))  # only flagged cuts leave the page
             if s.parent_id:
                 parent = g.shape(s.parent_id)
                 assert fraction_inside(s.polygon, as_contour(parent.polygon)) > 0.95

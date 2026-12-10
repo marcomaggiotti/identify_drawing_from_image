@@ -27,7 +27,7 @@ class PreprocessAgent(Agent):
     description = "Crop the page from the scanner frame, fix orientation (asks the VLM when unsure), flatten the background and binarise the ink."
     provides = ("preprocessed",)
     uses_vlm = True
-    invalidates = ("triaged", "shapes", "connections", "text_regions", "topology", "vlm_analysis", "text_read", "verified")
+    invalidates = ("triaged", "shapes", "connections", "text_regions", "topology", "vlm_analysis", "text_read", "verified", "eg")
 
     def run(self, ctx: AnalysisContext, rotation: int | None = None, **_: Any) -> AgentReport:
         cfg = self.config.preprocess
@@ -49,6 +49,13 @@ class PreprocessAgent(Agent):
                 how = "vlm"
             elif choice == 0:
                 how = "classical+vlm"
+        if cfg.clean_prose:
+            from ..vision.clean import CleanParams, keep_mask
+
+            keep, _ = keep_mask(prep.ink, prep.image, prep.stroke_width, CleanParams(reach_frac=cfg.clean_reach))
+            removed = 1.0 - keep.sum() / max(1, prep.ink.sum())
+            prep.ink = prep.ink & keep
+            prep.notes.append(f"prose cleaning removed {removed:.0%} of the ink")
         ctx.prep = prep
         h, w = prep.ink.shape
         ow, oh = prep.original_size
@@ -157,7 +164,7 @@ class ShapeDetectionAgent(Agent):
     description = "Find closed hand-drawn shapes and classify them (ellipse, circle, rectangle, rounded rectangle, triangle, diamond, polygon, irregular region) with classical CV and, if configured, the locally trained detector."
     requires = ("preprocessed",)
     provides = ("shapes",)
-    invalidates = ("connections", "text_regions", "topology", "verified")
+    invalidates = ("connections", "text_regions", "topology", "verified", "eg")
 
     def __init__(self, config, vlm=None):
         super().__init__(config, vlm)
@@ -173,9 +180,52 @@ class ShapeDetectionAgent(Agent):
             self._local = LocalDetector(cfg.weights, conf=cfg.yolo_conf)
         return self._local
 
-    def run(self, ctx: AnalysisContext, mode: str = "replace", relax: bool = False, **overrides: Any) -> AgentReport:
+    def _fuse_spiral(self, prep, shapes: list[Shape]) -> int:
+        """Second, independent witness: the ensemble oval detector (many diverse traces + consensus).
+
+        A strongly agreed ellipse confirms (retypes) an irregular region it matches, or is added
+        when the main detector missed that outline entirely (open / gappy cuts)."""
+        from ..vision.oval_ensemble import AggPolicy, detect_ovals
+
         cfg = self.config.shapes
-        prep = ctx.prep
+        pol = AggPolicy.load(cfg.spiral_policy) if cfg.spiral_policy else AggPolicy()
+        res = detect_ovals(prep.image, pol, cfg.spiral_families)
+        n = 0
+        for d in res.detections:
+            strong = d.agreement >= cfg.spiral_min_agree and (len(d.families) > 1 or cfg.spiral_families != "both")
+            best, best_iou = None, 0.0
+            for s in shapes:
+                iou = _ellipse_shape_iou(d, s, prep.ink.shape)
+                if iou > best_iou:
+                    best, best_iou = s, iou
+            if best is not None and best_iou >= 0.6:
+                if "spiral" not in best.source:
+                    best.source.append("spiral")
+                best.attributes["spiral_agreement"] = d.agreement
+                if best.type == ShapeType.REGION and strong:
+                    best.attributes["cv_type"] = best.type.value
+                    best.type = ShapeType.ELLIPSE if min(d.axes) / max(d.axes) < 0.85 else ShapeType.CIRCLE
+                    n += 1
+                best.confidence = round(min(1.0, best.confidence + 0.1), 3)
+            elif strong and best_iou < 0.3:
+                poly = d.polygon(72)
+                st = ShapeType.ELLIPSE if min(d.axes) / max(d.axes) < 0.85 else ShapeType.CIRCLE
+                shapes.append(
+                    Shape(
+                        id="",
+                        type=st,
+                        bbox=BBox.from_points(poly).round(),
+                        polygon=poly,
+                        confidence=round(float(d.confidence), 3),
+                        source=["spiral"],
+                        attributes={"spiral_agreement": d.agreement, "families": d.families, "boundary_support": d.bsupport},
+                    )
+                )
+                n += 1
+        return n
+
+    def _params(self, prep, relax: bool, overrides: dict[str, Any]) -> ShapeDetectorParams:
+        cfg = self.config.shapes
         params = ShapeDetectorParams(
             stroke_width=prep.stroke_width,
             heavy_width=prep.heavy_width,
@@ -185,79 +235,107 @@ class ShapeDetectionAgent(Agent):
             keep_subregions=cfg.keep_subregions,
             max_merge=cfg.max_merge,
         )
-        relax = _flag(relax)
         if relax:
             params.min_shape_scale *= 0.7
             params.gap_close_scale *= 1.6
             params.bridge_gap_scale *= 1.5
             params.fit_threshold -= 0.04
-        shapes: list[Shape] = []
-        if cfg.detector in ("cv", "cv+yolo") or self._local_detector() is None:
-            for c in detect_shapes(prep.ink, params):
-                x0, y0, x1, y1 = c.bbox_xyxy
-                attrs = {"fit_scores": c.fit.scores, **{k: v for k, v in c.fit.attributes.items()}}
-                shapes.append(
-                    Shape(
-                        id="",
-                        type=c.type,
-                        bbox=BBox.from_xyxy(x0, y0, x1, y1).round(),
-                        polygon=simplify(c.contour.tolist(), max(1.0, 0.6 * prep.stroke_width), closed=True),
-                        confidence=round(float(min(1.0, c.fit.score)), 3),
-                        source=["cv"],
-                        attributes=attrs,
-                    )
-                )
-        n_local = 0
-        det = self._local_detector()
-        if det is not None:
-            local = [d for d in det.detect(prep.image) if d["class"] in {t.value for t in ShapeType}]
-            n_local = len(local)
-            for d in local:
-                box = d["bbox"]
-                match = max(shapes, key=lambda s: _iou_xyxy(s.bbox.xyxy, box), default=None)
-                if match is not None and _iou_xyxy(match.bbox.xyxy, box) >= 0.5:
-                    if "yolo" not in match.source:
-                        match.source.append("yolo")
-                    if match.type in (ShapeType.REGION, ShapeType.POLYGON, ShapeType.UNKNOWN) or d["conf"] > match.confidence:
-                        match.attributes["cv_type"] = match.type.value
-                        match.type = ShapeType(d["class"])
-                    match.confidence = round(max(match.confidence, d["conf"]), 3)
-                else:
-                    poly = d.get("polygon") or []
-                    b = BBox.from_xyxy(*box)
-                    if len(poly) < 3:
-                        from ..prompts import bbox_polygon
+        return params
 
-                        poly = bbox_polygon(b, ShapeType(d["class"]))
-                    shapes.append(
-                        Shape(id="", type=ShapeType(d["class"]), bbox=b.round(), polygon=[tuple(p) for p in poly], confidence=round(d["conf"], 3), source=["yolo"])
-                    )
-        g = ctx.graph
-        stale = None
+    @staticmethod
+    def _detect_cv(prep, params: ShapeDetectorParams) -> list[Shape]:
+        out = []
+        for c in detect_shapes(prep.ink, params):
+            out.append(
+                Shape(
+                    id="",
+                    type=c.type,
+                    bbox=BBox.from_xyxy(*c.bbox_xyxy).round(),
+                    polygon=simplify(c.contour.tolist(), max(1.0, 0.6 * prep.stroke_width), closed=True),
+                    confidence=round(float(min(1.0, c.fit.score)), 3),
+                    source=["cv"],
+                    attributes={"fit_scores": c.fit.scores, **c.fit.attributes},
+                )
+            )
+        return out
+
+    def _fuse_local(self, prep, shapes: list[Shape]) -> int:
+        """Detections of the trained detector confirm / retype a matching shape or are added."""
+        det = self._local_detector()
+        if det is None:
+            return 0
+        local = [d for d in det.detect(prep.image) if d["class"] in {t.value for t in ShapeType}]
+        for d in local:
+            box = d["bbox"]
+            match = max(shapes, key=lambda s: _iou_xyxy(s.bbox.xyxy, box), default=None)
+            if match is not None and _iou_xyxy(match.bbox.xyxy, box) >= 0.5:
+                if "yolo" not in match.source:
+                    match.source.append("yolo")
+                if match.type in (ShapeType.REGION, ShapeType.POLYGON, ShapeType.UNKNOWN) or d["conf"] > match.confidence:
+                    match.attributes["cv_type"] = match.type.value
+                    match.type = ShapeType(d["class"])
+                match.confidence = round(max(match.confidence, d["conf"]), 3)
+                continue
+            poly = d.get("polygon") or []
+            b = BBox.from_xyxy(*box)
+            if len(poly) < 3:
+                from ..prompts import bbox_polygon
+
+                poly = bbox_polygon(b, ShapeType(d["class"]))
+            shapes.append(Shape(id="", type=ShapeType(d["class"]), bbox=b.round(), polygon=[tuple(p) for p in poly], confidence=round(d["conf"], 3), source=["yolo"]))
+        return len(local)
+
+    @staticmethod
+    def _store(g, shapes: list[Shape], mode: str, relax: bool) -> str:
+        """Put the new shapes in the graph: ``merge`` adds only new outlines, ``replace`` swaps detector output."""
         if mode == "merge":
-            stale = ["topology", "verified"]  # existing connections/texts stay valid
             added = 0
             for s in shapes:
                 if all(_iou_xyxy(s.bbox.xyxy, o.bbox.xyxy) < 0.5 for o in g.shapes):
                     s.id = g.next_id("S")
                     g.shapes.append(s)
                     added += 1
-            summary = f"re-scan ({'relaxed' if relax else 'default'}) added {added} shape(s)"
-        else:
-            keep = [s for s in g.shapes if "cv" not in s.source and "yolo" not in s.source]
-            g.shapes = keep
-            for s in shapes:
-                s.id = g.next_id("S")
-                g.shapes.append(s)
-            summary = f"{len(shapes)} shape(s): " + ", ".join(
-                f"{n} {t}" for t, n in sorted(_count(s.type.value for s in shapes).items())
-            )
+            return f"re-scan ({'relaxed' if relax else 'default'}) added {added} shape(s)"
+        g.shapes = [s for s in g.shapes if "cv" not in s.source and "yolo" not in s.source]
+        for s in shapes:
+            s.id = g.next_id("S")
+            g.shapes.append(s)
+        return f"{len(shapes)} shape(s): " + ", ".join(f"{n} {t}" for t, n in sorted(_count(s.type.value for s in shapes).items()))
+
+    def run(self, ctx: AnalysisContext, mode: str = "replace", relax: bool = False, **overrides: Any) -> AgentReport:
+        prep = ctx.prep
+        relax = _flag(relax)
+        tokens = set(self.config.shapes.detector.split("+"))
+        shapes: list[Shape] = []
+        if "cv" in tokens or (self._local_detector() is None and "spiral" not in tokens):
+            shapes = self._detect_cv(prep, self._params(prep, relax, overrides))
+        n_local = self._fuse_local(prep, shapes)
+        n_spiral = self._fuse_spiral(prep, shapes) if "spiral" in tokens else 0
+        summary = self._store(ctx.graph, shapes, mode, relax)
         if n_local:
             summary += f" (local detector: {n_local} detections)"
-        data: dict[str, Any] = {"n_shapes": len(g.shapes)}
-        if stale is not None:
-            data["invalidates"] = stale
+        if "spiral" in tokens:
+            summary += f" (oval ensemble: {n_spiral} added/confirmed)"
+        data: dict[str, Any] = {"n_shapes": len(ctx.graph.shapes)}
+        if mode == "merge":
+            data["invalidates"] = ["topology", "verified"]  # existing connections/texts stay valid
         return AgentReport(self.name, summary, data)
+
+
+def _ellipse_shape_iou(det, s: Shape, shape_hw) -> float:
+    """Mask IoU between an ensemble ellipse and a shape polygon (on a small raster)."""
+    from ..vision.geometry import mask_iou, rasterize_polygon
+
+    x0, y0, x1, y1 = s.bbox.xyxy
+    dx0 = det.center[0] - max(det.axes) / 2
+    dy0 = det.center[1] - max(det.axes) / 2
+    ox, oy = min(x0, dx0) - 2, min(y0, dy0) - 2
+    span = max(x1, det.center[0] + max(det.axes) / 2) - ox + 4, max(y1, det.center[1] + max(det.axes) / 2) - oy + 4
+    sc = 128.0 / max(span)
+    shp = (int(span[1] * sc) + 2, int(span[0] * sc) + 2)
+    a = rasterize_polygon(det.polygon(48), shp, (ox, oy), sc)
+    b = rasterize_polygon(s.polygon, shp, (ox, oy), sc)
+    return mask_iou(a, b)
 
 
 def _num(v: Any, default: float, lo: float, hi: float) -> float:
@@ -288,7 +366,7 @@ class ConnectionAgent(Agent):
     description = "Trace lines, arrows and heavy lines of identity between shapes and labels (erasing outlines first, re-joining lines cut at outlines)."
     requires = ("shapes",)
     provides = ("connections",)
-    invalidates = ("text_regions", "topology", "verified")
+    invalidates = ("text_regions", "topology", "verified", "eg")
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
         prep = ctx.prep
@@ -335,7 +413,7 @@ class TextLayoutAgent(Agent):
     description = "Group the remaining ink into words / text lines and locate them (does not read them)."
     requires = ("connections",)
     provides = ("text_regions",)
-    invalidates = ("text_read", "topology", "verified")
+    invalidates = ("text_read", "topology", "verified", "eg")
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
         text_mask = ctx.artifacts.get("text_mask")
@@ -343,6 +421,17 @@ class TextLayoutAgent(Agent):
             text_mask = ctx.prep.ink
         blobs, th = group_text(text_mask, ctx.artifacts.get("ring"), ctx.prep.stroke_width)
         ctx.text_height = th
+        method = "ink grouping"
+        if self.config.text.regions == "craft":
+            from ..vision.text_layout import TextBlob, craft_regions
+
+            try:
+                boxes = craft_regions(ctx.prep.image)
+                blobs = [TextBlob(b, int(text_mask[b[1] : b[3], b[0] : b[2]].sum()), 1) for b in boxes]
+                blobs = [b for b in blobs if b.ink_pixels > 0]  # boxes over erased outlines / connectors only
+                method = "CRAFT"
+            except Exception as e:  # missing easyocr / weights: keep the morphological regions
+                ctx.graph.notes.append(f"CRAFT text regions unavailable ({e.__class__.__name__}); used ink grouping")
         g = ctx.graph
         previous = [t for t in g.texts if "cv" in t.source]
         g.texts = [t for t in g.texts if "cv" not in t.source]
@@ -358,7 +447,7 @@ class TextLayoutAgent(Agent):
             if old is not None and old.text and old.bbox.iou(box) > 0.6:
                 item.text, item.confidence, item.crossed_out, item.source = old.text, old.confidence, old.crossed_out, list(old.source)
             g.texts.append(item)
-        return AgentReport(self.name, f"{len(blobs)} text region(s), text height ~{th:.0f}px", {"n_texts": len(blobs), "text_height": th})
+        return AgentReport(self.name, f"{len(blobs)} text region(s) by {method}, text height ~{th:.0f}px", {"n_texts": len(blobs), "text_height": th})
 
 
 # --------------------------------------------------------------------------- topology
@@ -367,6 +456,7 @@ class TopologyAgent(Agent):
     description = "Compute nesting (which shape contains which), overlaps/touching shapes, which text is inside/near which shape, and what each line end is attached to."
     requires = ("shapes",)
     provides = ("topology",)
+    invalidates = ("eg",)  # the existential-graph reading is built on the topology
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
         update_topology(

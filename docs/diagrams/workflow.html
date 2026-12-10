@@ -1,0 +1,85 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Workflow</title><link rel="stylesheet" href="style.css">
+<style>
+.row { display: grid; align-items: stretch; gap: 0; }
+.r1 { grid-template-columns: 200px 40px 270px 40px 230px 40px 330px 40px 1fr; }
+.r2 { grid-template-columns: 40px 1fr 40px 1.2fr 40px 1fr 40px 1fr; margin-top: 8px; }
+.turn { text-align: right; color: #7b8794; font-size: 13px; font-weight: 600; padding: 6px 40px 0 0; }
+.stack { display: flex; flex-direction: column; gap: 8px; }
+.tiers { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+.tier { font-size: 11.5px; padding: 3px 7px; border-radius: 6px; background: #fff; border: 1px solid #f2c79b; }
+.tier small { color: #7b8794; }
+.loop { margin-top: 26px; display: grid; grid-template-columns: 1fr 1fr; gap: 26px; }
+.lane { border: 2px dashed #00a3a3; border-radius: 12px; padding: 14px 16px; background: #fafefe; }
+.lane h2 { font-size: 16px; margin-bottom: 10px; color: #007a7a; }
+.flow { display: flex; align-items: stretch; gap: 0; }
+.flow .box { flex: 1; }
+.flow .arrow { width: 30px; flex: none; }
+.back { margin-top: 10px; font-size: 12.5px; color: #007a7a; font-weight: 600; }
+.loopback { margin-top: 14px; text-align: center; font-size: 13px; color: #b3402c; font-weight: 600; }
+</style></head>
+<body>
+<h1>Workflow: from a scanned page to a structured diagram</h1>
+<div class="sub">Every agent reads and writes one shared blackboard (the diagram graph). With no VLM configured, the classical vision steps still produce a full result.</div>
+
+<div class="row r1">
+  <div class="box in"><b>1 · Input</b><span>Scan or photo of a hand drawing (JPG, PNG, WebP)</span><br><span class="tag">UI</span><span class="tag">CLI</span></div>
+  <div class="arrow">→</div>
+  <div class="box pre"><b>2 · Preprocess</b><span>Crop the page from the scanner frame, fix the rotation, flatten the background, binarise the ink</span><br><span class="tag">optional: prose cleaner</span></div>
+  <div class="arrow">→</div>
+  <div class="box pre"><b>3 · Triage</b><span>Is this a drawing or diagram, or a photo / pure text?</span></div>
+  <div class="arrow">→</div>
+  <div class="stack">
+    <div class="box per"><b>4a · Shapes</b><span>ellipse, circle, rectangle, diamond, triangle, polygon, region</span><br><span class="tag">CV</span><span class="tag">YOLO</span><span class="tag">oval ensemble</span></div>
+    <div class="box per"><b>4b · Connections</b><span>lines, arrows, heavy lines; re-joined where they cross outlines</span></div>
+    <div class="box per"><b>4c · Text layout</b><span>locate words and lines (not read yet)</span><br><span class="tag">morph</span><span class="tag">CRAFT</span></div>
+  </div>
+  <div class="arrow">→</div>
+  <div class="box per"><b>5 · Topology</b><span>Nesting (what contains what), overlaps, text <i>inside</i> vs <i>near</i> each shape, what each line end touches</span></div>
+</div>
+<div class="turn">↓ continues</div>
+<div class="row r2">
+  <div class="arrow">↳</div>
+  <div class="box vlm"><b>6 · VLM analyst</b><span>Asks a vision-language model for a reading of the whole page and merges it with the geometry: confirms, retypes, or adds what CV missed</span></div>
+  <div class="arrow">→</div>
+  <div class="box ocr"><b>7 · Text reader</b><span>Local-first consensus</span>
+    <div class="tiers">
+      <div class="tier">T0 Tesseract · EasyOCR · TrOCR</div>
+      <div class="tier">T1 small local VLM <small>(SmolVLM, Qwen 3B)</small></div>
+      <div class="tier">T2 large local VLM <small>(Ollama 7B+)</small></div>
+      <div class="tier">T3–5 cloud <small>(Haiku → Opus, GPT, Gemini)</small></div>
+    </div>
+    <span class="note">moves up a tier only while engines disagree</span>
+  </div>
+  <div class="arrow">→</div>
+  <div class="box ver"><b>8 · Verifier</b><span>Shows the VLM the page next to a numbered overlay of the detections and applies its corrections</span></div>
+  <div class="arrow">→</div>
+  <div class="box out"><b>9 · Outputs</b><span>JSON graph · overlay image · DOT / Mermaid · text description · search index</span></div>
+</div>
+<div class="loopback">↺ The Verifier can send work back to any agent. In <i>planner</i> mode a VLM decides which agent runs next instead of the fixed order.</div>
+
+<div class="loop">
+  <div class="lane">
+    <h2>Training loop A: synthetic data</h2>
+    <div class="flow">
+      <div class="box trn"><b>Generator</b><span>hand-drawn shapes, nesting, arrows, handwriting, shading, page cuts, blobs: exact ground truth</span></div>
+      <div class="arrow">→</div>
+      <div class="box trn"><b>Exports</b><span>YOLO · COCO · VLM JSONL · OCR crops</span></div>
+      <div class="arrow">→</div>
+      <div class="box trn"><b>Train</b><span>YOLO shape detector · VLM LoRA · oval-ensemble policy</span></div>
+    </div>
+    <div class="back">⤷ the trained models become the <i>yolo</i> / <i>local-finetuned</i> options in steps 4a and 6</div>
+  </div>
+  <div class="lane">
+    <h2>Training loop B: human corrections</h2>
+    <div class="flow">
+      <div class="box trn"><b>Benchmark tab</b><span>pick a segment, compare every engine side by side, "Save as correction"</span></div>
+      <div class="arrow">→</div>
+      <div class="box trn"><b>OCR dataset</b><span>corrections (×3) + synthetic crops → manifest.jsonl</span></div>
+      <div class="arrow">→</div>
+      <div class="box trn"><b>Fine-tune</b><span>Tesseract LSTM · TrOCR · SmolVLM</span></div>
+    </div>
+    <div class="back">⤷ the fine-tuned readers join tier 0 / 1 of the consensus in step 7</div>
+  </div>
+</div>
+</body></html>

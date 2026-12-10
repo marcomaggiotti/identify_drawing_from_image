@@ -1,0 +1,40 @@
+.wf-root { font-family: inherit; color: var(--body-text-color, #1f2933); }
+.wf-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.wf-pick, .wf-in-text, .wf-params { border: 1px solid var(--border-color-primary, #cbd2d9); border-radius: 6px; padding: 5px 8px; font: inherit; background: var(--input-background-fill, #fff); color: inherit; }
+.wf-btn { border: 1px solid var(--border-color-primary, #cbd2d9); border-radius: 6px; padding: 5px 11px; background: var(--button-secondary-background-fill, #f5f7fa); color: inherit; cursor: pointer; font: inherit; }
+.wf-btn:hover { filter: brightness(0.96); }
+.wf-btn.primary { background: #2f80ed; color: #fff; border-color: #2f80ed; }
+.wf-btn.danger { color: #c0392b; }
+.wf-order { font-size: 13px; color: var(--body-text-color-subdued, #52606d); margin-left: auto; }
+.wf-order.bad { color: #c0392b; font-weight: 600; }
+.wf-body { display: flex; gap: 12px; align-items: stretch; }
+.wf-canvas { flex: 1; min-width: 0; overflow: auto; max-height: 520px; border: 1px solid var(--border-color-primary, #cbd2d9); border-radius: 10px; background-color: var(--background-fill-secondary, #fafbfc); background-image: radial-gradient(rgba(127,127,127,.25) 1px, transparent 1px); background-size: 18px 18px; outline: none; }
+.wf-svg { display: block; user-select: none; }
+.wf-node { cursor: grab; }
+.wf-node.sel rect:first-child { stroke-width: 3.6; filter: drop-shadow(0 0 4px rgba(47,128,237,.55)); }
+.wf-node.off { opacity: .45; }
+.wf-node.off rect:first-child { stroke-dasharray: 6 4; }
+.wf-t1 { font-size: 14px; font-weight: 600; fill: #1f2933; }
+.wf-t2 { font-size: 11px; fill: #52606d; }
+.wf-k { font-size: 11px; font-weight: 700; fill: #fff; text-anchor: middle; }
+.wf-port { fill: #fff; stroke: #52606d; stroke-width: 2; cursor: crosshair; }
+.wf-port:hover { fill: #2f80ed; }
+.wf-in { fill: #52606d; }
+.wf-edge { fill: none; stroke: #7b8794; stroke-width: 2; pointer-events: none; }
+.wf-edge.sel { stroke: #2f80ed; stroke-width: 3.2; }
+.wf-edge.temp { stroke: #2f80ed; stroke-dasharray: 5 4; }
+.wf-edge-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
+.wf-panel { width: 270px; flex: none; border: 1px solid var(--border-color-primary, #cbd2d9); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.wf-panel label { font-weight: 600; margin-top: 4px; }
+.wf-title { font-size: 16px; font-weight: 700; }
+.wf-desc, .wf-ph { color: var(--body-text-color-subdued, #52606d); }
+.wf-hints { margin: 0; padding-left: 18px; color: var(--body-text-color-subdued, #52606d); font-size: 12px; }
+.wf-params { font-family: ui-monospace, Consolas, monospace; font-size: 12px; resize: vertical; }
+.wf-check { display: flex; align-items: center; font-weight: 400 !important; }
+.wf-row { display: flex; gap: 8px; margin-top: 6px; }
+.wf-err { color: #c0392b; min-height: 1em; }
+.wf-legend { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.wf-sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.wf-help { font-size: 12px; color: var(--body-text-color-subdued, #52606d); margin-top: 6px; }
+/* gradio restyles every checkbox (appearance: none); use the native one inside the editor */
+.wf-check input[type="checkbox"] { appearance: auto; -webkit-appearance: checkbox; background: none; width: 16px; height: 16px; margin: 0 6px 0 0; accent-color: #2f80ed; }

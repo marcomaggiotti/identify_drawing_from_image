@@ -171,6 +171,7 @@ class TextItem(BaseModel):
     crossed_out: bool = False
     confidence: float = 1.0
     source: list[str] = Field(default_factory=list)
+    attributes: dict[str, Any] = Field(default_factory=dict)
 
 
 class Relation(BaseModel):
@@ -216,6 +217,7 @@ class DiagramGraph(BaseModel):
     texts: list[TextItem] = Field(default_factory=list)
     relations: list[Relation] = Field(default_factory=list)
     summary: str | None = None
+    eg: dict[str, Any] | None = None  # existential-graph reading (eg.py): egif, fol, areas, spots, lines, issues
     notes: list[str] = Field(default_factory=list)
     trace: list[TraceEvent] = Field(default_factory=list)
     _id_floor: dict[str, int] = PrivateAttr(default_factory=dict)
