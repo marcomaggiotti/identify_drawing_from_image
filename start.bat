@@ -8,6 +8,8 @@ setlocal
 cd /d "%~dp0"
 
 set "EXTRAS=ui,ocr,anthropic,openai,gemini,langchain"
+rem Hugging Face downloads work without symlinks on Windows; hide that warning.
+set "HF_HUB_DISABLE_SYMLINKS_WARNING=1"
 if /i "%~1"=="full" set "EXTRAS=all"
 
 rem ---- Python 3.10+ -----------------------------------------------------------

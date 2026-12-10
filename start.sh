@@ -8,6 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 EXTRAS="ui,ocr,anthropic,openai,gemini,langchain"
+export HF_HUB_DISABLE_SYMLINKS_WARNING=1
 [ "${1:-}" = "full" ] && EXTRAS="all"
 
 PY=""

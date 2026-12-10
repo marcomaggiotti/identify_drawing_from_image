@@ -43,7 +43,7 @@ class PreprocessConfig(BaseModel):
     max_side: int = 1800
     crop_page: bool = True
     orientation: str | int = "auto"
-    orientation_use_vlm: bool = True
+    orientation_use_vlm: bool | str = "vertical"  # always | vertical | never
     remove_rules: bool = True
     clean_prose: bool = False  # drop running prose, keep only diagram ink (see vision/clean.py)
     clean_reach: float = 0.012  # cleanliness <-> completeness (x page diagonal)

@@ -289,6 +289,23 @@ class HuggingFaceBackend(VLMBackend):
     def needs_download(self) -> bool:
         return not hf_cached(self.profile.model)
 
+    def auto_usable(self) -> tuple[bool, str]:
+        """Whether ``auto`` may pick this model without being asked.
+
+        An in-process model is only worth it with a GPU and the weights already on disk:
+        on a CPU transformers takes minutes per answer, and a first use downloads
+        several GB. Picking it explicitly still works; ``auto_on_cpu: true`` in the
+        profile lets ``auto`` use it on a CPU too.
+        """
+        ok, why = self.is_available()
+        if not ok:
+            return ok, why
+        if self.needs_download:
+            return False, "weights not downloaded yet (select it explicitly to download)"
+        if not self.profile.extra.get("auto_on_cpu") and not has_gpu():
+            return False, "no GPU: too slow for auto (use Ollama, or select it explicitly)"
+        return True, "ok"
+
     def _load(self):
         if self._model is not None:
             return
@@ -306,6 +323,11 @@ class HuggingFaceBackend(VLMBackend):
             transformers, "AutoModelForVision2Seq"
         )
         log.info("loading %s (this can take a while)", self.profile.model)
+        if not has_gpu():
+            log.warning(
+                "%s runs on the CPU: expect minutes per answer. Ollama (qwen2.5vl:3b) is much faster on a CPU.",
+                self.profile.model,
+            )
         self._processor = AutoProcessor.from_pretrained(self.profile.model, trust_remote_code=trc)
         self._model = model_cls.from_pretrained(
             self.profile.model, torch_dtype=dtype, device_map=ex.get("device_map", "auto"), trust_remote_code=trc
@@ -422,6 +444,19 @@ class MockBackend(VLMBackend):
         if not isinstance(ans, str):
             ans = json.dumps(ans)
         return VLMResponse(text=ans)
+
+
+def has_gpu() -> bool:
+    """True when torch sees a CUDA or Apple MPS device."""
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return True
+        mps = getattr(torch.backends, "mps", None)
+        return bool(mps and mps.is_available())
+    except Exception:
+        return False
 
 
 def hf_cached(model: str) -> bool:

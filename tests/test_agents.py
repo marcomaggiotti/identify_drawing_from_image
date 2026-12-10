@@ -62,7 +62,7 @@ def _orc(responder, **over):
 
 def test_pipeline_with_vlm(simple_drawing):
     script = ScriptedVLM()
-    orc, mock = _orc(script)
+    orc, mock = _orc(script, preprocess={"orientation_use_vlm": "always"})
     res = orc.analyze(simple_drawing)
     g = res.graph
     assert {"orientation", "triage", "analyst", "reader", "verifier"} <= set(script.seen)
