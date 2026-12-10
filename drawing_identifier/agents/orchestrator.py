@@ -87,8 +87,25 @@ class AnalysisResult:
             prep = self.context.prep
             if prep is None:
                 return np.full_like(self.context.image, 255)
-            mask = find_text_only(prep.image, prep.ink, prep.stroke_width, self.graph).mask
+            ink = prep.ink_full if prep.ink_full is not None else prep.ink
+            mask = find_text_only(prep.image, ink, prep.stroke_width, self.graph).mask
         return text_only_view(self.context.image, mask, self.graph.text_blocks, frame=frame)
+
+    def drawings_only(self) -> np.ndarray | None:
+        """The page with the text far from the drawings whited out, or None when it was not cut out."""
+        mask = self.context.artifacts.get("far_text_mask")
+        if mask is None:
+            return None
+        sw = self.context.sw
+        grow = max(3, int(round(3 * sw)) | 1)
+        cut = cv2.dilate(mask.astype(np.uint8), np.ones((grow, grow), np.uint8)) > 0
+        img = self.context.image
+        # the paper around the strokes: a max filter wipes out dark ink, a blur smooths it
+        k = max(9, int(round(8 * sw)) | 1)
+        paper = cv2.GaussianBlur(cv2.dilate(img, np.ones((k, k), np.uint8)), (k, k), 0)
+        out = img.copy()
+        out[cut] = paper[cut]
+        return out
 
     def save(self, out_dir: str | Path, stem: str | None = None, include_trace: bool = True) -> dict[str, str]:
         out = Path(out_dir)
@@ -110,6 +127,15 @@ class AnalysisResult:
         if self.graph.text_blocks:
             paths["text_only"] = out / f"{stem}_text_only.png"
             cv2.imwrite(str(paths["text_only"]), self.text_only())
+        drawings = self.drawings_only()
+        if drawings is not None:
+            paths["drawings_only"] = out / f"{stem}_drawings_only.png"
+            cv2.imwrite(str(paths["drawings_only"]), drawings)
+        if self.context.snapshots:
+            from ..export.steps import steps_page
+
+            paths["steps"] = out / f"{stem}_steps.html"
+            paths["steps"].write_text(steps_page(self.context.snapshots, f"{stem}: step by step"), encoding="utf-8")
         if self.graph.eg:
             paths["egif"] = out / f"{stem}.egif"
             paths["egif"].write_text(egif_file(self.graph.eg["egif"], self.graph.eg["fol"]), encoding="utf-8")
@@ -200,6 +226,8 @@ class Orchestrator:
         else:
             img = normalize_array(image)
         ctx = AnalysisContext(config=self.config, original=img, source=source)
+        if self.config.orchestrator.step_images:
+            ctx.snapshots = []
         mode = (mode or self.config.orchestrator.mode).lower()
         planned = [n for n in self.workflow.order() if n.enabled]
         rounds = self.config.verifier.max_rounds if self.config.verifier.enabled and self.agents["verifier"].can_run() else 0

@@ -55,8 +55,11 @@ class PreprocessAgent(Agent):
 
             keep, _ = keep_mask(prep.ink, prep.image, prep.stroke_width, CleanParams(reach_frac=cfg.clean_reach))
             removed = 1.0 - keep.sum() / max(1, prep.ink.sum())
+            # keep the full ink: the text-only step and the UI still need the text that was cut out
+            prep.ink_full = prep.ink
+            ctx.artifacts["far_text_mask"] = prep.ink & ~keep
             prep.ink = prep.ink & keep
-            prep.notes.append(f"prose cleaning removed {removed:.0%} of the ink")
+            prep.notes.append(f"text far from the drawings cut out: {removed:.0%} of the ink")
         ctx.prep = prep
         h, w = prep.ink.shape
         ow, oh = prep.original_size
@@ -173,7 +176,7 @@ class TriageAgent(Agent):
         """Diagram ink = ink reachable from enclosed shapes / heavy lines (vision.clean); the rest is writing."""
         from ..vision.clean import keep_mask
 
-        ink = prep.ink.astype(bool)
+        ink = (prep.ink_full if prep.ink_full is not None else prep.ink).astype(bool)  # the whole page, even when text was cut out
         total = int(ink.sum())
         keep, dbg = keep_mask(ink, prep.image, prep.stroke_width)
         diagram = float((keep & ink).sum()) / total if total else 0.0
@@ -228,10 +231,11 @@ class TextBlocksAgent(Agent):
         from ..vision.text_blocks import find_text_only
 
         g, prep = ctx.graph, ctx.prep
-        res = find_text_only(prep.image, prep.ink, prep.stroke_width, g)
+        ink = prep.ink_full if prep.ink_full is not None else prep.ink
+        res = find_text_only(prep.image, ink, prep.stroke_width, g)
         ctx.artifacts["text_only_mask"] = res.mask
         g.text_blocks = [b.to_dict() for b in res.blocks]
-        share = res.mask.sum() / max(1, int(prep.ink.sum()))
+        share = res.mask.sum() / max(1, int(ink.sum()))
         n_items = sum(len(b.text_ids) for b in res.blocks)
         return AgentReport(
             self.name,

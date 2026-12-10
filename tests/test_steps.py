@@ -1,0 +1,58 @@
+"""Cutting out the text far from the drawings, and the picture after every step."""
+
+import cv2
+import numpy as np
+
+from drawing_identifier.agents import Orchestrator
+from drawing_identifier.config import load_config
+from drawing_identifier.export.steps import steps_html, steps_page
+
+
+def _page():
+    img = np.full((700, 1000, 3), (215, 230, 240), np.uint8)  # beige paper
+    for i, line in enumerate(["Every body loves somebody", "unless he is scorned by her", "and so on and so forth"]):
+        cv2.putText(img, line, (40, 80 + 40 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (20, 20, 20), 2)
+    cv2.ellipse(img, (300, 450), (150, 80), 0, 0, 360, (20, 20, 20), 3)
+    cv2.putText(img, "loves", (250, 460), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (20, 20, 20), 2)
+    cv2.line(img, (450, 450), (600, 450), (20, 20, 20), 9)
+    cv2.ellipse(img, (750, 450), (150, 80), 0, 0, 360, (20, 20, 20), 3)
+    cv2.putText(img, "rejects", (690, 460), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (20, 20, 20), 2)
+    return img
+
+
+def _run(**pre):
+    cfg = load_config(overrides={"default_vlm": "none", "orchestrator": {"step_images": True}, "preprocess": pre})
+    return Orchestrator(cfg).analyze(_page())
+
+
+def test_far_text_cut_out_but_still_shown_as_text():
+    plain, cut = _run(), _run(clean_prose=True)
+    far = cut.context.artifacts["far_text_mask"]
+    assert far[:220].sum() > 0.5 * cut.context.prep.ink_full[:220].sum()  # the prose lines were cut
+    assert far[350:].sum() < 0.1 * cut.context.prep.ink_full[350:].sum()  # the diagram stayed
+    assert cut.context.prep.ink[:220].sum() == 0 or cut.context.prep.ink[:220].sum() < 0.3 * plain.context.prep.ink[:220].sum()
+    # the text-only view and the page survey still see the whole page
+    assert cut.graph.text_blocks and cut.graph.page["contents"]["prose"] > 0.2
+    # the cut text is filled with the paper colour, not white
+    d = cut.drawings_only()
+    assert d.shape == cut.context.image.shape and plain.drawings_only() is None
+    ys, xs = np.nonzero(far)
+    assert abs(int(d[ys, xs].mean()) - int(cut.context.image[5, 5].mean())) < 25
+
+
+def test_a_picture_after_every_step(tmp_path):
+    res = _run(clean_prose=True)
+    snaps = res.context.snapshots
+    assert [s["agent"] for s in snaps if s["agent"] in ("preprocess", "triage", "shapes")] == ["preprocess", "triage", "shapes"]
+    assert all(s["image"] is not None for s in snaps if not s["skipped"])
+    assert all(max(s["image"].shape[:2]) <= 1100 for s in snaps if s["image"] is not None)
+    page = steps_html(snaps)
+    assert page.count("In&nbsp;[") == len(snaps) and "data:image/jpeg;base64," in page
+    paths = res.save(tmp_path)
+    assert "steps" in paths and "drawings_only" in paths
+    assert steps_page(snaps, "t").startswith("<!doctype html>")
+
+
+def test_no_pictures_unless_asked():
+    res = Orchestrator(load_config(overrides={"default_vlm": "none"})).analyze(_page())
+    assert res.context.snapshots is None

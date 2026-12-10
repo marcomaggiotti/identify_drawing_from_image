@@ -250,6 +250,16 @@ The `text_blocks` agent finds the parts of the page that are only text: prose an
 
 Known limits: a prose line that touches a diagram stays with the diagram, and a fragment of a broken oval can come through as text.
 
+### Cutting out the text far from the drawings
+
+Tick **Cut out text far from the drawings** in the Analyse tab (`drawid analyze --cut-far-text`, or `preprocess.clean_prose: true`). Before any shape is looked for, the ink that is not attached to a figure (prose, formulas, headings) is cut out, so the shape, line and text-layout steps see only the drawings. On the logic example this drops the false shapes found in cursive writing: 43 → 26 shapes and 29 → 14 connections. The slider sets how close a word must be to a figure to stay with it (`preprocess.clean_reach`); a larger value keeps more labels but can keep prose too.
+
+The cut text is not lost: the **Text only** view still shows it as text blocks, and the page survey still counts it. The **Drawings only** view (`<name>_drawings_only.png`) shows the page with the cut text filled in with the paper colour.
+
+## The page after every step
+
+The **Steps** tab in the Analyse tab shows the analysis like a notebook: one cell per workflow step (`In [n]: agent`), with the step's time, what it found and a picture of the page after it. The preprocessing cell shows the scan next to the polished ink (the cut text in red), the page survey its diagram regions, the text-only step its blocks, and every other step the detections so far. Skipped steps are greyed out. From the command line, `drawid analyze page.jpg --steps` writes the same notebook as `<name>_steps.html` (`orchestrator.step_images: true`).
+
 ## The Agents tab and the VLM's own reading
 
 - **Agents tab:** one row per agent, with its step in the workflow from the Workflow tab (`off` when switched off there), the facts it needs and gives, which VLM it would use with the current config, and its parameters. Click a row for details: which agents feed it and which use its output, what re-running it makes stale, and its config section.

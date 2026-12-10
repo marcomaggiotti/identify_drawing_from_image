@@ -37,6 +37,8 @@ class OrchestratorConfig(BaseModel):
     # pipeline mode: a workflow graph (JSON file path or inline dict) instead of the built-in order;
     # edit it graphically in the UI's Workflow tab or export the default with `drawid workflow`
     workflow: str | dict | None = None
+    # keep a picture of the page after every step (the UI's Steps tab, `drawid analyze --steps`)
+    step_images: bool = False
 
 
 class PreprocessConfig(BaseModel):

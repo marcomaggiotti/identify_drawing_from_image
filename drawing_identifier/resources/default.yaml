@@ -85,6 +85,7 @@ orchestrator:
   mode: pipeline          # pipeline | langgraph (same workflow, run by LangGraph) | planner (a VLM decides which agent runs next)
   max_steps: 20
   workflow: null          # a workflow graph (JSON file) to run instead of the built-in order (UI: Workflow tab)
+  step_images: false      # keep a picture of the page after every step (UI: Steps tab; drawid analyze --steps)
 
 preprocess:
   max_side: 1800
@@ -92,7 +93,7 @@ preprocess:
   orientation: auto       # auto | none | 0 | 90 | 180 | 270 (clockwise)
   orientation_use_vlm: vertical  # always | vertical (only pages turned 90°) | never
   remove_rules: true
-  clean_prose: false      # true: drop running prose, keep only the diagrams' ink (`drawid clean`)
+  clean_prose: false      # true: cut out text far from the drawings before finding shapes (UI checkbox, --cut-far-text)
   clean_reach: 0.012      # larger keeps more words attached to a figure, but may grab prose
 
 shapes:

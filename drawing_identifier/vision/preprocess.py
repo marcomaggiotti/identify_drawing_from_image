@@ -100,6 +100,7 @@ class Preprocessed:
     original_size: tuple[int, int]
     rules: np.ndarray | None = None
     notes: list[str] = field(default_factory=list)
+    ink_full: np.ndarray | None = None  # all ink, when text far from the drawings was cut out of ``ink``
 
     @property
     def size(self) -> tuple[int, int]:
