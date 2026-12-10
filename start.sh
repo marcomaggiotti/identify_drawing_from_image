@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-EXTRAS="ui,ocr,anthropic,openai,gemini"
+EXTRAS="ui,ocr,anthropic,openai,gemini,langchain"
 [ "${1:-}" = "full" ] && EXTRAS="all"
 
 PY=""

@@ -168,6 +168,8 @@ def vlm_traits(profile: VLMProfile) -> tuple[bool, float, float]:
     local = profile.local
     if local is None:
         local = provider in ("hf", "huggingface", "transformers", "ollama", "mock") or (
+            provider == "langchain" and profile.model.lower().startswith(("ollama:", "huggingface:"))
+        ) or (
             provider in ("openai_compatible", "openai") and _host_is_local(profile.base_url)
         )
     size = profile.params_b if profile.params_b is not None else model_size_b(profile.model)

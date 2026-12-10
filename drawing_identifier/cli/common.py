@@ -58,7 +58,7 @@ def add_common(p: argparse.ArgumentParser, vlm_multi: bool = False) -> None:
         p.add_argument("--vlm", help="VLM for all agents: profile name, provider:model[@base_url], 'auto' or 'none'")
     p.add_argument("--no-vlm", action="store_true", help="classical CV (+ local detector) only")
     p.add_argument("--agent-vlm", action="append", metavar="AGENT=VLM", help="per-agent VLM, e.g. text_reader=ollama-qwen (repeatable)")
-    p.add_argument("--mode", choices=["pipeline", "planner"], help="fixed pipeline or VLM planner")
+    p.add_argument("--mode", choices=["pipeline", "langgraph", "planner"], help="fixed pipeline, the same workflow run by LangGraph, or VLM planner")
     p.add_argument("--orientation", help="auto | none | 0 | 90 | 180 | 270")
     p.add_argument("--detector", choices=DETECTORS, help="shape detector (spiral = the oval ensemble)")
     p.add_argument("--weights", help="local detector weights (drawid train-detector)")

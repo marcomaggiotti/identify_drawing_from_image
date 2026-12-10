@@ -27,7 +27,7 @@ class PreprocessAgent(Agent):
     description = "Crop the page from the scanner frame, fix orientation (asks the VLM when unsure), flatten the background and binarise the ink."
     provides = ("preprocessed",)
     uses_vlm = True
-    invalidates = ("triaged", "shapes", "connections", "text_regions", "topology", "vlm_analysis", "text_read", "verified", "eg")
+    invalidates = ("triaged", "shapes", "connections", "text_regions", "topology", "vlm_analysis", "text_read", "verified", "eg", "text_blocks")
 
     def run(self, ctx: AnalysisContext, rotation: int | None = None, **_: Any) -> AgentReport:
         cfg = self.config.preprocess
@@ -181,6 +181,33 @@ def _vlm_survey(ans: Any) -> dict[str, Any]:
     return out
 
 
+# --------------------------------------------------------------------------- text-only parts
+class TextBlocksAgent(Agent):
+    name = "text_blocks"
+    description = (
+        "Find the parts of the page that are only text (prose and formulas with no drawing): the ink left once the "
+        "figures, the words written in them, heavy lines and long strokes are removed, grouped into blocks; "
+        "the Analyse tab shows them cut out."
+    )
+    requires = ("topology",)
+    provides = ("text_blocks",)
+
+    def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
+        from ..vision.text_blocks import find_text_only
+
+        g, prep = ctx.graph, ctx.prep
+        res = find_text_only(prep.image, prep.ink, prep.stroke_width, g)
+        ctx.artifacts["text_only_mask"] = res.mask
+        g.text_blocks = [b.to_dict() for b in res.blocks]
+        share = res.mask.sum() / max(1, int(prep.ink.sum()))
+        n_items = sum(len(b.text_ids) for b in res.blocks)
+        return AgentReport(
+            self.name,
+            f"{len(res.blocks)} text-only block(s), {share:.0%} of the ink, {n_items} of {len(g.texts)} text item(s)",
+            {"n_blocks": len(res.blocks), "ink_share": round(float(share), 3), "n_text_items": n_items},
+        )
+
+
 # --------------------------------------------------------------------------- shapes
 def _iou_xyxy(a, b) -> float:
     ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
@@ -195,7 +222,7 @@ class ShapeDetectionAgent(Agent):
     description = "Find closed hand-drawn shapes and classify them (ellipse, circle, rectangle, rounded rectangle, triangle, diamond, polygon, irregular region) with classical CV and, if configured, the locally trained detector."
     requires = ("preprocessed",)
     provides = ("shapes",)
-    invalidates = ("connections", "text_regions", "topology", "verified", "eg")
+    invalidates = ("connections", "text_regions", "topology", "verified", "eg", "text_blocks")
 
     def __init__(self, config, vlm=None):
         super().__init__(config, vlm)
@@ -397,7 +424,7 @@ class ConnectionAgent(Agent):
     description = "Trace lines, arrows and heavy lines of identity between shapes and labels (erasing outlines first, re-joining lines cut at outlines)."
     requires = ("shapes",)
     provides = ("connections",)
-    invalidates = ("text_regions", "topology", "verified", "eg")
+    invalidates = ("text_regions", "topology", "verified", "eg", "text_blocks")
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
         prep = ctx.prep
@@ -444,7 +471,7 @@ class TextLayoutAgent(Agent):
     description = "Group the remaining ink into words / text lines and locate them (does not read them)."
     requires = ("connections",)
     provides = ("text_regions",)
-    invalidates = ("text_read", "topology", "verified", "eg")
+    invalidates = ("text_read", "topology", "verified", "eg", "text_blocks")
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
         text_mask = ctx.artifacts.get("text_mask")
@@ -487,7 +514,7 @@ class TopologyAgent(Agent):
     description = "Compute nesting (which shape contains which), overlaps/touching shapes, which text is inside/near which shape, and what each line end is attached to."
     requires = ("shapes",)
     provides = ("topology",)
-    invalidates = ("eg",)  # the existential-graph reading is built on the topology
+    invalidates = ("eg", "text_blocks")  # the existential-graph reading is built on the topology
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
         update_topology(

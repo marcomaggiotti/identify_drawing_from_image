@@ -10,6 +10,7 @@ from .backends import (
     AnthropicBackend,
     GeminiBackend,
     HuggingFaceBackend,
+    LangChainBackend,
     MockBackend,
     OllamaBackend,
     OpenAIBackend,
@@ -36,6 +37,8 @@ PROVIDER_ALIASES = {
     "hf": "hf",
     "huggingface": "hf",
     "transformers": "hf",
+    "langchain": "langchain",
+    "lc": "langchain",
     "mock": "mock",
 }
 
@@ -55,6 +58,7 @@ PROVIDER_INFO = {
     "gemini": ("gemini-2.5-pro, gemini-2.5-flash", "pip install google-genai; export GEMINI_API_KEY"),
     "ollama": ("qwen2.5vl:7b, llama3.2-vision, gemma3, minicpm-v, llava", "install ollama; ollama pull <model>"),
     "hf": ("Qwen/Qwen2.5-VL-3B-Instruct, Qwen/Qwen2.5-VL-7B-Instruct, HuggingFaceTB/SmolVLM-Instruct", "pip install 'drawing-identifier[hf]'"),
+    "langchain": ("<provider>:<model> for any LangChain chat model, e.g. bedrock_converse:..., mistralai:pixtral-large-latest", "pip install 'drawing-identifier[langchain]' + the provider's langchain package"),
     "mock": ("mock", "built in, for tests"),
 }
 
@@ -98,6 +102,8 @@ def build_backend(profile: VLMProfile, name: str | None = None, responder: Calla
         return OllamaBackend(profile, name)
     if provider == "hf":
         return HuggingFaceBackend(profile, name)
+    if provider == "langchain":
+        return LangChainBackend(profile, name)
     if provider == "mock":
         return MockBackend(profile, name, responder=responder)
     raise ValueError(f"unknown provider {profile.provider!r}")

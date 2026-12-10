@@ -32,7 +32,7 @@ class VLMProfile(BaseModel):
 
 
 class OrchestratorConfig(BaseModel):
-    mode: str = "pipeline"
+    mode: str = "pipeline"  # pipeline | langgraph (the same workflow run by LangGraph) | planner (a VLM picks each step)
     max_steps: int = 20
     # pipeline mode: a workflow graph (JSON file path or inline dict) instead of the built-in order;
     # edit it graphically in the UI's Workflow tab or export the default with `drawid workflow`

@@ -28,6 +28,8 @@ hf = ["torch>=2.2", "transformers>=4.49", "accelerate>=0.30", "peft>=0.12"]
 yolo = ["ultralytics>=8.3"]
 ocr = ["pytesseract>=0.3.10", "easyocr>=1.7"]
 ui = ["gradio>=4.0"]
+# LangGraph runs the workflow in orchestrator.mode: langgraph; langchain adds the `langchain` VLM provider
+langchain = ["langgraph>=1.0", "langchain-core>=1.0", "langchain>=1.0"]
 dev = ["pytest>=7.4"]
 all = [
     "anthropic>=0.40",
@@ -41,6 +43,9 @@ all = [
     "gradio>=4.0",
     "pytesseract>=0.3.10",
     "easyocr>=1.7",
+    "langgraph>=1.0",
+    "langchain-core>=1.0",
+    "langchain>=1.0",
 ]
 
 [project.scripts]

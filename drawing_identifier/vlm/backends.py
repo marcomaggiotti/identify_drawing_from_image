@@ -336,6 +336,69 @@ class HuggingFaceBackend(VLMBackend):
         return VLMResponse(text=answer, usage={"output_tokens": int(gen.shape[1])})
 
 
+# --------------------------------------------------------------------------- LangChain
+class LangChainBackend(VLMBackend):
+    """Any chat model LangChain can build, e.g. ``langchain:bedrock_converse:anthropic.claude-...``,
+    ``langchain:mistralai:pixtral-large-latest``, ``langchain:groq:meta-llama/llama-4-scout-17b-16e-instruct``.
+
+    Why LangChain here: ``init_chat_model("provider:model")`` reaches dozens of providers
+    (AWS Bedrock, Azure, Vertex, Mistral, Groq, Together, Fireworks, ...) through one
+    interface and one image format, so one adapter replaces a backend per provider. The
+    main providers keep their own backends above: they need no extra package, and they handle
+    each API's image limits, JSON mode and token accounting directly.
+
+    ``model`` is ``"<langchain provider>:<model name>"``; ``base_url`` and ``extra.kwargs`` are passed to
+    ``init_chat_model``; the provider's own package must be installed (e.g. ``langchain-aws``).
+    """
+
+    provider = "langchain"
+
+    def __init__(self, profile: VLMProfile, name: str | None = None, chat_model: Any = None):
+        super().__init__(profile, name)
+        self._chat = chat_model  # tests / callers can pass a ready LangChain chat model
+
+    def is_available(self) -> tuple[bool, str]:
+        if self._chat is not None:
+            return True, "ok"
+        try:
+            self._get_chat()
+        except ImportError as e:
+            return False, f"{e} (pip install 'drawing-identifier[langchain]' and the provider's langchain package)"
+        except Exception as e:  # missing key, unknown provider...
+            return False, f"{e.__class__.__name__}: {str(e)[:120]}"
+        return True, "ok"
+
+    def _get_chat(self):
+        if self._chat is None:
+            from langchain.chat_models import init_chat_model
+
+            kwargs: dict[str, Any] = {"max_tokens": self.profile.max_tokens, **self.profile.extra.get("kwargs", {})}
+            if self.profile.base_url:
+                kwargs["base_url"] = self.profile.base_url
+            key = self.api_key()
+            if key:
+                kwargs.setdefault("api_key", key)
+            self._chat = init_chat_model(self.profile.model, **kwargs)
+        return self._chat
+
+    def _generate(self, prompt, images, system, max_tokens, json_mode):
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        content: list[dict[str, Any]] = []
+        for im in images:
+            data, media = encode_image(im)
+            content.append({"type": "image", "base64": data, "mime_type": media})  # LangChain's provider-neutral image block
+        content.append({"type": "text", "text": prompt})
+        messages: list[Any] = [SystemMessage(content=system)] if system else []
+        messages.append(HumanMessage(content=content))
+        msg = self._get_chat().invoke(messages)
+        text = msg.content if isinstance(msg.content, str) else "".join(
+            b.get("text", "") if isinstance(b, dict) else str(b) for b in msg.content
+        )
+        usage = dict(getattr(msg, "usage_metadata", None) or {})
+        return VLMResponse(text=text, usage={"input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens")})
+
+
 # --------------------------------------------------------------------------- Mock
 class MockBackend(VLMBackend):
     """Offline backend for tests and dry runs.

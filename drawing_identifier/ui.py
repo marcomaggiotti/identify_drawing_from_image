@@ -38,11 +38,11 @@ def build_app(config_path: str | None = None):
 
     def run(image, vlm, custom, mode, detector, weights, ocr, verify, workflow, *agent_choices):
         if image is None:
-            return None, "Upload an image first.", "{}", "", gr.update(visible=False), ""
+            return None, "Upload an image first.", "{}", "", gr.update(visible=False), "", None, ""
         try:
-            wf = workflow_for_run(workflow) if mode == "pipeline" else None
+            wf = workflow_for_run(workflow) if mode in ("pipeline", "langgraph") else None
         except WorkflowError as e:
-            return None, f"**The workflow in the Workflow tab is invalid:** {e}", "{}", "", gr.update(visible=False), ""
+            return None, f"**The workflow in the Workflow tab is invalid:** {e}", "{}", "", gr.update(visible=False), "", None, ""
         sel = custom.strip() if vlm == "custom" else vlm
         overrides: dict = {
             "default_vlm": sel or "auto",
@@ -59,11 +59,21 @@ def build_app(config_path: str | None = None):
         md = (f"> {res.graph.summary}\n\n" if res.graph.summary else "") + res.description()
         md += "\n\n**Agent trace**\n\n" + "\n".join(f"{e.step}. `{e.agent}` ({e.seconds:.1f}s): {e.message}" for e in res.graph.trace)
         vimgs = vlm_overlays(res.context.image[:, :, ::-1], res.graph)
-        return overlay, md, res.graph.to_json(include_trace=False), to_mermaid(res.graph), gr.update(value=vimgs, visible=bool(vimgs)), vlm_markdown(res.graph)
+        text_img = res.text_only()[:, :, ::-1] if res.graph.text_blocks else None
+        return (
+            overlay,
+            md,
+            res.graph.to_json(include_trace=False),
+            to_mermaid(res.graph),
+            gr.update(value=vimgs, visible=bool(vimgs)),
+            vlm_markdown(res.graph),
+            text_img,
+            text_blocks_markdown(res.graph),
+        )
 
     from .ui_agents import build_agents_tab
     from .ui_bench import build_benchmark_tab
-    from .ui_vlm import vlm_markdown, vlm_overlays
+    from .ui_vlm import text_blocks_markdown, vlm_markdown, vlm_overlays
     from .ui_workflow import build_workflow_tab, workflow_for_run
     from .workflow import WorkflowError
 
@@ -77,7 +87,7 @@ def build_app(config_path: str | None = None):
                     custom = gr.Textbox(label="custom VLM spec", placeholder="ollama:qwen2.5vl:7b  |  openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1")
                     with gr.Accordion("Per-agent VLM", open=False):
                         agent_dd = [gr.Dropdown([DEFAULT, "none"] + profiles, value=DEFAULT, label=a) for a in AGENT_SLOTS]
-                    mode = gr.Radio(["pipeline", "planner"], value=base_cfg.orchestrator.mode, label="Orchestration (pipeline = the graph in the Workflow tab)")
+                    mode = gr.Radio(["pipeline", "langgraph", "planner"], value=base_cfg.orchestrator.mode, label="Orchestration (pipeline / langgraph = the graph in the Workflow tab)")
                     detector = gr.Radio(["cv", "cv+spiral", "cv+yolo", "cv+yolo+spiral", "yolo"], value=base_cfg.shapes.detector, label="Shape detector")
                     weights = gr.Textbox(value=base_cfg.shapes.weights or "", label="Local detector weights")
                     ocr = gr.Radio(["vlm", "consensus", "tesseract", "easyocr", "trocr", "none"], value=base_cfg.text.ocr, label="Text reading (consensus = local-first cascade)")
@@ -86,7 +96,11 @@ def build_app(config_path: str | None = None):
                     with gr.Accordion("VLM availability", open=False):
                         gr.Dataframe(availability(), headers=["profile", "provider", "model", "available", "status"], interactive=False)
                 with gr.Column(scale=2):
-                    overlay = gr.Image(label="Detections (all agents, fused)")
+                    with gr.Tab("Detections"):
+                        overlay = gr.Image(label="Detections (all agents, fused)")
+                    with gr.Tab("Text only"):
+                        text_img = gr.Image(label="Only the parts of the page that are text, cut out (no drawings)", interactive=False)
+                        text_md = gr.Markdown("Run an analysis to see the text-only parts of the page.")
                     with gr.Accordion("VLM interpretation of the whole picture", open=True):
                         vlm_img = gr.Gallery(label="What each VLM sees", columns=3, height=320, object_fit="contain", visible=False)
                         vlm_md = gr.Markdown("Run an analysis to see how each available VLM reads the full drawing (VLM `auto` = every available model).")
@@ -99,7 +113,7 @@ def build_app(config_path: str | None = None):
         build_benchmark_tab(gr, config_path)
         workflow = build_workflow_tab(gr)
         build_agents_tab(gr, config_path, workflow)
-        go.click(run, [image, vlm, custom, mode, detector, weights, ocr, verify, workflow, *agent_dd], [overlay, desc, js, mm, vlm_img, vlm_md])
+        go.click(run, [image, vlm, custom, mode, detector, weights, ocr, verify, workflow, *agent_dd], [overlay, desc, js, mm, vlm_img, vlm_md, text_img, text_md])
     return app
 
 

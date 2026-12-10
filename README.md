@@ -230,6 +230,20 @@ The result is stored in `graph.eg` (areas, spots, lines, issues), written to `<p
 * `drawid eg out/page.json --write` re-reads a saved analysis, for example after correcting texts by hand.
 * Settings are in the `eg:` section of the config: which strokes count as lines of identity (`line_mode`), how far apart two line ends can be and still join, and which text on the sheet counts as a spot. Free sentences beside the figure are treated as prose.
 
+## LangChain / LangGraph: where and why
+
+LangChain is used where it saves code, not as a framework around everything (`pip install 'drawing-identifier[langchain]'`, included by the launchers):
+
+- **Running the workflow: `orchestrator.mode: langgraph`** (Analyse tab: *langgraph*). The workflow is already a graph, so LangGraph runs the graph drawn in the Workflow tab directly. The verifier's "check, repair, check again" loop becomes a conditional edge with a cycle (`drawid workflow --langgraph` prints the compiled graph as Mermaid). LangGraph also adds step streaming, checkpointing and LangSmith tracing (`LANGSMITH_TRACING=true`). Steps still run one at a time, because every agent writes to the same shared graph. The results are identical to `pipeline` mode, which stays the default and needs no extra package.
+- **More VLM providers: `provider: langchain`**. LangChain's `init_chat_model` reaches dozens of providers (AWS Bedrock, Azure, Vertex, Mistral, Groq, Together, ...) through one adapter. For example, `--vlm langchain:mistralai:pixtral-large-latest` (install the provider's LangChain package, here `langchain-mistralai`).
+- **Not used for** the agents themselves (computer vision plus our own VLM calls on images), the consensus cascade, or the main VLM providers. Those keep their own code: no extra dependencies, and direct control over image limits, JSON mode and token accounting.
+
+## Text-only parts of the page
+
+The `text_blocks` agent finds the parts of the page that are only text: prose and formulas with no drawing in them. It removes the drawing ink (figures with the words written in them and heavy lines, via the page cleaner), then long strokes that are not writing (rules, brackets, curves, page borders). The remaining ink is grouped into blocks by line and word spacing. The Analyse tab's **Text only** view shows that ink cut out onto blank paper, with each block's id and reading. The blocks are saved as `text_blocks` in the JSON, and the image as `<name>_text_only.png`.
+
+Known limits: a prose line that touches a diagram stays with the diagram, and a fragment of a broken oval can come through as text.
+
 ## The Agents tab and the VLM's own reading
 
 - **Agents tab:** one row per agent, with its step in the workflow from the Workflow tab (`off` when switched off there), the facts it needs and gives, which VLM it would use with the current config, and its parameters. Click a row for details: which agents feed it and which use its output, what re-running it makes stale, and its config section.
@@ -420,5 +434,5 @@ configs/example.yaml   examples/images   scripts/download_fonts.py   tests/
 ```
 
 ```bash
-pytest          # 83 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
+pytest          # 88 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
 ```
