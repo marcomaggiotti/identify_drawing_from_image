@@ -63,10 +63,13 @@ class AnalysisContext:
         st = g.stats()
         lines = [
             f"facts: {sorted(self.facts)}",
-            f"image: {g.image.width}x{g.image.height}, rotation {g.image.rotation}, is_drawing={g.is_drawing}",
+            f"image: {g.image.width}x{g.image.height}, rotation {g.image.rotation}",
             f"shapes: {st['shapes']} {st['shape_types']}, max depth {st['max_depth']}",
             f"connections: {st['connections']}, texts: {st['texts']} ({st['texts_read']} transcribed), relations: {st['relations']}",
         ]
+        if g.page:
+            mix = ", ".join(f"{k} {v:.0%}" for k, v in g.page["contents"].items() if v >= 0.01)
+            lines.insert(2, f"page: {mix}; {len(g.page.get('diagram_regions', []))} diagram region(s)")
         low = [s.id for s in g.shapes if s.confidence < 0.6]
         if low:
             lines.append(f"low-confidence shapes: {low[:15]}")

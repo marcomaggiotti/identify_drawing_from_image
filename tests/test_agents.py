@@ -19,9 +19,9 @@ class ScriptedVLM:
         if "upright" in prompt:
             self.seen.append("orientation")
             return {"upright": 1, "confidence": 0.9}
-        if "contains a drawing or diagram" in prompt:
+        if "Survey what it contains" in prompt:
             self.seen.append("triage")
-            return {"is_drawing": True, "kind": "hand_drawn_diagram", "confidence": 0.95, "description": "logic diagram"}
+            return {"contents": {"prose": 1, "diagram": 3}, "diagram_kinds": ["existential graph"], "n_diagrams": 1, "description": "logic diagram"}
         if prompt.startswith("Analyse the hand drawing"):
             self.seen.append("analyst")
             return {
@@ -67,6 +67,7 @@ def test_pipeline_with_vlm(simple_drawing):
     g = res.graph
     assert {"orientation", "triage", "analyst", "reader", "verifier"} <= set(script.seen)
     assert g.is_drawing is True
+    assert g.page["method"] == "vlm" and g.page["contents"]["diagram"] == 0.75 and g.page["diagram_kinds"] == ["existential graph"]
     assert g.summary == "Verified diagram."
     # the VLM-only text was fused in, then everything got transcribed
     assert any("vlm" in t.source for t in g.texts)

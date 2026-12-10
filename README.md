@@ -60,7 +60,7 @@ Agents never call each other. They read and write a shared **blackboard** (the `
 | agent | does | uses |
 |---|---|---|
 | `preprocess` | finds the page in a microfilm frame, fixes the orientation (classical guess, confirmed by the VLM), flattens stains and lighting, binarises the ink, removes ruled lines and gutters | CV + VLM |
-| `triage` | decides whether the image is a hand drawing or diagram rather than a photo or plain text | CV + VLM |
+| `triage` | page survey: every page is handwritten, so it measures how much is prose, diagrams, formulas and free drawings, and locates the diagram regions (saved as `page` in the JSON) | CV + VLM |
 | `shapes` | finds closed outlines (enclosed areas, merged when lines cut them, plus filled outlines for cluttered interiors; pen gaps are bridged) and classifies them by IoU against fitted primitives. Can fuse a locally trained YOLO-seg detector | CV + local model |
 | `connections` | erases outlines, separates connectors from handwriting by skeleton statistics, extracts heavy lines of identity by stroke width, detects arrow heads, and re-joins lines cut at outlines | CV |
 | `text_layout` | groups the remaining ink into words and lines without crossing outlines | CV |

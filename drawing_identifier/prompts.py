@@ -60,9 +60,12 @@ def analysis_prompt(bbox_format: str = "xyxy_1000") -> str:
     return ANALYSIS_PROMPT.format(types=", ".join(SHAPE_TYPES), coords=COORDS.get(bbox_format, COORDS["xyxy_1000"]))
 
 
-TRIAGE_PROMPT = """Look at this image and decide whether it contains a drawing or diagram made by hand
-(sketch, diagram with shapes/lines, possibly with handwritten text) as opposed to a photograph or pure text.
-Return ONLY JSON: {"is_drawing": true|false, "kind": "hand_drawn_diagram|sketch|printed_diagram|handwritten_text|photo|other", "confidence": 0.0-1.0, "description": "short"}"""
+PAGE_SURVEY_PROMPT = """This is a handwritten manuscript page: everything on it is written or drawn by hand.
+Survey what it contains, as shares of the written area: running prose, diagrams (shapes, ovals, boxes, lines,
+arrows with words in or near them), formulas / symbolic notation, and free drawings or sketches.
+Return ONLY JSON: {"contents": {"prose": 0.0-1.0, "diagram": 0.0-1.0, "formula": 0.0-1.0, "drawing": 0.0-1.0},
+"diagram_kinds": ["existential graph" | "flowchart" | "tree" | "table" | "geometric figure" | "other", ...],
+"n_diagrams": <number of separate diagrams>, "description": "one sentence on what the page is about"}"""
 
 ORIENTATION_PROMPT = """These {n} images are the same page rotated by different angles (labelled 1..{n} in order).
 In which one is the handwriting upright and readable left-to-right?

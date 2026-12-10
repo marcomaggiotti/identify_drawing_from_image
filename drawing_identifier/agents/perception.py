@@ -8,7 +8,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from ..prompts import ORIENTATION_PROMPT, SYSTEM_PROMPT, TRIAGE_PROMPT
+from ..prompts import ORIENTATION_PROMPT, PAGE_SURVEY_PROMPT, SYSTEM_PROMPT
 from ..schema import BBox, Connection, ConnectionType, Endpoint, ImageInfo, Shape, ShapeType, TextItem
 from ..vision.geometry import simplify
 from ..vision.lines import LineParams, extract_lines, shape_ring_mask
@@ -102,52 +102,83 @@ class PreprocessAgent(Agent):
             return None
 
 
-# --------------------------------------------------------------------------- triage
+# --------------------------------------------------------------------------- triage (page survey)
+CONTENT_KINDS = ("prose", "diagram", "formula", "drawing")
+
+
 class TriageAgent(Agent):
     name = "triage"
-    description = "Decide whether the image is a hand drawing/diagram (vs a photo or pure text)."
+    description = (
+        "Survey the handwritten page (every page is assumed hand-written / hand-drawn): how much of it is prose, "
+        "diagrams, formulas and free drawings, and where the diagrams are (enclosed shapes and heavy lines grown into regions)."
+    )
     requires = ("preprocessed",)
     provides = ("triaged",)
     uses_vlm = True
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
         prep = ctx.prep
-        ink_frac = float(prep.ink.mean())
-        hsv = cv2.cvtColor(prep.image, cv2.COLOR_BGR2HSV)
-        sat = float(hsv[:, :, 1].mean())
-        # long strokes = drawing structure
-        n, _, stats, _ = cv2.connectedComponentsWithStats(prep.ink.astype(np.uint8), connectivity=8)
-        big = int((np.maximum(stats[1:, 2], stats[1:, 3]) > 12 * prep.stroke_width).sum()) if n > 1 else 0
-        score = 0.0
-        score += 0.4 if 0.003 < ink_frac < 0.25 else 0.0
-        score += 0.3 if sat < 70 else 0.0
-        score += 0.3 if big >= 1 else 0.0
-        is_drawing = score >= 0.6
-        conf = score
-        kind = "hand_drawn_diagram" if is_drawing else "other"
-        desc = None
-        method = "classical"
+        survey = self._classical(prep)
         if self.vlm is not None:
             try:
-                ans = self.vlm.generate_json(TRIAGE_PROMPT, [prep.image], system=SYSTEM_PROMPT, max_tokens=300)
-                is_drawing = bool(ans.get("is_drawing", is_drawing))
-                conf = float(ans.get("confidence", conf))
-                kind = str(ans.get("kind", kind))
-                desc = ans.get("description")
-                method = "vlm"
+                ans = self.vlm.generate_json(PAGE_SURVEY_PROMPT, [prep.image], system=SYSTEM_PROMPT, max_tokens=400)
+                survey.update(_vlm_survey(ans))
             except Exception as e:
-                log.warning("triage VLM call failed: %s", e)
-        ctx.graph.is_drawing = is_drawing
-        ctx.graph.drawing_confidence = round(conf, 3)
-        if desc and not ctx.graph.summary:
-            ctx.graph.summary = desc
-        if not is_drawing and self.config.orchestrator.stop_if_not_drawing:
-            ctx.facts.add("stop")
+                log.warning("page survey VLM call failed: %s", e)
+        g = ctx.graph
+        g.page = survey
+        if survey.get("description") and not g.summary:
+            g.summary = survey["description"]
+        mix = ", ".join(f"{k} {v:.0%}" for k, v in survey["contents"].items() if v >= 0.01) or "no ink"
         return AgentReport(
             self.name,
-            f"is_drawing={is_drawing} ({kind}, conf {conf:.2f}, {method})",
-            {"is_drawing": is_drawing, "kind": kind, "ink_fraction": round(ink_frac, 4), "saturation": round(sat, 1)},
+            f"page: {mix}; {len(survey['diagram_regions'])} diagram region(s) ({survey['method']})",
+            {"contents": survey["contents"], "n_diagram_regions": len(survey["diagram_regions"]), "ink_fraction": survey["ink_fraction"]},
         )
+
+    @staticmethod
+    def _classical(prep) -> dict[str, Any]:
+        """Diagram ink = ink reachable from enclosed shapes / heavy lines (vision.clean); the rest is writing."""
+        from ..vision.clean import keep_mask
+
+        ink = prep.ink.astype(bool)
+        total = int(ink.sum())
+        keep, dbg = keep_mask(ink, prep.image, prep.stroke_width)
+        diagram = float((keep & ink).sum()) / total if total else 0.0
+        n, _, st, _ = cv2.connectedComponentsWithStats(dbg["diagram"].astype(np.uint8), connectivity=8)
+        regions = [[int(x), int(y), int(x + w), int(y + h)] for x, y, w, h, _ in st[1:n]]
+        return {
+            "method": "classical",
+            "contents": {"prose": round(1.0 - diagram, 3), "diagram": round(diagram, 3), "formula": 0.0, "drawing": 0.0},
+            "diagram_regions": sorted(regions, key=lambda r: (r[1], r[0])),
+            "ink_fraction": round(total / ink.size, 4) if ink.size else 0.0,
+        }
+
+
+def _vlm_survey(ans: Any) -> dict[str, Any]:
+    """The usable part of a VLM survey answer (shares renormalised to sum to 1)."""
+    out: dict[str, Any] = {}
+    if not isinstance(ans, dict):
+        return out
+    raw = ans.get("contents") if isinstance(ans.get("contents"), dict) else {}
+    shares = {}
+    for k in CONTENT_KINDS:
+        try:
+            shares[k] = max(0.0, float(raw.get(k, 0) or 0))
+        except (TypeError, ValueError):
+            shares[k] = 0.0
+    if sum(shares.values()) > 0:
+        tot = sum(shares.values())
+        out["contents"] = {k: round(v / tot, 3) for k, v in shares.items()}
+        out["method"] = "vlm"
+    kinds = ans.get("diagram_kinds")
+    if isinstance(kinds, list):
+        out["diagram_kinds"] = [str(k) for k in kinds if k][:8]
+    if isinstance(ans.get("n_diagrams"), (int, float)):
+        out["n_diagrams"] = int(ans["n_diagrams"])
+    if ans.get("description"):
+        out["description"] = str(ans["description"])[:400]
+    return out
 
 
 # --------------------------------------------------------------------------- shapes
