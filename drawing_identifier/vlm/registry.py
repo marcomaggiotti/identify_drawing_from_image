@@ -111,6 +111,7 @@ class VLMRegistry:
         self._cache: dict[str, VLMBackend | None] = {}
         self._overrides = dict(overrides or {})  # agent name or "*" -> backend instance
         self._auto: str | None | bool = False  # False = not resolved yet
+        self._available: list[str] | None = None
 
     def resolve_name(self, selector: str | None) -> str | None:
         sel = (selector or "").strip()
@@ -120,19 +121,26 @@ class VLMRegistry:
             return self._resolve_auto()
         return sel
 
+    def available_auto(self) -> list[str]:
+        """Every profile of ``auto_preference`` that can be used now, in preference order."""
+        if self._available is None:
+            self._available = []
+            for name in self.config.auto_preference:
+                prof = self.config.vlms.get(name)
+                if prof is None:
+                    continue
+                ok, why = build_backend(prof, name).is_available()
+                if ok:
+                    self._available.append(name)
+                else:
+                    log.debug("auto VLM: %s unavailable (%s)", name, why)
+        return list(self._available)
+
     def _resolve_auto(self) -> str | None:
         if self._auto is not False:
             return self._auto  # type: ignore[return-value]
-        chosen = None
-        for name in self.config.auto_preference:
-            prof = self.config.vlms.get(name)
-            if prof is None:
-                continue
-            ok, why = build_backend(prof, name).is_available()
-            if ok:
-                chosen = name
-                break
-            log.debug("auto VLM: %s unavailable (%s)", name, why)
+        avail = self.available_auto()
+        chosen = avail[0] if avail else None
         if chosen is None:
             log.warning("No VLM available (no API keys / local servers found): running with classical CV only.")
         else:

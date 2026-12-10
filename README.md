@@ -148,7 +148,7 @@ drawid agents --vlm claude --agent-vlm text_reader=ollama-qwen   # who would use
 
 * **Profiles.** `claude`, `claude-sonnet`, `claude-haiku`, `gpt`, `gemini`, `ollama-qwen-small`, `ollama-qwen`, `ollama-llama`, `vllm-qwen`, `hf-qwen`, `local-finetuned` and `mock`. Add your own in a YAML file (see [`configs/example.yaml`](configs/example.yaml)).
 * **Ad-hoc specs.** `provider:model[@base_url]`, for example `anthropic:claude-opus-5-5`, `openai:gpt-5`, `gemini:gemini-2.5-pro`, `ollama:qwen2.5vl:7b@http://gpu-box:11434`, `vllm:Qwen/Qwen2.5-VL-7B-Instruct`, `lmstudio:<model>`, `openrouter:<model>` or `hf:Qwen/Qwen2.5-VL-3B-Instruct`.
-* **`auto`** (the default) picks the first usable entry in `auto_preference`. **`none`** runs classical CV only.
+* **`auto`** (the default) picks the first usable entry in `auto_preference` (Claude, GPT, Gemini, Ollama `qwen2.5vl:7b`, Ollama `qwen2.5vl:3b`, vLLM, SmolVLM). With `auto`, the other usable entries also read the whole picture as second opinions (`vlm_analyst.compare: all | local | none`). **`none`** runs classical CV only.
 * **Per agent.** Use `--agent-vlm verifier=claude --agent-vlm text_reader=ollama-qwen`, or `agent_vlms:` in the config. For example, a cheap local model can read hundreds of crops while a strong model verifies and plans. `planner` is a valid agent name too.
 * **Web UI.** `drawid ui` has a global VLM drop-down (or a custom spec) and per-agent drop-downs.
 * Each profile also sets `max_image_side`, `max_images_per_call`, `bbox_format` (`xyxy_1000`, `yxyx_1000` or `xyxy_pixels`), `temperature`, `max_tokens` and `extra` (request parameters, `adapter_path` for LoRA weights, `device_map`, `dtype` …).
@@ -185,7 +185,7 @@ Engines are ordered **local before remote**, then by size and price, and grouped
 | tier | engines (default config) | default vote weight |
 |---|---|---|
 | 0 local OCR | Tesseract (4 page modes), EasyOCR, TrOCR (small / base / large) | 0.6 |
-| 1 local VLM ≤ 4B | `ollama-qwen-small` (qwen2.5vl:3b), `hf-qwen` (Qwen2.5-VL-3B), `local-finetuned` | 1.0 |
+| 1 local VLM ≤ 4B | `ollama-qwen-small` (qwen2.5vl:3b), `hf-qwen` (Qwen2.5-VL-3B), `hf-smolvlm` (SmolVLM 2B), `local-finetuned` | 1.0 |
 | 2 local VLM > 4B | `ollama-qwen` (7B), `vllm-qwen` (7B on localhost), `ollama-llama` (11B) | 1.3 |
 | 3 cloud, cheap | `claude-haiku`, `gemini` (flash) | 1.5 |
 | 4 cloud, mid | `claude-sonnet`, `gpt` | 2.0 |
@@ -233,7 +233,7 @@ The result is stored in `graph.eg` (areas, spots, lines, issues), written to `<p
 ## The Agents tab and the VLM's own reading
 
 - **Agents tab:** one row per agent, with its step in the workflow from the Workflow tab (`off` when switched off there), the facts it needs and gives, which VLM it would use with the current config, and its parameters. Click a row for details: which agents feed it and which use its output, what re-running it makes stale, and its config section.
-- **VLM interpretation (Analyse tab):** the `vlm_analyst` agent reads the whole picture at once. Its own answer is now kept as `vlm_reading` in the JSON and shown under the detections, before it is merged with them: the model, its summary of the page, the shapes, texts and connections it saw (drawn on the page), and how much of it was merged.
+- **VLM interpretation (Analyse tab):** the `vlm_analyst` agent reads the whole picture at once. Its own answer is kept in `vlm_readings` in the JSON and shown under the detections, before it is merged with them: the model, its summary of the page, the shapes, texts and connections it saw (drawn on the page), and how much of it was merged. When no model is chosen (`auto`), every available VLM reads the picture and each reading is shown side by side; only the first is merged. Set `vlm_analyst.compare: local` to skip the paid cloud models for these second opinions, or `none` to ask only one model.
 
 ## Editing the workflow graphically
 
@@ -420,5 +420,5 @@ configs/example.yaml   examples/images   scripts/download_fonts.py   tests/
 ```
 
 ```bash
-pytest          # 82 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
+pytest          # 83 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
 ```

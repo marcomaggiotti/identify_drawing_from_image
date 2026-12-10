@@ -145,11 +145,29 @@ class Orchestrator:
             backend = self.registry.for_agent(cls.name) if cls.uses_vlm else None
             self.agents[cls.name] = cls(self.config, backend)
         self.planner_vlm = self.registry.for_agent("planner")
+        self.agents["vlm_analyst"].others = self._comparison_vlms()
         wf = self.config.orchestrator.workflow
         self.workflow = Workflow.parse(wf) if wf else default_workflow()
         errors = [m for sev, m in self.workflow.validate(agent_catalog()) if sev == "error"]
         if errors:
             raise WorkflowError("invalid workflow: " + "; ".join(errors))
+
+    def _comparison_vlms(self) -> list[VLMBackend]:
+        """No model chosen (auto) -> the other available VLMs also read the whole picture."""
+        mode = (self.config.vlm_analyst.compare or "none").lower()
+        reg = self.registry
+        if mode not in ("all", "local") or reg._overrides or self.config.vlm_for("vlm_analyst").lower() != "auto":
+            return []
+        main = self.agents["vlm_analyst"].vlm
+        out = []
+        for name in reg.available_auto():
+            b = reg.get(name)
+            if b is None or (main is not None and b.name == main.name):
+                continue
+            if mode == "local" and b.provider in ("anthropic", "openai", "gemini"):
+                continue
+            out.append(b)
+        return out
 
     # ------------------------------------------------------------------ public
     def describe_agents(self) -> list[str]:

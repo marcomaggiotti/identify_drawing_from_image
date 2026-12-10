@@ -7,7 +7,7 @@
 #   "none"  -> classical computer vision + local models only
 #   <name>  -> a profile below, or an ad-hoc spec "provider:model[@base_url]"
 default_vlm: auto
-auto_preference: [claude, gpt, gemini, ollama-qwen, vllm-qwen]
+auto_preference: [claude, gpt, gemini, ollama-qwen, ollama-qwen-small, vllm-qwen, hf-smolvlm]
 
 # Optional per-agent VLM selection (agent name -> profile/spec). Example:
 #   agent_vlms: {text_reader: ollama-qwen, verifier: claude, planner: claude}
@@ -57,6 +57,10 @@ vlms:
     model: Qwen/Qwen2.5-VL-7B-Instruct
     base_url: http://localhost:8000/v1
     api_key_env: VLLM_API_KEY
+  hf-smolvlm:
+    provider: hf
+    model: HuggingFaceTB/SmolVLM-Instruct
+    max_image_side: 1024
   hf-qwen:
     provider: hf
     model: Qwen/Qwen2.5-VL-3B-Instruct
@@ -114,6 +118,10 @@ text:
 
 vlm_analyst:
   enabled: true
+  # with default_vlm: auto (no model chosen), also ask every other available VLM in auto_preference
+  # for its reading of the whole picture (shown side by side; only the first one is merged).
+  # all | local (skip cloud APIs) | none
+  compare: all
 
 verifier:
   enabled: true
