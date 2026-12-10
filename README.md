@@ -418,7 +418,8 @@ What the measurements say (in this container):
 ```
 drawing_identifier/
   agents/        base (Agent, blackboard), perception agents, VLM agents, logic (existential graphs), orchestrator (workflow / planner)
-  vision/        preprocess, shapes, lines, text_layout, topology, geometry, oval_ensemble, clean
+  vision/        polish (ImagePolisher: crop, resize, flatten, binarise, specks, rules), preprocess (orientation, stroke width),
+                 shapes, lines, text_layout, topology, geometry, oval_ensemble, clean, text_blocks
   vlm/           backends (anthropic, openai/compatible, gemini, ollama, hf, mock) + registry
   synthetic/     hand-drawing primitives, handwriting, scene generator, dataset exporters
   transcription/ engines (every VLM + Tesseract / EasyOCR / TrOCR), metrics, consensus cascade, segment benchmark, corrections
@@ -434,5 +435,5 @@ configs/example.yaml   examples/images   scripts/download_fonts.py   tests/
 ```
 
 ```bash
-pytest          # 88 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
+pytest          # 95 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
 ```

@@ -1,7 +1,9 @@
-"""Page extraction, orientation, illumination flattening and ink binarisation.
+"""Preprocessing: polish the page, then measure and orient it.
 
-Designed for scans/microfilm of notebooks: bright page on a dark frame,
-two-page spreads with a gutter, ruled paper, stains, pages rotated by 90 degrees.
+The pixel work (page crop, resize, background flattening, binarisation, speck and rule
+removal) is done by :class:`vision.polish.ImagePolisher`; this module adds what is
+*measured* on the polished ink: the pen's stroke width and the page orientation
+(pages lying on their side are common on microfilm).
 """
 
 from __future__ import annotations
@@ -11,9 +13,9 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 from PIL import Image, ImageOps
-from skimage.morphology import skeletonize
 
-from .geometry import disk, odd
+from .geometry import disk, stroke_width
+from .polish import ImagePolisher, PolishParams
 
 ROTATIONS = {
     0: None,
@@ -42,143 +44,6 @@ def load_image(path: str) -> np.ndarray:
 def rotate(img: np.ndarray, degrees_cw: int) -> np.ndarray:
     code = ROTATIONS[int(degrees_cw) % 360]
     return img if code is None else cv2.rotate(img, code)
-
-
-def ink_gray(bgr: np.ndarray) -> np.ndarray:
-    """Grey image where ink is dark.
-
-    Uses the max channel (HSV value): coloured ruled lines (light blue, red margins)
-    stay bright, while black/brown ink stays dark.
-    """
-    if bgr.ndim == 2:
-        return bgr.copy()
-    return bgr[:, :, :3].max(axis=2)
-
-
-def find_page(gray: np.ndarray) -> tuple[int, int, int, int] | None:
-    """Bounding box (x, y, w, h) of the bright page on a dark scanner frame, or None."""
-    h, w = gray.shape
-    s = 600.0 / max(h, w)
-    small = cv2.resize(gray, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
-    blur = cv2.GaussianBlur(small, (0, 0), 3)
-    thr, bright = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    bright = cv2.morphologyEx(bright, cv2.MORPH_OPEN, disk(4))
-    n, lab, stats, _ = cv2.connectedComponentsWithStats(bright, 8)
-    if n <= 1:
-        return None
-    i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    x, y, bw, bh, area = stats[i]
-    frac = (bw * bh) / float(small.shape[0] * small.shape[1])
-    inside = blur[lab == i].mean()
-    outside = blur[lab != i].mean() if (lab != i).any() else inside
-    if not (0.12 < frac < 0.93) or inside - outside < 40:
-        return None
-    inset = 0.006 * max(bw, bh)
-    x0 = (x + inset) / s
-    y0 = (y + inset) / s
-    x1 = (x + bw - inset) / s
-    y1 = (y + bh - inset) / s
-    return int(x0), int(y0), int(x1 - x0), int(y1 - y0)
-
-
-def flatten_background(gray: np.ndarray) -> np.ndarray:
-    """Divide by an estimate of the paper background (removes stains, shading, vignetting)."""
-    h, w = gray.shape
-    k = odd(max(15, min(h, w) / 45))
-    bg = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, disk(k // 2))
-    bg = cv2.medianBlur(bg, min(k, 255))
-    bg = np.maximum(bg.astype(np.float32), 1.0)
-    norm = np.clip(gray.astype(np.float32) * 255.0 / bg, 0, 255)
-    return norm.astype(np.uint8)
-
-
-def binarize(norm: np.ndarray) -> np.ndarray:
-    """Ink mask (bool) from a background-flattened grey image."""
-    otsu, _ = cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    t = float(np.clip(otsu, 140, 215))
-    ink = norm < t
-    # hysteresis: keep faint pixels connected to clearly dark ones
-    strong = norm < t * 0.8
-    n, lab = cv2.connectedComponents(ink.astype(np.uint8), connectivity=8)
-    keep = np.zeros(n, bool)
-    keep[np.unique(lab[strong])] = True
-    keep[0] = False
-    return keep[lab]
-
-
-def remove_specks(ink: np.ndarray, min_area: int) -> np.ndarray:
-    n, lab, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
-    keep = stats[:, cv2.CC_STAT_AREA] >= min_area
-    keep[0] = False
-    return keep[lab]
-
-
-def remove_ruled_lines(ink: np.ndarray, frac: float = 0.33, max_thickness: float = 4.0, page_span: float = 0.7) -> tuple[np.ndarray, np.ndarray]:
-    """Remove long, perfectly straight, thin horizontal/vertical rules (ruled paper, gutters, frames).
-
-    A straight run counts as a rule when it spans most of the page (``page_span``), or when it
-    is at least ``frac`` long *and* stands alone (its ink is not joined to other strokes, unlike
-    the side of a drawn rectangle). Heavy lines (thicker than ``max_thickness``) are kept, and
-    strokes crossing a removed rule are re-joined so shapes drawn over ruled paper stay closed.
-    """
-    h, w = ink.shape
-    u8 = ink.astype(np.uint8)
-    out = ink.copy()
-    rules = np.zeros_like(ink)
-    t = max(1, int(round(max_thickness)))
-    n_ink, ink_lab, ink_st, _ = cv2.connectedComponentsWithStats(u8, connectivity=8)
-    for horizontal in (True, False):
-        k = (max(10, int(w * frac)), 1) if horizontal else (1, max(10, int(h * frac)))
-        line = cv2.morphologyEx(u8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, k)) > 0
-        if not line.any():
-            continue
-        # thickness test: a thin rule disappears when opened across its width
-        across = (1, t + 1) if horizontal else (t + 1, 1)
-        thick = cv2.morphologyEx(u8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, across)) > 0
-        line &= ~thick
-        # keep only runs that look like page furniture
-        n, lab, st, _ = cv2.connectedComponentsWithStats(line.astype(np.uint8), connectivity=8)
-        keep = np.zeros(n, bool)
-        for i in range(1, n):
-            x, y, bw, bh, _ = st[i]
-            length = bw if horizontal else bh
-            span = length / float(w if horizontal else h)
-            if span >= page_span:
-                keep[i] = True
-                continue
-            ids = np.unique(ink_lab[lab == i])
-            ids = ids[ids > 0]
-            perp = max((ink_st[j, cv2.CC_STAT_HEIGHT] if horizontal else ink_st[j, cv2.CC_STAT_WIDTH]) for j in ids) if len(ids) else 0
-            keep[i] = perp <= 3 * t + 2  # nothing else hangs off it
-        keep[0] = False
-        line = keep[lab]
-        if not line.any():
-            continue
-        line = cv2.dilate(line.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-        line &= ink
-        removed = out & ~line
-        bridge = (1, 2 * t + 5) if horizontal else (2 * t + 5, 1)
-        rejoin = cv2.morphologyEx(removed.astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, bridge)) > 0
-        out = removed | (rejoin & line)
-        rules |= line & ~out
-    return out, rules
-
-
-def stroke_width(ink: np.ndarray) -> tuple[float, float]:
-    """(median stroke width, 90th percentile stroke width) in pixels."""
-    if ink.sum() < 20 or ink.mean() > 0.5:
-        return 2.0, 3.0
-    dist = cv2.distanceTransform(ink.astype(np.uint8), cv2.DIST_L2, 5)
-    skel = skeletonize(ink)
-    vals = dist[skel]
-    if len(vals) == 0:
-        return 2.0, 3.0
-    cap = max(4.0, 0.02 * max(ink.shape))
-    med = float(np.clip(2.0 * float(np.median(vals)) - 1.0, 1.5, cap))
-    p90 = float(np.clip(2.0 * float(np.percentile(vals, 90)) - 1.0, med, cap))
-    if not (np.isfinite(med) and np.isfinite(p90)):
-        return 2.0, 3.0
-    return med, p90
 
 
 def _small_components(ink: np.ndarray, max_dim: int) -> np.ndarray:
@@ -248,39 +113,16 @@ def preprocess(
     crop_page: bool = True,
     rotation: int | None = None,
     remove_rules: bool = True,
+    polisher: ImagePolisher | None = None,
 ) -> Preprocessed:
-    """Full preprocessing. ``rotation=None`` means estimate it classically."""
+    """Polish the page, measure the pen, fix the orientation. ``rotation=None`` means estimate it classically.
+
+    ``polisher`` overrides ``max_side`` / ``crop_page`` / ``remove_rules`` with its own parameters.
+    """
     oh, ow = bgr.shape[:2]
-    notes: list[str] = []
-    gray0 = ink_gray(bgr)
-    crop = find_page(gray0) if crop_page else None
-    if crop is not None:
-        x, y, w, h = crop
-        bgr = bgr[y : y + h, x : x + w]
-        notes.append(f"cropped page {crop} from {ow}x{oh} frame")
-    h, w = bgr.shape[:2]
-    scale = 1.0
-    if max(h, w) > max_side:
-        scale = max_side / float(max(h, w))
-        bgr = cv2.resize(bgr, (int(round(w * scale)), int(round(h * scale))), interpolation=cv2.INTER_AREA)
-    elif max(h, w) < 900:
-        scale = 900 / float(max(h, w))
-        bgr = cv2.resize(bgr, (int(round(w * scale)), int(round(h * scale))), interpolation=cv2.INTER_CUBIC)
-
-    def _ink_of(img):
-        g = flatten_background(ink_gray(img))
-        ink = binarize(g)
-        if ink.mean() > 0.5:
-            # negative scan (light lines on a dark ground): invert and start again
-            g = flatten_background(255 - ink_gray(img))
-            ink = binarize(g)
-        ink = remove_specks(ink, 6)
-        rules = None
-        if remove_rules:
-            ink, rules = remove_ruled_lines(ink, max_thickness=max(2.0, 1.5 * stroke_width(ink)[0]))
-        return g, ink, rules
-
-    gray, ink, rules = _ink_of(bgr)
+    polisher = polisher or ImagePolisher(PolishParams(max_side=max_side, crop_page=crop_page, remove_rules=remove_rules))
+    pol = polisher.polish(bgr)
+    bgr, gray, ink, rules, notes = pol.image, pol.gray, pol.ink, pol.rules, list(pol.notes)
     sw, heavy = stroke_width(ink)
     if rotation is None:
         rotation, conf = estimate_rotation(ink, sw)
@@ -292,7 +134,7 @@ def preprocess(
         ink = rotate(ink.astype(np.uint8), rotation).astype(bool)
         if rules is not None:
             rules = rotate(rules.astype(np.uint8), rotation).astype(bool)
-    ink = remove_specks(ink, max(6, int(0.8 * sw * sw)))
+    ink = polisher.remove_specks(ink, max(polisher.params.speck_area, int(0.8 * sw * sw)))  # specks relative to the pen
     return Preprocessed(
         image=bgr,
         gray=gray,
@@ -300,8 +142,8 @@ def preprocess(
         stroke_width=sw,
         heavy_width=heavy,
         rotation=int(rotation or 0),
-        crop=crop,
-        scale=scale,
+        crop=pol.crop,
+        scale=pol.scale,
         original_size=(ow, oh),
         rules=rules,
         notes=notes,
