@@ -16,6 +16,7 @@ from typing import Any, Sequence
 import numpy as np
 from PIL import Image
 
+from .. import progress
 from ..config import VLMProfile
 
 log = logging.getLogger(__name__)
@@ -214,7 +215,13 @@ class VLMBackend(ABC):
         if len(pil) > self.max_images_per_call:
             raise VLMError(f"{self.name} accepts at most {self.max_images_per_call} images per call")
         t0 = time.time()
-        resp = self._generate(prompt, pil, system, max_tokens or self.profile.max_tokens, json_mode)
+        progress.emit("vlm_start", model=self.name, images=len(pil))
+        try:
+            resp = self._generate(prompt, pil, system, max_tokens or self.profile.max_tokens, json_mode)
+        except Exception:
+            progress.emit("vlm_end", model=self.name, seconds=time.time() - t0, ok=False)
+            raise
+        progress.emit("vlm_end", model=self.name, seconds=time.time() - t0, ok=True)
         resp.seconds = time.time() - t0
         self.calls += 1
         self.total_seconds += resp.seconds

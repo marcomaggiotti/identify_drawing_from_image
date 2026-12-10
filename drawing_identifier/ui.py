@@ -36,7 +36,7 @@ def build_app(config_path: str | None = None):
         rows = VLMRegistry(base_cfg).describe()
         return [[r["name"], r["provider"], r["model"], r["available"], r["status"]] for r in rows]
 
-    def run(image, vlm, custom, mode, detector, weights, ocr, verify, workflow, *agent_choices):
+    def run(image, vlm, custom, mode, detector, weights, ocr, verify, workflow, *agent_choices, progress=gr.Progress()):
         if image is None:
             return None, "Upload an image first.", "{}", "", gr.update(visible=False), "", None, ""
         try:
@@ -54,7 +54,9 @@ def build_app(config_path: str | None = None):
         }
         cfg = load_config(config_path, overrides)
         bgr = np.asarray(image)[:, :, ::-1].copy()
-        res = Orchestrator(cfg).analyze(bgr, source="upload")
+        tracker = ProgressTracker(progress, "Analysing")
+        with tracker, listening(tracker):
+            res = Orchestrator(cfg).analyze(bgr, source="upload")
         overlay = res.overlay()[:, :, ::-1]
         md = (f"> {res.graph.summary}\n\n" if res.graph.summary else "") + res.description()
         md += "\n\n**Agent trace**\n\n" + "\n".join(f"{e.step}. `{e.agent}` ({e.seconds:.1f}s): {e.message}" for e in res.graph.trace)
@@ -72,7 +74,9 @@ def build_app(config_path: str | None = None):
         )
 
     from .ui_agents import build_agents_tab
+    from .progress import listening
     from .ui_bench import build_benchmark_tab
+    from .ui_progress import ProgressTracker
     from .ui_vlm import text_blocks_markdown, vlm_markdown, vlm_overlays
     from .ui_workflow import build_workflow_tab, workflow_for_run
     from .workflow import WorkflowError
@@ -113,7 +117,7 @@ def build_app(config_path: str | None = None):
         build_benchmark_tab(gr, config_path)
         workflow = build_workflow_tab(gr)
         build_agents_tab(gr, config_path, workflow)
-        go.click(run, [image, vlm, custom, mode, detector, weights, ocr, verify, workflow, *agent_dd], [overlay, desc, js, mm, vlm_img, vlm_md, text_img, text_md])
+        go.click(run, [image, vlm, custom, mode, detector, weights, ocr, verify, workflow, *agent_dd], [overlay, desc, js, mm, vlm_img, vlm_md, text_img, text_md], show_progress_on=[overlay, text_img])
     return app
 
 

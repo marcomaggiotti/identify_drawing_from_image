@@ -22,6 +22,7 @@ from ..vlm.base import VLMBackend
 from ..vlm.registry import VLMRegistry
 from ..workflow import Workflow, WorkflowError, agent_catalog, default_workflow
 from ..eg import egif_file
+from .. import progress
 from . import lc_graph
 from .base import Agent, AgentReport, AnalysisContext
 from .logic import ExistentialGraphAgent
@@ -200,6 +201,13 @@ class Orchestrator:
             img = normalize_array(image)
         ctx = AnalysisContext(config=self.config, original=img, source=source)
         mode = (mode or self.config.orchestrator.mode).lower()
+        planned = [n for n in self.workflow.order() if n.enabled]
+        rounds = self.config.verifier.max_rounds if self.config.verifier.enabled and self.agents["verifier"].can_run() else 0
+        progress.emit(
+            "plan",
+            total=len(planned) + 2 + max(0, rounds - 1) * 2,  # + final topology / renumbered readings; extra verifier rounds
+            vlm_agents=sorted(a.name for a in self.agents.values() if a.vlm is not None),
+        )
         if mode == "langgraph":
             ok, why = lc_graph.available()
             if ok:

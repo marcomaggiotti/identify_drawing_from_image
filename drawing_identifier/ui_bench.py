@@ -8,6 +8,7 @@ without a browser; :func:`build_benchmark_tab` wires them into Gradio.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import html
 import tempfile
 from pathlib import Path
@@ -343,6 +344,20 @@ def _selection(img: np.ndarray, bx, by, ex, ey, rotation, pad) -> tuple[Box, np.
     return box, segment(img, box, rotation, pad)
 
 
+@contextmanager
+def _tracking(bar, label: str, total: int | None):
+    """Progress bar for the engines / VLMs of one benchmark run (no bar outside the UI)."""
+    if bar is None:
+        yield
+        return
+    from .progress import listening
+    from .ui_progress import ProgressTracker
+
+    tracker = ProgressTracker(bar, label, total or None)
+    with tracker, listening(tracker):
+        yield
+
+
 def _preset_of(which: str):
     return lambda infos: preset(infos, which)
 
@@ -411,13 +426,14 @@ class BenchCallbacks:
         extra = [i["id"] for i in inf if i["id"].startswith("vlm:") and i["available"] and i["id"][4:] in [s.strip() for s in (spec or "").split(",")]]
         return inf, self.gr.update(choices=engine_choices(inf), value=preset(inf, "ready") + extra), unavailable_markdown(inf)
 
-    def on_compare(self, img, bx, by, ex, ey, r, p, eng, spec, vars_, ref, ma, ag, si, cs, rem, pe, sort_by):
+    def on_compare(self, img, bx, by, ex, ey, r, p, eng, spec, vars_, ref, ma, ag, si, cs, rem, pe, sort_by, progress=None):
         if img is None:
             return [], "Upload an image first.", "", [], None, {}
         box, seg = _selection(img, bx, by, ex, ey, r, p)
         params = consensus_params(ma, ag, si, cs, rem, pe)
         cfg = load_config(self.config_path)
-        rows, cons, sel = compare(cfg, seg, eng, spec, vars_, ref, params)
+        with _tracking(progress, "Comparing engines", len(eng or []) * max(1, len(vars_ or []))):
+            rows, cons, sel = compare(cfg, seg, eng, spec, vars_, ref, params)
         target, label = (ref, "reference") if ref else ((cons.text if cons else "") or "", "consensus")
         st = {"box": box, "consensus": cons.to_dict() if cons else None}
         return (
@@ -429,13 +445,14 @@ class BenchCallbacks:
             st,
         )
 
-    def on_cascade(self, img, bx, by, ex, ey, r, p, eng, spec, ref, ma, ag, si, cs, rem, pe, sort_by):
+    def on_cascade(self, img, bx, by, ex, ey, r, p, eng, spec, ref, ma, ag, si, cs, rem, pe, sort_by, progress=None):
         if img is None:
             return "Upload an image first.", [], "", "", [], None
         box, seg = _selection(img, bx, by, ex, ey, r, p)
         params = consensus_params(ma, ag, si, cs, rem, pe)
         cfg = load_config(self.config_path)
-        res, sel, plan_lines = cascade(cfg, seg, eng, spec, params)
+        with _tracking(progress, "Consensus cascade", len(eng or [])):
+            res, sel, plan_lines = cascade(cfg, seg, eng, spec, params)
         if res is None:
             return cascade_markdown(None, [], sel), [], "", "", [], None
         rows = rows_from_cascade(res, ref, params)
@@ -573,15 +590,23 @@ def build_benchmark_tab(gr, config_path: str | None = None) -> None:
             btn.click(_preset_of(which), [infos], [engines_cb])
         b_refresh.click(cb.on_refresh, [custom], [infos, engines_cb, unavail_md])
         settings = [min_agree, agreement, simil, case_cb, remote_cb, per_engine_cb]
+        def compare_fn(*args, progress=gr.Progress()):
+            return cb.on_compare(*args, progress=progress)
+
+        def cascade_fn(*args, progress=gr.Progress()):
+            return cb.on_cascade(*args, progress=progress)
+
         run_all.click(
-            cb.on_compare,
+            compare_fn,
             [orig, *coords, rot, pad, engines_cb, custom, variants_cb, reference, *settings, sort_dd],
             [result_table, summary, diff_view, rows_state, files, last],
+            show_progress_on=[page],
         )
         run_casc.click(
-            cb.on_cascade,
+            cascade_fn,
             [orig, *coords, rot, pad, engines_cb, custom, reference, *settings, sort_dd],
             [casc_md, result_table, summary, diff_view, rows_state, files],
+            show_progress_on=[page],
         )
 
         save_btn.click(cb.on_save, [orig, *coords, rot, pad, reference, corr_dir, rows_state], [corr_msg])
