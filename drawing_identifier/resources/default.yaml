@@ -75,7 +75,6 @@ vlms:
 orchestrator:
   mode: pipeline          # pipeline | planner (a VLM decides which agent runs next)
   max_steps: 20
-  stop_if_not_drawing: false
   workflow: null          # a workflow graph (JSON file) to run instead of the built-in order (UI: Workflow tab)
 
 preprocess:

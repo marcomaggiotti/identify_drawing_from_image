@@ -34,7 +34,6 @@ class VLMProfile(BaseModel):
 class OrchestratorConfig(BaseModel):
     mode: str = "pipeline"
     max_steps: int = 20
-    stop_if_not_drawing: bool = False
     # pipeline mode: a workflow graph (JSON file path or inline dict) instead of the built-in order;
     # edit it graphically in the UI's Workflow tab or export the default with `drawid workflow`
     workflow: str | dict | None = None

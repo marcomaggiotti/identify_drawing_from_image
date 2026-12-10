@@ -80,6 +80,10 @@ def describe(g: DiagramGraph, max_items: int = 60) -> str:
         f"Found {st['shapes']} shape(s) ({kinds or 'none'}), {st['connections']} connection(s) and {st['texts']} text item(s);"
         f" nesting depth {st['max_depth']}."
     )
+    if g.page and g.page.get("contents"):
+        mix = ", ".join(f"{k} {v:.0%}" for k, v in g.page["contents"].items() if v >= 0.01)
+        kinds = g.page.get("diagram_kinds")
+        out.append(f"Page: {mix or 'no ink'}; {len(g.page.get('diagram_regions', []))} diagram region(s)" + (f" ({', '.join(kinds)})" if kinds else "") + ".")
 
     def tx(ids):
         return ", ".join(g.label(i) for i in ids)

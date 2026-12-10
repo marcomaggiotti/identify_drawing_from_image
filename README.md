@@ -60,7 +60,7 @@ Agents never call each other. They read and write a shared **blackboard** (the `
 | agent | does | uses |
 |---|---|---|
 | `preprocess` | finds the page in a microfilm frame, fixes the orientation (classical guess, confirmed by the VLM), flattens stains and lighting, binarises the ink, removes ruled lines and gutters | CV + VLM |
-| `triage` | decides whether the image is a hand drawing or diagram rather than a photo or plain text | CV + VLM |
+| `triage` | page survey: every page is handwritten, so it measures how much is prose, diagrams, formulas and free drawings, and locates the diagram regions (saved as `page` in the JSON) | CV + VLM |
 | `shapes` | finds closed outlines (enclosed areas, merged when lines cut them, plus filled outlines for cluttered interiors; pen gaps are bridged) and classifies them by IoU against fitted primitives. Can fuse a locally trained YOLO-seg detector | CV + local model |
 | `connections` | erases outlines, separates connectors from handwriting by skeleton statistics, extracts heavy lines of identity by stroke width, detects arrow heads, and re-joins lines cut at outlines | CV |
 | `text_layout` | groups the remaining ink into words and lines without crossing outlines | CV |
@@ -229,6 +229,11 @@ The result is stored in `graph.eg` (areas, spots, lines, issues), written to `<p
 * `drawid analyze page.jpg` prints the EGIF and the first-order formula.
 * `drawid eg out/page.json --write` re-reads a saved analysis, for example after correcting texts by hand.
 * Settings are in the `eg:` section of the config: which strokes count as lines of identity (`line_mode`), how far apart two line ends can be and still join, and which text on the sheet counts as a spot. Free sentences beside the figure are treated as prose.
+
+## The Agents tab and the VLM's own reading
+
+- **Agents tab:** one row per agent, with its step in the workflow from the Workflow tab (`off` when switched off there), the facts it needs and gives, which VLM it would use with the current config, and its parameters. Click a row for details: which agents feed it and which use its output, what re-running it makes stale, and its config section.
+- **VLM interpretation (Analyse tab):** the `vlm_analyst` agent reads the whole picture at once. Its own answer is now kept as `vlm_reading` in the JSON and shown under the detections, before it is merged with them: the model, its summary of the page, the shapes, texts and connections it saw (drawn on the page), and how much of it was merged.
 
 ## Editing the workflow graphically
 
@@ -415,5 +420,5 @@ configs/example.yaml   examples/images   scripts/download_fonts.py   tests/
 ```
 
 ```bash
-pytest          # 80 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
+pytest          # 82 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
 ```

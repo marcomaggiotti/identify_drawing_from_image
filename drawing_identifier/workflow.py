@@ -181,7 +181,7 @@ class Workflow(BaseModel):
 
 
 def agent_catalog() -> dict[str, dict]:
-    """name -> {description, requires, provides, uses_vlm, needs_vlm, params, category}."""
+    """name -> {description, requires, provides, invalidates, uses_vlm, needs_vlm, params, category}."""
     from .agents.orchestrator import AGENT_CLASSES
 
     return {
@@ -189,6 +189,7 @@ def agent_catalog() -> dict[str, dict]:
             "description": c.description,
             "requires": list(c.requires),
             "provides": list(c.provides),
+            "invalidates": list(c.invalidates),
             "uses_vlm": c.uses_vlm,
             "needs_vlm": c.needs_vlm,
             "params": AGENT_PARAMS.get(c.name, {}),
