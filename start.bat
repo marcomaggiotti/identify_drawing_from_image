@@ -33,7 +33,7 @@ if not exist ".venv\Scripts\python.exe" (
 )
 set "VPY=.venv\Scripts\python.exe"
 set "STAMP=.venv\drawid_installed_%EXTRAS:,=_%.txt"
-if /i "%~1"=="update" del /q ".venv\drawid_installed_*.txt" >nul 2>nul
+if /i "%~1"=="update" del /q ".venv\drawid_installed_*.txt" ".venv\drawid_cuda_tried.txt" >nul 2>nul
 if not exist "%STAMP%" (
   echo Installing drawing-identifier [%EXTRAS%] - the first time takes a few minutes ...
   "%VPY%" -m pip install --upgrade pip
@@ -41,6 +41,13 @@ if not exist "%STAMP%" (
   "%VPY%" -m drawing_identifier.cli fonts || echo   ^(fonts not downloaded: the synthetic generator will use built-in fonts^)
   echo ok> "%STAMP%"
 )
+
+rem ---- NVIDIA GPU: the PyTorch that pip installs on Windows is CPU-only ------------
+rem With a GPU, swap in the CUDA build once (also repairs installs made before this check).
+where nvidia-smi >nul 2>nul && "%VPY%" -c "import torch" >nul 2>nul && if not exist ".venv\drawid_cuda_tried.txt" (
+  "%VPY%" -c "import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)" >nul 2>nul || call :cuda_torch
+)
+"%VPY%" -c "import torch; print('PyTorch device:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU only')" 2>nul
 
 rem ---- API keys from .env (optional) --------------------------------------------
 if exist ".env" (
@@ -64,3 +71,17 @@ echo.
 echo Starting the UI on http://127.0.0.1:7860  - close this window to stop it.
 "%VPY%" -m drawing_identifier.cli ui --open
 pause
+exit /b 0
+
+:cuda_torch
+echo ok> ".venv\drawid_cuda_tried.txt"
+echo.
+echo An NVIDIA GPU is present but the installed PyTorch is the CPU-only build.
+echo Installing the CUDA build of PyTorch ^(about 2.5 GB, once^) ...
+"%VPY%" -m pip uninstall -y torch torchvision
+"%VPY%" -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128 && exit /b 0
+"%VPY%" -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126 && exit /b 0
+echo   The CUDA build could not be installed: going back to the CPU build.
+echo   Updating the NVIDIA driver usually fixes this; then run: start.bat update
+"%VPY%" -m pip install torch torchvision
+exit /b 0

@@ -7,7 +7,7 @@
 #   "none"  -> classical computer vision + local models only
 #   <name>  -> a profile below, or an ad-hoc spec "provider:model[@base_url]"
 default_vlm: auto
-auto_preference: [claude, gpt, gemini, ollama-qwen, ollama-qwen-small, vllm-qwen, hf-smolvlm]
+auto_preference: [claude, gpt, gemini, ollama-qwen, ollama-qwen-small, vllm-qwen, hf-qwen, hf-smolvlm]
 
 # Optional per-agent VLM selection (agent name -> profile/spec). Example:
 #   agent_vlms: {text_reader: ollama-qwen, verifier: claude, planner: claude}
