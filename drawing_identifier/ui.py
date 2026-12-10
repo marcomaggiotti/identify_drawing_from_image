@@ -1,10 +1,12 @@
 """Gradio web UI.
 
-* **Analyse**: upload a drawing, pick the VLM (globally or per agent), inspect the result.
+* **Analyse**: upload a drawing, pick the VLM (globally or per agent), inspect the result and
+  the VLM's own interpretation of the whole picture (see :mod:`drawing_identifier.ui_vlm`).
 * **Benchmark**: select a segment and compare every transcription engine on it, or run the
   local-first consensus cascade (see :mod:`drawing_identifier.ui_bench`).
 * **Workflow**: the agent pipeline as a graph edited with the mouse; Analyse runs it
   (see :mod:`drawing_identifier.ui_workflow`).
+* **Agents**: every agent, what it needs and gives, its VLM and settings (:mod:`drawing_identifier.ui_agents`).
 """
 
 from __future__ import annotations
@@ -36,11 +38,11 @@ def build_app(config_path: str | None = None):
 
     def run(image, vlm, custom, mode, detector, weights, ocr, verify, workflow, *agent_choices):
         if image is None:
-            return None, "Upload an image first.", "{}", ""
+            return None, "Upload an image first.", "{}", "", None, ""
         try:
             wf = workflow_for_run(workflow) if mode == "pipeline" else None
         except WorkflowError as e:
-            return None, f"**The workflow in the Workflow tab is invalid:** {e}", "{}", ""
+            return None, f"**The workflow in the Workflow tab is invalid:** {e}", "{}", "", None, ""
         sel = custom.strip() if vlm == "custom" else vlm
         overrides: dict = {
             "default_vlm": sel or "auto",
@@ -56,9 +58,12 @@ def build_app(config_path: str | None = None):
         overlay = res.overlay()[:, :, ::-1]
         md = (f"> {res.graph.summary}\n\n" if res.graph.summary else "") + res.description()
         md += "\n\n**Agent trace**\n\n" + "\n".join(f"{e.step}. `{e.agent}` ({e.seconds:.1f}s): {e.message}" for e in res.graph.trace)
-        return overlay, md, res.graph.to_json(include_trace=False), to_mermaid(res.graph)
+        vimg = vlm_overlay(res.context.image[:, :, ::-1], res.graph)
+        return overlay, md, res.graph.to_json(include_trace=False), to_mermaid(res.graph), gr.update(value=vimg, visible=vimg is not None), vlm_markdown(res.graph)
 
+    from .ui_agents import build_agents_tab
     from .ui_bench import build_benchmark_tab
+    from .ui_vlm import vlm_markdown, vlm_overlay
     from .ui_workflow import build_workflow_tab, workflow_for_run
     from .workflow import WorkflowError
 
@@ -81,7 +86,12 @@ def build_app(config_path: str | None = None):
                     with gr.Accordion("VLM availability", open=False):
                         gr.Dataframe(availability(), headers=["profile", "provider", "model", "available", "status"], interactive=False)
                 with gr.Column(scale=2):
-                    overlay = gr.Image(label="Detections")
+                    overlay = gr.Image(label="Detections (all agents, fused)")
+                    with gr.Accordion("VLM interpretation of the whole picture", open=True):
+                        with gr.Row():
+                            vlm_img = gr.Image(label="What the VLM sees", interactive=False, scale=1)
+                            vlm_md = gr.Markdown("Run an analysis with a VLM to see how it reads the full drawing.")
+                    gr.Markdown("#### Detections")
                     desc = gr.Markdown()
                     with gr.Tab("JSON"):
                         js = gr.Code(language="json")
@@ -89,7 +99,8 @@ def build_app(config_path: str | None = None):
                         mm = gr.Code()
         build_benchmark_tab(gr, config_path)
         workflow = build_workflow_tab(gr)
-        go.click(run, [image, vlm, custom, mode, detector, weights, ocr, verify, workflow, *agent_dd], [overlay, desc, js, mm])
+        build_agents_tab(gr, config_path, workflow)
+        go.click(run, [image, vlm, custom, mode, detector, weights, ocr, verify, workflow, *agent_dd], [overlay, desc, js, mm, vlm_img, vlm_md])
     return app
 
 

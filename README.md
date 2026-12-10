@@ -230,6 +230,11 @@ The result is stored in `graph.eg` (areas, spots, lines, issues), written to `<p
 * `drawid eg out/page.json --write` re-reads a saved analysis, for example after correcting texts by hand.
 * Settings are in the `eg:` section of the config: which strokes count as lines of identity (`line_mode`), how far apart two line ends can be and still join, and which text on the sheet counts as a spot. Free sentences beside the figure are treated as prose.
 
+## The Agents tab and the VLM's own reading
+
+- **Agents tab:** one row per agent, with its step in the workflow from the Workflow tab (`off` when switched off there), the facts it needs and gives, which VLM it would use with the current config, and its parameters. Click a row for details: which agents feed it and which use its output, what re-running it makes stale, and its config section.
+- **VLM interpretation (Analyse tab):** the `vlm_analyst` agent reads the whole picture at once. Its own answer is now kept as `vlm_reading` in the JSON and shown under the detections, before it is merged with them: the model, its summary of the page, the shapes, texts and connections it saw (drawn on the page), and how much of it was merged.
+
 ## Editing the workflow graphically
 
 The analysis is a graph of agents, and the **Workflow** tab shows it as boxes and arrows you edit with the mouse:
@@ -415,5 +420,5 @@ configs/example.yaml   examples/images   scripts/download_fonts.py   tests/
 ```
 
 ```bash
-pytest          # 80 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
+pytest          # 82 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
 ```

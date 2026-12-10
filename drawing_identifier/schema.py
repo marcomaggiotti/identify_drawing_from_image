@@ -217,6 +217,7 @@ class DiagramGraph(BaseModel):
     texts: list[TextItem] = Field(default_factory=list)
     relations: list[Relation] = Field(default_factory=list)
     summary: str | None = None
+    vlm_reading: dict[str, Any] | None = None  # the VLM's own reading of the whole picture (vlm_analyst), before fusion
     eg: dict[str, Any] | None = None  # existential-graph reading (eg.py): egif, fol, areas, spots, lines, issues
     notes: list[str] = Field(default_factory=list)
     trace: list[TraceEvent] = Field(default_factory=list)

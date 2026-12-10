@@ -196,7 +196,10 @@ class VLMAnalystAgent(Agent):
             stats = fuse(g, vg)
         except Exception as e:
             log.warning("vlm_analyst failed: %s", e)
+            g.vlm_reading = {"model": self.vlm.name, "error": f"{e.__class__.__name__}: {e}"[:300]}
             return AgentReport(self.name, f"VLM answer unusable: {e.__class__.__name__}", skipped=True)
+        # keep the VLM's own view of the page (its ids, before fusion) to show beside the detections
+        g.vlm_reading = {"model": self.vlm.name, "fusion": stats, "graph": vg.model_dump(mode="json", exclude={"trace"})}
         if vg.summary:
             g.summary = vg.summary
         if g.is_drawing is None and vg.is_drawing is not None:

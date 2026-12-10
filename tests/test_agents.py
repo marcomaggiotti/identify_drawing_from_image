@@ -104,3 +104,43 @@ def test_broken_vlm_does_not_break_pipeline(simple_drawing):
     orc, _ = _orc(bad)
     res = orc.analyze(simple_drawing)
     assert res.graph.shapes
+
+
+def test_vlm_reading_kept_for_the_ui(simple_drawing):
+    from drawing_identifier.ui_vlm import NO_VLM, vlm_markdown, vlm_overlay
+
+    orc, _ = _orc(ScriptedVLM())
+    res = orc.analyze(simple_drawing)
+    r = res.graph.vlm_reading
+    assert r["model"] == "mock:scripted" and r["graph"]["shapes"] and "added_texts" in r["fusion"]
+    md = vlm_markdown(res.graph)
+    assert "mock:scripted" in md and "Merged into the detections" in md
+    assert vlm_overlay(res.context.image[:, :, ::-1], res.graph).shape == res.context.image.shape
+    # saved with the graph and read back
+    from drawing_identifier.schema import DiagramGraph
+
+    assert DiagramGraph.from_json(res.graph.to_json()).vlm_reading == r
+
+    cv = Orchestrator(load_config(overrides={"default_vlm": "none"})).analyze(simple_drawing)
+    assert cv.graph.vlm_reading is None and vlm_markdown(cv.graph) == NO_VLM
+    assert vlm_overlay(cv.context.image, cv.graph) is None
+
+
+def test_agents_tab_tables():
+    from drawing_identifier.ui_agents import agent_detail, agent_rows, run_positions
+    from drawing_identifier.workflow import agent_catalog, default_workflow
+
+    cfg = load_config(overrides={"default_vlm": "none"})
+    catalog = agent_catalog()
+    rows = agent_rows(cfg, None, catalog)
+    assert {r[1] for r in rows} == set(catalog)
+    assert rows[0][:2] == ["1", "preprocess"]
+    assert dict((r[1], r[5]) for r in rows)["shapes"] == "not used"
+    assert dict((r[1], r[5]) for r in rows)["verifier"].startswith("required: none")
+    wf = default_workflow()
+    wf.node("eg").enabled = False
+    assert run_positions(wf.to_json())["eg"] == "off"
+    assert run_positions('{"nodes": "broken"}') == {}
+    d = agent_detail("shapes", cfg)
+    assert "used by connections" in d and "min_shape_scale" in d and "```yaml" in d
+    assert agent_detail(None, cfg).startswith("Pick")
