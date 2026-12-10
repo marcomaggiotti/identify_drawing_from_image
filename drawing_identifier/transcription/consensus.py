@@ -24,6 +24,7 @@ from typing import Any
 
 import numpy as np
 
+from .. import progress
 from ..config import ConsensusConfig
 from .engines import TIER_NAMES, Reading, Transcriber, make_variants
 from .metrics import medoid, normalize, similarity
@@ -257,10 +258,15 @@ class ConsensusCascade:
             ids = sorted(pending)
 
             def run_engine(e: Transcriber) -> tuple[Transcriber, dict[str, Reading]]:
-                return e, e.read_batch({k: variants[k][e.preferred_variant] for k in ids})
+                t0 = time.time()
+                progress.emit("engine_start", engine=e.label, crops=len(ids))
+                try:
+                    return e, e.read_batch({k: variants[k][e.preferred_variant] for k in ids})
+                finally:
+                    progress.emit("engine_end", engine=e.label, seconds=time.time() - t0)
 
             with ThreadPoolExecutor(max_workers=min(self.workers, len(step))) as ex:
-                outs = list(ex.map(run_engine, step))
+                outs = list(ex.map(progress.in_context(run_engine), step))
             for e, readings in outs:
                 for k in ids:
                     r = readings.get(k) or Reading(error="no answer")

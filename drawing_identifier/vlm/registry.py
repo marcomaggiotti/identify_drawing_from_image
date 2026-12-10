@@ -135,7 +135,9 @@ class VLMRegistry:
                 prof = self.config.vlms.get(name)
                 if prof is None:
                     continue
-                ok, why = build_backend(prof, name).is_available()
+                backend = build_backend(prof, name)
+                check = getattr(backend, "auto_usable", backend.is_available)
+                ok, why = check()
                 if ok:
                     self._available.append(name)
                 else:

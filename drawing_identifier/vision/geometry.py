@@ -7,6 +7,7 @@ from typing import Iterable, Sequence
 
 import cv2
 import numpy as np
+from skimage.morphology import skeletonize
 
 
 @lru_cache(maxsize=64)
@@ -102,3 +103,20 @@ def neighbour_count(skel: np.ndarray) -> np.ndarray:
     k[1, 1] = 0
     n = cv2.filter2D(skel.astype(np.float32), -1, k, borderType=cv2.BORDER_CONSTANT)
     return np.where(skel, n, 0).astype(np.int32)
+
+
+def stroke_width(ink: np.ndarray) -> tuple[float, float]:
+    """(median stroke width, 90th percentile stroke width) in pixels."""
+    if ink.sum() < 20 or ink.mean() > 0.5:
+        return 2.0, 3.0
+    dist = cv2.distanceTransform(ink.astype(np.uint8), cv2.DIST_L2, 5)
+    skel = skeletonize(ink)
+    vals = dist[skel]
+    if len(vals) == 0:
+        return 2.0, 3.0
+    cap = max(4.0, 0.02 * max(ink.shape))
+    med = float(np.clip(2.0 * float(np.median(vals)) - 1.0, 1.5, cap))
+    p90 = float(np.clip(2.0 * float(np.percentile(vals, 90)) - 1.0, med, cap))
+    if not (np.isfinite(med) and np.isfinite(p90)):
+        return 2.0, 3.0
+    return med, p90

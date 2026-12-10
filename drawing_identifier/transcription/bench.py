@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 
+from .. import progress
 from ..config import ConsensusConfig
 from .consensus import ConsensusResult, Vote, decide, family_of, rank_engines
 from .engines import TIER_NAMES, Transcriber, make_variants
@@ -73,11 +74,14 @@ def run_segment_benchmark(
 
     def job(ev):
         e, v = ev
+        label = f"{e.label} ({v})" if v != "original" else e.label
+        progress.emit("engine_start", engine=label, crops=1)
         r = e.read(imgs[v])
+        progress.emit("engine_end", engine=label, seconds=r.seconds)
         return BenchRow(e.id, e.label, e.kind, e.local, e.tier, e.weight, v, r.text, r.confidence, r.crossed_out, r.seconds, r.error)
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
-        rows = list(ex.map(job, jobs))
+        rows = list(ex.map(progress.in_context(job), jobs))
     return score_rows(rows, reference, case_sensitive=case_sensitive)
 
 

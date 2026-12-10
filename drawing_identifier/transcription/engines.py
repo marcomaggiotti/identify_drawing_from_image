@@ -24,7 +24,8 @@ import numpy as np
 
 from ..config import AppConfig, VLMProfile
 from ..prompts import SYSTEM_PROMPT, TEXT_READ_PROMPT
-from ..vision.preprocess import binarize, flatten_background, ink_gray, rotate
+from ..vision.polish import ImagePolisher
+from ..vision.preprocess import rotate
 
 log = logging.getLogger(__name__)
 
@@ -78,12 +79,8 @@ def make_variants(crop: np.ndarray, min_height: int = 64) -> dict[str, np.ndarra
     if img.shape[0] < min_height:
         s = min_height / max(1, img.shape[0])
         img = cv2.resize(img, (max(1, int(img.shape[1] * s)), min_height), interpolation=cv2.INTER_CUBIC)
-    gray = ink_gray(img)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(gray)
-    enhanced = cv2.cvtColor(cv2.normalize(clahe, None, 0, 255, cv2.NORM_MINMAX), cv2.COLOR_GRAY2BGR)
-    flat = flatten_background(gray)
-    ink = binarize(flat)
-    bw = np.where(ink, 0, 255).astype(np.uint8)
+    contrast, bw = ImagePolisher().ocr_crop(img)
+    enhanced = cv2.cvtColor(contrast, cv2.COLOR_GRAY2BGR)
     bw = cv2.copyMakeBorder(bw, 8, 8, 8, 8, cv2.BORDER_CONSTANT, value=255)
     # 2x upscale (Tesseract likes a ~30 px x-height) and a thickened copy that repairs thin,
     # broken pen strokes (renders from the author's TextAgent retry strategies)

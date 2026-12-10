@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 import cv2
@@ -41,7 +42,7 @@ class PreprocessAgent(Agent):
             fixed = 0 if str(cfg.orientation).lower() == "none" else int(cfg.orientation)
         prep = preprocess(ctx.original, cfg.max_side, cfg.crop_page, fixed, cfg.remove_rules)
         how = "fixed" if fixed is not None else "classical"
-        if fixed is None and self.vlm is not None and cfg.orientation_use_vlm:
+        if fixed is None and self.vlm is not None and _ask_vlm_orientation(cfg.orientation_use_vlm, prep):
             choice = self._ask_orientation(prep.image)
             if choice is not None and choice != 0:
                 new_rot = (prep.rotation + choice) % 360
@@ -95,11 +96,42 @@ class PreprocessAgent(Agent):
         prompt = ORIENTATION_PROMPT.format(n=2) + "\n(The two candidates are shown side by side in one image, labelled 1 and 2 in red.)"
         try:
             ans = self.vlm.generate_json(prompt, [sheet], system=SYSTEM_PROMPT, max_tokens=200)
-            k = int(ans.get("upright", 1))
-            return {1: 0, 2: 180}.get(k)
+            return {1: 0, 2: 180}.get(_upright_choice(ans))
         except Exception as e:  # VLM trouble must never break the pipeline
             log.warning("orientation VLM call failed: %s", e)
             return None
+
+
+def _ask_vlm_orientation(mode: bool | str, prep) -> bool:
+    """Whether to spend a VLM call on the 0-vs-180 question.
+
+    ``true``/``always``: every page. ``vertical`` (default): only when the classical
+    estimate turned the page, where 90 vs 270 is a guess; an upright-looking page
+    skips the call, which saves one slow request per page on a local model.
+    ``false``/``never``: never.
+    """
+    m = str(mode).strip().lower()
+    if m in ("false", "never", "no", "0", "none"):
+        return False
+    if m in ("true", "always", "yes", "1"):
+        return True
+    return bool(prep.rotation % 180)
+
+
+def _upright_choice(ans: Any) -> int:
+    """Read the candidate number from an orientation answer.
+
+    Small local models often answer a bare number (``2``), a string (``"1"``) or a list
+    instead of ``{"upright": 2}``.
+    """
+    if isinstance(ans, list) and ans:
+        ans = ans[0]
+    if isinstance(ans, dict):
+        ans = ans.get("upright", ans.get("answer", 1))
+    if isinstance(ans, (int, float)):
+        return int(ans)
+    m = re.search(r"\d+", str(ans))
+    return int(m.group()) if m else 1
 
 
 # --------------------------------------------------------------------------- triage (page survey)

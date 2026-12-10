@@ -9,6 +9,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+from .. import progress
 from ..config import AppConfig
 from ..schema import DiagramGraph, TraceEvent
 from ..vision.preprocess import Preprocessed
@@ -105,6 +106,7 @@ class Agent:
 
     def __call__(self, ctx: AnalysisContext, **params: Any) -> AgentReport:
         t0 = time.time()
+        progress.emit("agent_start", agent=self.name, uses_vlm=self.vlm is not None)
         if not self.can_run():
             rep = AgentReport(self.name, "skipped: no VLM configured", skipped=True)
         else:
@@ -114,6 +116,7 @@ class Agent:
                 log.exception("agent %s failed", self.name)
                 rep = AgentReport(self.name, f"failed: {e.__class__.__name__}: {e}"[:300], skipped=True)
         rep.seconds = time.time() - t0
+        progress.emit("agent_end", agent=self.name, seconds=rep.seconds, summary=rep.summary)
         ctx.reports.append(rep)
         ctx.log(self.name, rep.summary, rep.seconds, **{k: v for k, v in rep.data.items() if _jsonable(v)})
         if not rep.skipped:

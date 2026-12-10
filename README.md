@@ -148,7 +148,13 @@ drawid agents --vlm claude --agent-vlm text_reader=ollama-qwen   # who would use
 
 * **Profiles.** `claude`, `claude-sonnet`, `claude-haiku`, `gpt`, `gemini`, `ollama-qwen-small`, `ollama-qwen`, `ollama-llama`, `vllm-qwen`, `hf-qwen`, `local-finetuned` and `mock`. Add your own in a YAML file (see [`configs/example.yaml`](configs/example.yaml)).
 * **Ad-hoc specs.** `provider:model[@base_url]`, for example `anthropic:claude-opus-5-5`, `openai:gpt-5`, `gemini:gemini-2.5-pro`, `ollama:qwen2.5vl:7b@http://gpu-box:11434`, `vllm:Qwen/Qwen2.5-VL-7B-Instruct`, `lmstudio:<model>`, `openrouter:<model>` or `hf:Qwen/Qwen2.5-VL-3B-Instruct`.
-* **`auto`** (the default) picks the first usable entry in `auto_preference` (Claude, GPT, Gemini, Ollama `qwen2.5vl:7b`, Ollama `qwen2.5vl:3b`, vLLM, SmolVLM). With `auto`, the other usable entries also read the whole picture as second opinions (`vlm_analyst.compare: all | local | none`). **`none`** runs classical CV only.
+* **`auto`** (the default) picks the first usable entry in `auto_preference` (Claude, GPT, Gemini, Ollama `qwen2.5vl:7b`, Ollama `qwen2.5vl:3b`, vLLM, `hf-qwen` (Qwen2.5-VL-3B), SmolVLM). With `auto`, the other usable entries also read the whole picture as second opinions (`vlm_analyst.compare: all | local | none`). **`none`** runs classical CV only.
+
+  In-process Hugging Face models (SmolVLM, `hf-qwen`) count for `auto` only when the PC has a GPU and the weights are already downloaded: on a CPU they take minutes per answer, and a first use downloads several GB. Select them explicitly to use them anyway, or set `extra: {auto_on_cpu: true}` in the profile. On a CPU, Ollama with `qwen2.5vl:3b` is much faster. SmolVLM 2B is also too small to follow the JSON format reliably.
+
+  **NVIDIA GPU on Windows:** the PyTorch that pip installs on Windows is CPU-only. `start.bat` detects an NVIDIA GPU (`nvidia-smi`) and replaces it with the CUDA build once; at every start it prints `PyTorch device: <your GPU>` or `CPU only`. Ollama uses the GPU by itself, with no extra step.
+
+  The orientation check asks the VLM only for pages the classical estimate turned by 90° (`preprocess.orientation_use_vlm: vertical`); use `always` for every page or `never` to skip it.
 * **Per agent.** Use `--agent-vlm verifier=claude --agent-vlm text_reader=ollama-qwen`, or `agent_vlms:` in the config. For example, a cheap local model can read hundreds of crops while a strong model verifies and plans. `planner` is a valid agent name too.
 * **Web UI.** `drawid ui` has a global VLM drop-down (or a custom spec) and per-agent drop-downs.
 * Each profile also sets `max_image_side`, `max_images_per_call`, `bbox_format` (`xyxy_1000`, `yxyx_1000` or `xyxy_pixels`), `temperature`, `max_tokens` and `extra` (request parameters, `adapter_path` for LoRA weights, `device_map`, `dtype` …).
@@ -418,7 +424,8 @@ What the measurements say (in this container):
 ```
 drawing_identifier/
   agents/        base (Agent, blackboard), perception agents, VLM agents, logic (existential graphs), orchestrator (workflow / planner)
-  vision/        preprocess, shapes, lines, text_layout, topology, geometry, oval_ensemble, clean
+  vision/        polish (ImagePolisher: crop, resize, flatten, binarise, specks, rules), preprocess (orientation, stroke width),
+                 shapes, lines, text_layout, topology, geometry, oval_ensemble, clean, text_blocks
   vlm/           backends (anthropic, openai/compatible, gemini, ollama, hf, mock) + registry
   synthetic/     hand-drawing primitives, handwriting, scene generator, dataset exporters
   transcription/ engines (every VLM + Tesseract / EasyOCR / TrOCR), metrics, consensus cascade, segment benchmark, corrections
@@ -434,5 +441,5 @@ configs/example.yaml   examples/images   scripts/download_fonts.py   tests/
 ```
 
 ```bash
-pytest          # 88 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
+pytest          # 95 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
 ```

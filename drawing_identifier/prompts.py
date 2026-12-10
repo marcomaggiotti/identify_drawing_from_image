@@ -42,10 +42,11 @@ Ignore paragraphs of running prose unless they are inside/next to a shape; ignor
 
 Return ONLY this JSON:
 {{"is_drawing": true,
- "shapes": [{{"id": "S1", "type": "ellipse", "bbox": [x0, y0, x1, y1], "parent": null, "crossed_out": false}}],
- "texts": [{{"id": "T1", "text": "loves", "bbox": [x0, y0, x1, y1], "inside": "S1", "near": [], "crossed_out": false}}],
- "connections": [{{"id": "C1", "type": "line", "heavy": true, "ends": ["T1", "S2"], "path": [[x, y], [x, y]]}}],
- "summary": "one sentence describing the diagram"}}"""
+ "shapes": [{{"id": "S1", "type": "ellipse", "bbox": [120, 80, 460, 300], "parent": null, "crossed_out": false}}],
+ "texts": [{{"id": "T1", "text": "loves", "bbox": [200, 150, 290, 190], "inside": "S1", "near": [], "crossed_out": false}}],
+ "connections": [{{"id": "C1", "type": "line", "heavy": true, "ends": ["T1", "S2"], "path": [[290, 170], [520, 175]]}}],
+ "summary": "one sentence describing the diagram"}}
+The numbers above are only an example of the format: use the real ones for this image."""
 
 
 COORDS = {
@@ -63,13 +64,15 @@ def analysis_prompt(bbox_format: str = "xyxy_1000") -> str:
 PAGE_SURVEY_PROMPT = """This is a handwritten manuscript page: everything on it is written or drawn by hand.
 Survey what it contains, as shares of the written area: running prose, diagrams (shapes, ovals, boxes, lines,
 arrows with words in or near them), formulas / symbolic notation, and free drawings or sketches.
-Return ONLY JSON: {"contents": {"prose": 0.0-1.0, "diagram": 0.0-1.0, "formula": 0.0-1.0, "drawing": 0.0-1.0},
-"diagram_kinds": ["existential graph" | "flowchart" | "tree" | "table" | "geometric figure" | "other", ...],
-"n_diagrams": <number of separate diagrams>, "description": "one sentence on what the page is about"}"""
+Shares are numbers between 0 and 1 that add up to 1. diagram_kinds uses words from: existential graph,
+flowchart, tree, table, geometric figure, other.
+Return ONLY JSON in this format (the values are an example; give the ones for this page):
+{"contents": {"prose": 0.6, "diagram": 0.3, "formula": 0.1, "drawing": 0.0},
+ "diagram_kinds": ["existential graph"], "n_diagrams": 2, "description": "Notes on relatives with two existential graphs."}"""
 
 ORIENTATION_PROMPT = """These {n} images are the same page rotated by different angles (labelled 1..{n} in order).
 In which one is the handwriting upright and readable left-to-right?
-Return ONLY JSON: {{"upright": <number 1..{n}>, "confidence": 0.0-1.0}}"""
+Return ONLY JSON, for example {{"upright": 1, "confidence": 0.8}} (upright is a number from 1 to {n})."""
 
 TEXT_READ_PROMPT = """Each of the {n} images is a crop of handwritten text from a scanned manuscript (crop ids: {ids}, in order).
 Transcribe each crop exactly as written (keep math symbols, single letters, subscripts as e.g. A1, primes as A').

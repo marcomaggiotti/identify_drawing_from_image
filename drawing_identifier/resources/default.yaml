@@ -7,7 +7,7 @@
 #   "none"  -> classical computer vision + local models only
 #   <name>  -> a profile below, or an ad-hoc spec "provider:model[@base_url]"
 default_vlm: auto
-auto_preference: [claude, gpt, gemini, ollama-qwen, ollama-qwen-small, vllm-qwen, hf-smolvlm]
+auto_preference: [claude, gpt, gemini, ollama-qwen, ollama-qwen-small, vllm-qwen, hf-qwen, hf-smolvlm]
 
 # Optional per-agent VLM selection (agent name -> profile/spec). Example:
 #   agent_vlms: {text_reader: ollama-qwen, verifier: claude, planner: claude}
@@ -57,14 +57,19 @@ vlms:
     model: Qwen/Qwen2.5-VL-7B-Instruct
     base_url: http://localhost:8000/v1
     api_key_env: VLLM_API_KEY
+  # In-process models (transformers): auto uses them only with a GPU and the weights
+  # downloaded; set `auto_on_cpu: true` under `extra` to allow them on a CPU anyway.
+  # Short answers keep CPU runs bearable; SmolVLM is small and often fails the JSON format.
   hf-smolvlm:
     provider: hf
     model: HuggingFaceTB/SmolVLM-Instruct
-    max_image_side: 1024
+    max_image_side: 768
+    max_tokens: 1536
   hf-qwen:
     provider: hf
     model: Qwen/Qwen2.5-VL-3B-Instruct
     max_image_side: 1280
+    max_tokens: 2048
   # A Qwen2.5-VL LoRA fine-tuned on the synthetic dataset (see `drawid finetune-vlm`).
   local-finetuned:
     provider: hf
@@ -85,7 +90,7 @@ preprocess:
   max_side: 1800
   crop_page: true
   orientation: auto       # auto | none | 0 | 90 | 180 | 270 (clockwise)
-  orientation_use_vlm: true
+  orientation_use_vlm: vertical  # always | vertical (only pages turned 90°) | never
   remove_rules: true
   clean_prose: false      # true: drop running prose, keep only the diagrams' ink (`drawid clean`)
   clean_reach: 0.012      # larger keeps more words attached to a figure, but may grab prose
