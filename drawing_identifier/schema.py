@@ -218,7 +218,8 @@ class DiagramGraph(BaseModel):
     relations: list[Relation] = Field(default_factory=list)
     summary: str | None = None
     page: dict[str, Any] | None = None  # page survey (triage): share of prose / diagram / formula / drawing, diagram regions
-    vlm_reading: dict[str, Any] | None = None  # the VLM's own reading of the whole picture (vlm_analyst), before fusion
+    # each VLM's own reading of the whole picture (vlm_analyst): {model, merged, graph | error, fusion}
+    vlm_readings: list[dict[str, Any]] = Field(default_factory=list)
     eg: dict[str, Any] | None = None  # existential-graph reading (eg.py): egif, fol, areas, spots, lines, issues
     notes: list[str] = Field(default_factory=list)
     trace: list[TraceEvent] = Field(default_factory=list)

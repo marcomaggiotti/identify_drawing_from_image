@@ -108,23 +108,37 @@ def test_broken_vlm_does_not_break_pipeline(simple_drawing):
 
 
 def test_vlm_reading_kept_for_the_ui(simple_drawing):
-    from drawing_identifier.ui_vlm import NO_VLM, vlm_markdown, vlm_overlay
+    from drawing_identifier.schema import DiagramGraph
+    from drawing_identifier.ui_vlm import NO_VLM, vlm_markdown, vlm_overlays
 
     orc, _ = _orc(ScriptedVLM())
     res = orc.analyze(simple_drawing)
-    r = res.graph.vlm_reading
-    assert r["model"] == "mock:scripted" and r["graph"]["shapes"] and "added_texts" in r["fusion"]
+    (r,) = res.graph.vlm_readings  # a model was given explicitly: no second opinions
+    assert r["model"] == "mock:scripted" and r["merged"] and r["graph"]["shapes"] and "added_texts" in r["fusion"]
     md = vlm_markdown(res.graph)
     assert "mock:scripted" in md and "Merged into the detections" in md
-    assert vlm_overlay(res.context.image[:, :, ::-1], res.graph).shape == res.context.image.shape
-    # saved with the graph and read back
-    from drawing_identifier.schema import DiagramGraph
-
-    assert DiagramGraph.from_json(res.graph.to_json()).vlm_reading == r
+    ((img, cap),) = vlm_overlays(res.context.image[:, :, ::-1], res.graph)
+    assert img.shape == res.context.image.shape and cap == "mock:scripted (merged)"
+    assert DiagramGraph.from_json(res.graph.to_json()).vlm_readings == res.graph.vlm_readings
 
     cv = Orchestrator(load_config(overrides={"default_vlm": "none"})).analyze(simple_drawing)
-    assert cv.graph.vlm_reading is None and vlm_markdown(cv.graph) == NO_VLM
-    assert vlm_overlay(cv.context.image, cv.graph) is None
+    assert cv.graph.vlm_readings == [] and vlm_markdown(cv.graph) == NO_VLM
+    assert vlm_overlays(cv.context.image, cv.graph) == []
+
+
+def test_auto_asks_every_available_vlm(simple_drawing):
+    from drawing_identifier.ui_vlm import vlm_markdown
+
+    vlms = {"m1": {"provider": "mock", "model": "one"}, "m2": {"provider": "mock", "model": "two"}, "gone": {"provider": "ollama", "model": "x", "base_url": "http://127.0.0.1:9"}}
+    base = {"default_vlm": "auto", "auto_preference": ["gone", "m1", "m2"], "vlms": vlms, "verifier": {"enabled": False}}
+    res = Orchestrator(load_config(overrides=base)).analyze(simple_drawing)
+    readings = res.graph.vlm_readings
+    assert [r["merged"] for r in readings] == [True, False] and len({r["model"] for r in readings}) == 2
+    assert "2 VLMs read the whole picture" in vlm_markdown(res.graph)
+    # a model chosen, or compare: none -> only that one
+    for over in ({"default_vlm": "m2"}, {"vlm_analyst": {"compare": "none"}}):
+        res = Orchestrator(load_config(overrides={**base, **over})).analyze(simple_drawing)
+        assert len(res.graph.vlm_readings) == 1
 
 
 def test_agents_tab_tables():

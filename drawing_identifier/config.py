@@ -97,6 +97,10 @@ class ToggleConfig(BaseModel):
     enabled: bool = True
 
 
+class AnalystConfig(ToggleConfig):
+    compare: str = "all"  # with default_vlm auto: also read the page with the other available VLMs (all | local | none)
+
+
 class VerifierConfig(BaseModel):
     enabled: bool = True
     max_rounds: int = 2
@@ -122,7 +126,7 @@ class AppConfig(BaseModel):
     shapes: ShapesConfig = Field(default_factory=ShapesConfig)
     connections: ConnectionsConfig = Field(default_factory=ConnectionsConfig)
     text: TextConfig = Field(default_factory=TextConfig)
-    vlm_analyst: ToggleConfig = Field(default_factory=ToggleConfig)
+    vlm_analyst: AnalystConfig = Field(default_factory=AnalystConfig)
     verifier: VerifierConfig = Field(default_factory=VerifierConfig)
     consensus: ConsensusConfig = Field(default_factory=ConsensusConfig)
     eg: EGConfig = Field(default_factory=EGConfig)

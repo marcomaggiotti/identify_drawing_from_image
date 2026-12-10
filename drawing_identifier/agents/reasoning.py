@@ -184,32 +184,50 @@ class VLMAnalystAgent(Agent):
     uses_vlm = True
     needs_vlm = True
 
+    others: list = []  # other available VLMs that also read the page (set by the orchestrator)
+
+    def _read(self, vlm, ctx: AnalysisContext) -> DiagramGraph:
+        g = ctx.graph
+        fmt = vlm.profile.bbox_format
+        data = vlm.generate_json(analysis_prompt(fmt), [ctx.image], system=SYSTEM_PROMPT, max_tokens=vlm.profile.max_tokens)
+        return parse_vlm_graph(data, g.image.width, g.image.height, fmt, source="vlm", sent_size=_sent_size(vlm, ctx.image))
+
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
         if not self.config.vlm_analyst.enabled:
             return AgentReport(self.name, "disabled in config", skipped=True)
         g = ctx.graph
-        w, h = g.image.width, g.image.height
-        fmt = self.vlm.profile.bbox_format
+        g.vlm_readings = []
         try:
-            data = self.vlm.generate_json(analysis_prompt(fmt), [ctx.image], system=SYSTEM_PROMPT, max_tokens=self.vlm.profile.max_tokens)
-            vg = parse_vlm_graph(data, w, h, fmt, source="vlm", sent_size=_sent_size(self.vlm, ctx.image))
+            vg = self._read(self.vlm, ctx)
             stats = fuse(g, vg)
         except Exception as e:
             log.warning("vlm_analyst failed: %s", e)
-            g.vlm_reading = {"model": self.vlm.name, "error": f"{e.__class__.__name__}: {e}"[:300]}
-            return AgentReport(self.name, f"VLM answer unusable: {e.__class__.__name__}", skipped=True)
-        # keep the VLM's own view of the page (its ids, before fusion) to show beside the detections
-        g.vlm_reading = {"model": self.vlm.name, "fusion": stats, "graph": vg.model_dump(mode="json", exclude={"trace"})}
-        if vg.summary:
-            g.summary = vg.summary
-        if g.is_drawing is None and vg.is_drawing is not None:
-            g.is_drawing = vg.is_drawing
+            g.vlm_readings.append({"model": self.vlm.name, "merged": False, "error": f"{e.__class__.__name__}: {e}"[:300]})
+            vg = None
+        if vg is not None:
+            # keep the VLM's own view of the page (its ids, before fusion) to show beside the detections
+            g.vlm_readings.append({"model": self.vlm.name, "merged": True, "fusion": stats, "graph": vg.model_dump(mode="json", exclude={"trace"})})
+            if vg.summary:
+                g.summary = vg.summary
+            if g.is_drawing is None and vg.is_drawing is not None:
+                g.is_drawing = vg.is_drawing
+        for other in self.others:  # second opinions, shown side by side, not merged
+            try:
+                og = self._read(other, ctx)
+                g.vlm_readings.append({"model": other.name, "merged": False, "graph": og.model_dump(mode="json", exclude={"trace"})})
+            except Exception as e:
+                log.warning("vlm_analyst (%s) failed: %s", other.name, e)
+                g.vlm_readings.append({"model": other.name, "merged": False, "error": f"{e.__class__.__name__}: {e}"[:300]})
+        extra = f"; {len(self.others)} other VLM(s) also read the page" if self.others else ""
+        if vg is None:
+            return AgentReport(self.name, f"VLM answer unusable{extra}", {"readings": len(g.vlm_readings)}, skipped=True)
         return AgentReport(
             self.name,
             "VLM saw {vs} shapes / {vt} texts / {vc} connections; fused: {matched_shapes} matched, {added_shapes} shapes added, {retyped} retyped, {texts_filled} texts transcribed, {added_texts} texts added, {added_conns} connections added".format(
                 vs=len(vg.shapes), vt=len(vg.texts), vc=len(vg.connections), **stats
-            ),
-            stats,
+            )
+            + extra,
+            {**stats, "readings": len(g.vlm_readings)},
         )
 
 

@@ -1,10 +1,14 @@
-"""The VLM's interpretation of the whole picture, shown in the Analyse tab.
+"""Each VLM's interpretation of the whole picture, shown in the Analyse tab.
 
-The ``vlm_analyst`` agent asks the VLM to read the full drawing at once; its answer is
-merged into the geometric detections, and kept unmerged in ``graph.vlm_reading``.
+The ``vlm_analyst`` agent asks the VLM to read the full drawing at once; that answer is merged
+into the geometric detections. With ``default_vlm: auto`` (no model chosen) every other available
+VLM reads the page too (``vlm_analyst.compare``). All answers are kept unmerged in
+``graph.vlm_readings``.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 import numpy as np
 
@@ -15,26 +19,22 @@ from .schema import DiagramGraph
 NO_VLM = (
     "**No VLM interpretation.** No vision-language model was available, so only the classical pipeline ran. "
     "Pick a model in *VLM for all agents*, set an API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) "
-    "in `.env`, or run a local model with Ollama (`ollama pull qwen2.5vl:3b`)."
+    "in `.env`, or run a local model: Ollama (`ollama pull qwen2.5vl:3b`) or SmolVLM (`start.bat full`). "
+    "The Agents tab shows which models are reachable."
 )
 
 
-def vlm_graph(g: DiagramGraph) -> DiagramGraph | None:
-    data = (g.vlm_reading or {}).get("graph")
-    return DiagramGraph.model_validate(data) if data else None
+def reading_graph(r: dict[str, Any]) -> DiagramGraph | None:
+    return DiagramGraph.model_validate(r["graph"]) if r.get("graph") else None
 
 
-def vlm_markdown(g: DiagramGraph) -> str:
-    r = g.vlm_reading
-    if not r:
-        why = next((e.message for e in reversed(g.trace) if e.agent == "vlm_analyst"), None)
-        return NO_VLM if not why or "VLM" in why or "no VLM" in why else f"**No VLM interpretation:** {why}"
+def reading_markdown(r: dict[str, Any]) -> str:
+    role = "merged into the detections" if r.get("merged") else "second opinion, not merged"
+    head = f"### `{r['model']}` · {role}"
     if r.get("error"):
-        return f"**{r['model']}** answered, but its answer could not be used: `{r['error']}`"
-    vg = vlm_graph(g)
-    md = [f"**Model:** `{r['model']}`"]
-    if vg.is_drawing is not None:
-        md[0] += f" · **is a drawing:** {'yes' if vg.is_drawing else 'no'}"
+        return f"{head}\n\nIts answer could not be used: `{r['error']}`"
+    vg = reading_graph(r)
+    md = [head]
     if vg.summary:
         md.append(f"> {vg.summary}")
     md.append(f"It saw **{len(vg.shapes)}** shapes, **{len(vg.texts)}** texts and **{len(vg.connections)}** connections.")
@@ -51,9 +51,23 @@ def vlm_markdown(g: DiagramGraph) -> str:
     return "\n\n".join(md)
 
 
-def vlm_overlay(image_rgb: np.ndarray, g: DiagramGraph) -> np.ndarray | None:
-    """The VLM's own shapes / texts / connections drawn on the page (RGB)."""
-    vg = vlm_graph(g)
-    if vg is None or image_rgb is None:
-        return None
-    return render_overlay(np.ascontiguousarray(image_rgb[:, :, ::-1]), vg)[:, :, ::-1]
+def vlm_markdown(g: DiagramGraph) -> str:
+    if not g.vlm_readings:
+        why = next((e.message for e in reversed(g.trace) if e.agent == "vlm_analyst"), None)
+        return NO_VLM if not why or "VLM" in why or "no VLM" in why else f"**No VLM interpretation:** {why}"
+    n = len(g.vlm_readings)
+    intro = f"{n} VLMs read the whole picture; the first one was merged into the detections.\n\n" if n > 1 else ""
+    return intro + "\n\n---\n\n".join(reading_markdown(r) for r in g.vlm_readings)
+
+
+def vlm_overlays(image_rgb: np.ndarray | None, g: DiagramGraph) -> list[tuple[np.ndarray, str]]:
+    """What each VLM saw, drawn on the page (RGB), with the model as caption."""
+    if image_rgb is None:
+        return []
+    bgr = np.ascontiguousarray(image_rgb[:, :, ::-1])
+    out = []
+    for r in g.vlm_readings:
+        vg = reading_graph(r)
+        if vg is not None:
+            out.append((render_overlay(bgr, vg)[:, :, ::-1], r["model"] + (" (merged)" if r.get("merged") else "")))
+    return out

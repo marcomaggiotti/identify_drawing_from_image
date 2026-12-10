@@ -38,11 +38,11 @@ def build_app(config_path: str | None = None):
 
     def run(image, vlm, custom, mode, detector, weights, ocr, verify, workflow, *agent_choices):
         if image is None:
-            return None, "Upload an image first.", "{}", "", None, ""
+            return None, "Upload an image first.", "{}", "", gr.update(visible=False), ""
         try:
             wf = workflow_for_run(workflow) if mode == "pipeline" else None
         except WorkflowError as e:
-            return None, f"**The workflow in the Workflow tab is invalid:** {e}", "{}", "", None, ""
+            return None, f"**The workflow in the Workflow tab is invalid:** {e}", "{}", "", gr.update(visible=False), ""
         sel = custom.strip() if vlm == "custom" else vlm
         overrides: dict = {
             "default_vlm": sel or "auto",
@@ -58,12 +58,12 @@ def build_app(config_path: str | None = None):
         overlay = res.overlay()[:, :, ::-1]
         md = (f"> {res.graph.summary}\n\n" if res.graph.summary else "") + res.description()
         md += "\n\n**Agent trace**\n\n" + "\n".join(f"{e.step}. `{e.agent}` ({e.seconds:.1f}s): {e.message}" for e in res.graph.trace)
-        vimg = vlm_overlay(res.context.image[:, :, ::-1], res.graph)
-        return overlay, md, res.graph.to_json(include_trace=False), to_mermaid(res.graph), gr.update(value=vimg, visible=vimg is not None), vlm_markdown(res.graph)
+        vimgs = vlm_overlays(res.context.image[:, :, ::-1], res.graph)
+        return overlay, md, res.graph.to_json(include_trace=False), to_mermaid(res.graph), gr.update(value=vimgs, visible=bool(vimgs)), vlm_markdown(res.graph)
 
     from .ui_agents import build_agents_tab
     from .ui_bench import build_benchmark_tab
-    from .ui_vlm import vlm_markdown, vlm_overlay
+    from .ui_vlm import vlm_markdown, vlm_overlays
     from .ui_workflow import build_workflow_tab, workflow_for_run
     from .workflow import WorkflowError
 
@@ -73,7 +73,7 @@ def build_app(config_path: str | None = None):
             with gr.Row():
                 with gr.Column(scale=1):
                     image = gr.Image(type="numpy", label="Drawing")
-                    vlm = gr.Dropdown(choices, value=base_cfg.default_vlm if base_cfg.default_vlm in choices else "auto", label="VLM for all agents")
+                    vlm = gr.Dropdown(choices, value=base_cfg.default_vlm if base_cfg.default_vlm in choices else "auto", label="VLM for all agents (auto = every available VLM reads the picture)")
                     custom = gr.Textbox(label="custom VLM spec", placeholder="ollama:qwen2.5vl:7b  |  openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1")
                     with gr.Accordion("Per-agent VLM", open=False):
                         agent_dd = [gr.Dropdown([DEFAULT, "none"] + profiles, value=DEFAULT, label=a) for a in AGENT_SLOTS]
@@ -88,9 +88,8 @@ def build_app(config_path: str | None = None):
                 with gr.Column(scale=2):
                     overlay = gr.Image(label="Detections (all agents, fused)")
                     with gr.Accordion("VLM interpretation of the whole picture", open=True):
-                        with gr.Row():
-                            vlm_img = gr.Image(label="What the VLM sees", interactive=False, scale=1)
-                            vlm_md = gr.Markdown("Run an analysis with a VLM to see how it reads the full drawing.")
+                        vlm_img = gr.Gallery(label="What each VLM sees", columns=3, height=320, object_fit="contain", visible=False)
+                        vlm_md = gr.Markdown("Run an analysis to see how each available VLM reads the full drawing (VLM `auto` = every available model).")
                     gr.Markdown("#### Detections")
                     desc = gr.Markdown()
                     with gr.Tab("JSON"):
