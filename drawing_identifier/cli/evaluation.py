@@ -87,7 +87,7 @@ def cmd_transcribe(args) -> int:
     from ..transcription import crop_segment
     from ..transcription.bench import consensus_of_rows, rows_to_json, run_segment_benchmark, sort_rows
     from ..transcription.consensus import ConsensusCascade
-    from ..vision.preprocess import load_image
+    from ..vision.image_utils import load_image
 
     cfg = config_from(args)
     cc = _consensus_settings(cfg, args)

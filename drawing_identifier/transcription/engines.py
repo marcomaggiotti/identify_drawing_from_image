@@ -24,8 +24,7 @@ import numpy as np
 
 from ..config import AppConfig, VLMProfile
 from ..prompts import SYSTEM_PROMPT, TEXT_READ_PROMPT
-from ..vision.polish import ImagePolisher
-from ..vision.preprocess import rotate
+from ..vision.image_utils import ImagePolisher, rotate
 
 log = logging.getLogger(__name__)
 

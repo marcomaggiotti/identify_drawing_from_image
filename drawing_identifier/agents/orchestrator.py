@@ -17,7 +17,7 @@ from ..export.formats import describe, to_dot, to_mermaid
 from ..export.render import render_overlay
 from ..prompts import PLANNER_PROMPT, SYSTEM_PROMPT
 from ..schema import DiagramGraph
-from ..vision.preprocess import load_image
+from ..vision.image_utils import load_image
 from ..vlm.base import VLMBackend
 from ..vlm.registry import VLMRegistry
 from ..workflow import Workflow, WorkflowError, agent_catalog, default_workflow

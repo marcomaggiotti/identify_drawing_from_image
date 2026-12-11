@@ -73,7 +73,8 @@ def cmd_clean(args) -> int:
     import cv2
 
     from ..vision.clean import CleanParams, clean_page, debug_overlay
-    from ..vision.preprocess import load_image, preprocess
+    from ..vision.image_utils import load_image
+    from ..vision.preprocess import preprocess
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

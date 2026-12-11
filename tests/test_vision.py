@@ -2,7 +2,8 @@ import cv2
 import numpy as np
 
 from drawing_identifier.schema import RelationType, ShapeType
-from drawing_identifier.vision.preprocess import estimate_rotation, preprocess
+from drawing_identifier.vision.image_utils import estimate_rotation
+from drawing_identifier.vision.preprocess import preprocess
 from drawing_identifier.vision.shapes import ShapeDetectorParams, detect_shapes, fit_primitives
 
 

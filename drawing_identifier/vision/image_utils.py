@@ -1,10 +1,15 @@
-"""ImagePolisher: the tool that polishes a scanned page before anything is measured on it.
+"""Image utilities: loading, rotating and polishing scanned pages.
+
+- :func:`load_image` reads any image file as a BGR array; :func:`rotate` turns it by a
+  multiple of 90 degrees; :func:`estimate_rotation` guesses from the ink whether the page
+  lies on its side (with the helpers :func:`_small_components` and :func:`text_direction_ratio`).
+- :class:`ImagePolisher` is the tool that polishes a page before anything is measured on it.
 
 "Polishing" covers the operations that change the pixels to make the ink clean and easy to read:
 cropping the page out of the scanner frame, resizing to a working size, flattening the paper's
 shading and stains, binarising the ink (also for negative scans), removing specks and ruled lines,
 and boosting the contrast of small crops for OCR. Orientation and measurements (rotation, stroke
-width) are not polishing: they stay in :mod:`vision.preprocess`, which uses this tool.
+width) are not polishing: :mod:`vision.preprocess` runs this tool, then measures and orients the page.
 
 Designed for scans / microfilm of notebooks: bright page on a dark frame, two-page spreads with
 a gutter, ruled paper, stains. Every threshold lives in :class:`PolishParams`, so one place
@@ -17,6 +22,7 @@ from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
+from PIL import Image, ImageOps
 
 from .geometry import disk, odd, stroke_width
 
@@ -248,3 +254,75 @@ class ImagePolisher:
         gray = self.gray(crop_bgr)
         ink = self.binarize(self.flatten_background(gray))
         return self.enhance_contrast(gray), np.where(ink, 0, 255).astype(np.uint8)
+
+
+# --- loading and orientation -------------------------------------------------------------
+
+ROTATIONS = {
+    0: None,
+    90: cv2.ROTATE_90_CLOCKWISE,
+    180: cv2.ROTATE_180,
+    270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+}
+
+
+def load_image(path: str) -> np.ndarray:
+    """Load any PIL-readable file (jpg/png/webp/tiff...) as a BGR uint8 array."""
+    with Image.open(path) as im:
+        im = ImageOps.exif_transpose(im)
+        if im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
+            # transparent background -> white paper, not black
+            im = im.convert("RGBA")
+            im = Image.alpha_composite(Image.new("RGBA", im.size, (255, 255, 255, 255)), im)
+        if im.mode in ("I;16", "I", "F"):
+            a = np.asarray(im, dtype=np.float64)
+            a = 255.0 * (a - a.min()) / max(1e-9, a.max() - a.min())
+            im = Image.fromarray(a.astype(np.uint8))
+        arr = np.asarray(im.convert("RGB"))
+    return np.ascontiguousarray(arr[:, :, ::-1])
+
+
+def rotate(img: np.ndarray, degrees_cw: int) -> np.ndarray:
+    code = ROTATIONS[int(degrees_cw) % 360]
+    return img if code is None else cv2.rotate(img, code)
+
+
+def _small_components(ink: np.ndarray, max_dim: int) -> np.ndarray:
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
+    keep = (stats[:, cv2.CC_STAT_WIDTH] < max_dim) & (stats[:, cv2.CC_STAT_HEIGHT] < max_dim)
+    keep[0] = False
+    return keep[lab]
+
+
+def text_direction_ratio(ink: np.ndarray, sw: float) -> float:
+    """Ink mass of vertically elongated word blobs / horizontally elongated ones.
+
+    Words written left-to-right form wide blobs once letters are merged, so a
+    ratio well above 1 means the page is lying on its side.
+    """
+    text = _small_components(ink, max_dim=int(max(25, 18 * sw)))
+    r = max(2, int(round(2.5 * sw)))
+    blobs = cv2.dilate(text.astype(np.uint8), disk(r))
+    n, _, st, _ = cv2.connectedComponentsWithStats(blobs, connectivity=8)
+    if n <= 1:
+        return 1.0
+    w = st[1:, cv2.CC_STAT_WIDTH].astype(float)
+    h = st[1:, cv2.CC_STAT_HEIGHT].astype(float)
+    a = st[1:, cv2.CC_STAT_AREA].astype(float)
+    hor = (a * (w > 2 * h)).sum()
+    ver = (a * (h > 2 * w)).sum()
+    return float((ver + 1.0) / (hor + 1.0))
+
+
+def estimate_rotation(ink: np.ndarray, sw: float) -> tuple[int, float]:
+    """Classical orientation guess: (clockwise rotation to apply, confidence 0..1).
+
+    Only distinguishes horizontal from vertical writing; telling 90 from 270 (or
+    0 from 180) needs reading the text, which the preprocessing agent asks the VLM
+    for. Without a VLM a vertical page is turned 90 degrees clockwise, the usual
+    microfilm convention (both rotated examples in examples/images need it).
+    """
+    ratio = text_direction_ratio(ink, sw)
+    if ratio > 2.0:
+        return 90, float(min(1.0, np.log(ratio) / np.log(20)))
+    return 0, float(min(1.0, np.log(1.0 / max(ratio, 1e-6)) / np.log(20)))

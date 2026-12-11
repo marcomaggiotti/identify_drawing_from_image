@@ -12,7 +12,8 @@ from drawing_identifier.config import VLMProfile
 from drawing_identifier.prompts import parse_vlm_graph
 from drawing_identifier.schema import BBox, DiagramGraph, Shape, ShapeType
 from drawing_identifier.vision.lines import analyse_skeleton
-from drawing_identifier.vision.preprocess import load_image, preprocess
+from drawing_identifier.vision.image_utils import load_image
+from drawing_identifier.vision.preprocess import preprocess
 from drawing_identifier.vlm import MockBackend, extract_json
 
 

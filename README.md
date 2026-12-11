@@ -446,7 +446,7 @@ What the measurements say (in this container):
 ```
 drawing_identifier/
   agents/        base (Agent, blackboard), perception agents, VLM agents, logic (existential graphs), orchestrator (workflow / planner)
-  vision/        polish (ImagePolisher: crop, resize, flatten, binarise, specks, rules), preprocess (orientation, stroke width),
+  vision/        image_utils (load_image, rotate, estimate_rotation, ImagePolisher: crop, resize, flatten, binarise, specks, rules), preprocess (orientation, stroke width),
                  shapes, lines, text_layout, topology, geometry, oval_ensemble, clean, text_blocks
   vlm/           backends (anthropic, openai/compatible, gemini, ollama, hf, mock) + registry
   synthetic/     hand-drawing primitives, handwriting, scene generator, dataset exporters
