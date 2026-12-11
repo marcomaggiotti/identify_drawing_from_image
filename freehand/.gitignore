@@ -1,0 +1,4 @@
+# one folder per run: the project copy the agent worked in, its log and summary
+runs/
+# FreeHand's own settings and sign-in for the container (FREEHAND_HOME)
+.home/

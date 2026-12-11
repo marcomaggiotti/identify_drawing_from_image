@@ -256,6 +256,10 @@ Tick **Cut out text far from the drawings** in the Analyse tab (`drawid analyze 
 
 The cut text is not lost: the **Text only** view still shows it as text blocks, and the page survey still counts it. The **Drawings only** view (`<name>_drawings_only.png`) shows the page with the cut text filled in with the paper colour.
 
+## Letting a coding agent work on the project (optional add-on)
+
+The [`freehand/`](freehand/) folder runs a [FreeHand](https://github.com/microsoft/FreeHand) agent on a throw-away copy of the project, in a Docker container, to tune settings or review pages through the `drawid` command line and report back with numbers. It is separate from the project: nothing here imports it, and deleting the folder removes it. See [`freehand/README.md`](freehand/README.md).
+
 ## Each diagram, cropped
 
 The `diagrams` step finds each separate diagram on the page and crops it; the Analyse tab's **Diagrams** tab shows them one by one (tick or untick **Crop each diagram**), and each crop is saved as `<name>_diagram_D1.png`, `_D2`, ... The list is in the JSON as `diagrams`, with the shapes, texts and lines inside each.
