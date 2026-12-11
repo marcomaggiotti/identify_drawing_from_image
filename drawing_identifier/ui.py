@@ -82,6 +82,7 @@ def build_app(config_path: str | None = None):
             diagrams_markdown(res.graph, bool(crop_diagrams)),
         )
 
+    from .export.steps import ZOOM_JS as STEPS_ZOOM_JS
     from .export.steps import steps_html
     from .ui_agents import build_agents_tab
     from .progress import listening
@@ -135,7 +136,7 @@ def build_app(config_path: str | None = None):
                             interactive=False,
                         )
                     with gr.Tab("Steps"):
-                        steps = gr.HTML(steps_html([]))
+                        steps = gr.HTML(steps_html([]), js_on_load=STEPS_ZOOM_JS)  # click a picture to zoom
                     with gr.Accordion("VLM interpretation of the whole picture", open=True):
                         vlm_img = gr.Gallery(label="What each VLM sees", columns=3, height=320, object_fit="contain", visible=False)
                         vlm_md = gr.Markdown("Run an analysis to see how each available VLM reads the full drawing (VLM `auto` = every available model).")

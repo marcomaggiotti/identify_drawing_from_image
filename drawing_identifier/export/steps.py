@@ -17,7 +17,7 @@ import numpy as np
 
 from .render import render_overlay
 
-MAX_SIDE = 1100  # snapshots are only for looking at: keep them small
+MAX_SIDE = 1800  # the working image's size: enough detail to zoom into (click a picture)
 PAPER = (255, 255, 255)
 CUT_COLOR = (60, 60, 230)  # BGR red: text cut out as far from the drawings
 
@@ -59,8 +59,8 @@ def _preprocess(ctx) -> np.ndarray | None:
     far = ctx.artifacts.get("far_text_mask")
     if far is not None:
         ink[far] = CUT_COLOR
-    left = _caption(_fit(_bgr(ctx.original), 700), "scan")
-    right = _caption(_fit(ink, 700), "polished ink" + (" (red: text far from the drawings, cut out)" if far is not None else ""))
+    left = _caption(_fit(_bgr(ctx.original), 1200), "scan")
+    right = _caption(_fit(ink, 1200), "polished ink" + (" (red: text far from the drawings, cut out)" if far is not None else ""))
     return _side_by_side(left, right)
 
 
@@ -139,7 +139,8 @@ def steps_html(snapshots: list[dict], title: str | None = None) -> str:
         img = c.get("image")
         skipped = c.get("skipped")
         pic = (
-            f'<img src="{_jpeg_uri(img)}" style="max-width:100%;height:auto;border:1px solid #ddd;border-radius:4px;margin-top:6px">'
+            f'<img class="dz-zoom" src="{_jpeg_uri(img)}" title="Click to zoom" '
+            f'style="max-width:100%;height:auto;border:1px solid #ddd;border-radius:4px;margin-top:6px;cursor:zoom-in">'
             if img is not None
             else ""
         )
@@ -155,6 +156,81 @@ def steps_html(snapshots: list[dict], title: str | None = None) -> str:
     return f'<div style="max-width:1150px">{head}{"".join(cells)}</div>'
 
 
+# A small image viewer for the notebook: click a picture to open it full screen; the mouse wheel
+# (or + / -) zooms at the pointer, dragging moves it, a double-click switches between fit and
+# 100 %, Esc or the close button closes it. ``element`` is the notebook's container: in the UI the
+# gr.HTML component (js_on_load), in a saved page the body. One listener on the container also
+# covers pictures that arrive with later analyses.
+ZOOM_JS = r"""
+element.addEventListener('click', function (ev) {
+  var pic = ev.target.closest && ev.target.closest('img.dz-zoom');
+  if (!pic) return;
+  ev.preventDefault();
+  var ov = document.createElement('div');
+  ov.setAttribute('style', 'position:fixed;inset:0;z-index:99999;background:#1b1b1b;display:flex;flex-direction:column;font:14px system-ui,sans-serif;color:#eee');
+  var btn = 'background:#333;color:#eee;border:1px solid #555;border-radius:4px;padding:4px 10px;cursor:pointer;font-size:14px';
+  ov.innerHTML =
+    '<div style="display:flex;gap:8px;align-items:center;padding:8px 12px;flex-wrap:wrap">' +
+    '<button data-a="in" style="' + btn + '" title="Zoom in (+)">+</button>' +
+    '<button data-a="out" style="' + btn + '" title="Zoom out (-)">&minus;</button>' +
+    '<button data-a="fit" style="' + btn + '" title="Fit to the window (0)">Fit</button>' +
+    '<button data-a="one" style="' + btn + '" title="Actual pixels (1)">100%</button>' +
+    '<span data-z style="min-width:52px;text-align:right"></span>' +
+    '<span style="opacity:.7">wheel: zoom &middot; drag: move &middot; double-click: fit / 100% &middot; Esc: close</span>' +
+    '<button data-a="close" style="' + btn + ';margin-left:auto" title="Close (Esc)">&#x2715;</button></div>' +
+    '<div data-stage style="position:relative;flex:1;overflow:hidden;cursor:grab;touch-action:none">' +
+    '<img draggable="false" style="position:absolute;left:0;top:0;transform-origin:0 0;max-width:none;user-select:none"></div>';
+  document.body.appendChild(ov);
+  var stage = ov.querySelector('[data-stage]'), img = stage.querySelector('img'), label = ov.querySelector('[data-z]');
+  var s = 1, x = 0, y = 0;
+  function draw() { img.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + s + ')'; label.textContent = Math.round(s * 100) + '%'; }
+  function fit() {
+    var W = stage.clientWidth, H = stage.clientHeight, w = img.naturalWidth || 1, h = img.naturalHeight || 1;
+    s = Math.min(W / w, H / h); x = (W - w * s) / 2; y = (H - h * s) / 2; draw();
+  }
+  function zoomAt(f, cx, cy) {
+    var n = Math.min(16, Math.max(0.05, s * f)); f = n / s;
+    x = cx - (cx - x) * f; y = cy - (cy - y) * f; s = n; draw();
+  }
+  function centre() { return [stage.clientWidth / 2, stage.clientHeight / 2]; }
+  function oneToOne(cx, cy) { zoomAt(1 / s, cx, cy); }
+  img.onload = fit;
+  img.src = pic.src;
+  if (img.complete) fit();
+  function close() { document.removeEventListener('keydown', key); ov.remove(); }
+  function key(e) {
+    var c = centre();
+    if (e.key === 'Escape') close();
+    else if (e.key === '+' || e.key === '=') zoomAt(1.25, c[0], c[1]);
+    else if (e.key === '-') zoomAt(0.8, c[0], c[1]);
+    else if (e.key === '0') fit();
+    else if (e.key === '1') oneToOne(c[0], c[1]);
+    else return;
+    e.preventDefault();
+  }
+  document.addEventListener('keydown', key);
+  ov.querySelector('[data-a="close"]').onclick = close;
+  ov.querySelector('[data-a="fit"]').onclick = fit;
+  ov.querySelector('[data-a="one"]').onclick = function () { var c = centre(); oneToOne(c[0], c[1]); };
+  ov.querySelector('[data-a="in"]').onclick = function () { var c = centre(); zoomAt(1.25, c[0], c[1]); };
+  ov.querySelector('[data-a="out"]').onclick = function () { var c = centre(); zoomAt(0.8, c[0], c[1]); };
+  stage.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    var r = stage.getBoundingClientRect();
+    zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
+  }, { passive: false });
+  var drag = null;
+  stage.addEventListener('pointerdown', function (e) { drag = [e.clientX - x, e.clientY - y]; stage.setPointerCapture(e.pointerId); stage.style.cursor = 'grabbing'; });
+  stage.addEventListener('pointermove', function (e) { if (drag) { x = e.clientX - drag[0]; y = e.clientY - drag[1]; draw(); } });
+  stage.addEventListener('pointerup', function () { drag = null; stage.style.cursor = 'grab'; });
+  stage.addEventListener('dblclick', function (e) {
+    var r = stage.getBoundingClientRect(), fitS = Math.min(stage.clientWidth / img.naturalWidth, stage.clientHeight / img.naturalHeight);
+    if (Math.abs(s - fitS) < 1e-3) oneToOne(e.clientX - r.left, e.clientY - r.top); else fit();
+  });
+});
+"""
+
+
 def steps_page(snapshots: list[dict], title: str) -> str:
     """A standalone HTML file of the notebook."""
     return (
@@ -162,5 +238,7 @@ def steps_page(snapshots: list[dict], title: str) -> str:
         f"<title>{html.escape(title)}</title></head>"
         '<body style="font-family:system-ui,sans-serif;margin:16px;background:#fff;color:#222">'
         + steps_html(snapshots, title)
-        + "</body></html>"
+        + "<script>(function (element) {"
+        + ZOOM_JS
+        + "})(document.body);</script></body></html>"
     )

@@ -5,7 +5,7 @@ import numpy as np
 
 from drawing_identifier.agents import Orchestrator
 from drawing_identifier.config import load_config
-from drawing_identifier.export.steps import steps_html, steps_page
+from drawing_identifier.export.steps import MAX_SIDE, steps_html, steps_page
 
 
 def _page():
@@ -45,12 +45,13 @@ def test_a_picture_after_every_step(tmp_path):
     snaps = res.context.snapshots
     assert [s["agent"] for s in snaps if s["agent"] in ("preprocess", "triage", "shapes")] == ["preprocess", "triage", "shapes"]
     assert all(s["image"] is not None for s in snaps if not s["skipped"])
-    assert all(max(s["image"].shape[:2]) <= 1100 for s in snaps if s["image"] is not None)
+    assert all(max(s["image"].shape[:2]) <= MAX_SIDE for s in snaps if s["image"] is not None)
     page = steps_html(snaps)
     assert page.count("In&nbsp;[") == len(snaps) and "data:image/jpeg;base64," in page
     paths = res.save(tmp_path)
     assert "steps" in paths and "drawings_only" in paths
-    assert steps_page(snaps, "t").startswith("<!doctype html>")
+    page = steps_page(snaps, "t")
+    assert page.startswith("<!doctype html>") and 'class="dz-zoom"' in page and "})(document.body);</script>" in page
 
 
 def test_no_pictures_unless_asked():
