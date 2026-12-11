@@ -28,6 +28,7 @@ from .base import Agent, AgentReport, AnalysisContext
 from .logic import ExistentialGraphAgent
 from .perception import (
     ConnectionAgent,
+    DiagramsAgent,
     PreprocessAgent,
     ShapeDetectionAgent,
     TextBlocksAgent,
@@ -51,6 +52,7 @@ AGENT_CLASSES: list[type[Agent]] = [
     VerifierAgent,
     ExistentialGraphAgent,
     TextBlocksAgent,
+    DiagramsAgent,
 ]
 
 # the built-in analysis order (the default workflow without the verification loop)
@@ -91,6 +93,12 @@ class AnalysisResult:
             mask = find_text_only(prep.image, ink, prep.stroke_width, self.graph).mask
         return text_only_view(self.context.image, mask, self.graph.text_blocks, frame=frame)
 
+    def diagram_crops(self) -> list[tuple[dict, np.ndarray]]:
+        """Each diagram found on the page with its crop of the (upright) working image."""
+        from ..vision.diagrams import crop
+
+        return [(d, crop(self.context.image, d)) for d in self.graph.diagrams]
+
     def drawings_only(self) -> np.ndarray | None:
         """The page with the text far from the drawings whited out, or None when it was not cut out."""
         mask = self.context.artifacts.get("far_text_mask")
@@ -127,6 +135,9 @@ class AnalysisResult:
         if self.graph.text_blocks:
             paths["text_only"] = out / f"{stem}_text_only.png"
             cv2.imwrite(str(paths["text_only"]), self.text_only())
+        for d, img in self.diagram_crops():
+            paths[f"diagram_{d['id']}"] = out / f"{stem}_diagram_{d['id']}.png"
+            cv2.imwrite(str(paths[f"diagram_{d['id']}"]), img)
         drawings = self.drawings_only()
         if drawings is not None:
             paths["drawings_only"] = out / f"{stem}_drawings_only.png"
@@ -388,6 +399,8 @@ class Orchestrator:
             self._run(ctx, "eg", force=True)
         if "text_blocks" in ctx.facts or g.text_blocks:
             self._run(ctx, "text_blocks")  # block ids refer to the renumbered text ids
+        if "diagrams" in ctx.facts or g.diagrams:
+            self._run(ctx, "diagrams")  # so do the ids listed per diagram
         if not g.summary and (g.shapes or g.texts):
             g.summary = describe(g).splitlines()[0]
         vlms = sorted({a.vlm.name for a in self.agents.values() if a.vlm is not None})

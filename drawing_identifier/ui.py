@@ -37,9 +37,9 @@ def build_app(config_path: str | None = None):
         return [[r["name"], r["provider"], r["model"], r["available"], r["status"]] for r in rows]
 
     def nothing(msg: str):
-        return None, msg, "{}", "", gr.update(visible=False), "", None, "", None, steps_html([])
+        return None, msg, "{}", "", gr.update(visible=False), "", None, "", None, steps_html([]), [], DIAGRAMS_HINT
 
-    def run(image, vlm, custom, mode, detector, weights, ocr, verify, cut_far, reach, workflow, *agent_choices, progress=gr.Progress()):
+    def run(image, vlm, custom, mode, detector, weights, ocr, verify, cut_far, reach, crop_diagrams, workflow, *agent_choices, progress=gr.Progress()):
         if image is None:
             return nothing("Upload an image first.")
         try:
@@ -51,6 +51,7 @@ def build_app(config_path: str | None = None):
             "default_vlm": sel or "auto",
             "orchestrator": {"mode": mode, "workflow": wf, "step_images": True},
             "preprocess": {"clean_prose": bool(cut_far), "clean_reach": float(reach)},
+            "diagrams": {"enabled": bool(crop_diagrams)},
             "shapes": {"detector": detector, "weights": weights or None},
             "text": {"ocr": ocr},
             "verifier": {"enabled": bool(verify)},
@@ -77,6 +78,8 @@ def build_app(config_path: str | None = None):
             text_blocks_markdown(res.graph),
             None if (drawings := res.drawings_only()) is None else drawings[:, :, ::-1],
             steps_html(res.context.snapshots or [], "The page after every step"),
+            [(img[:, :, ::-1], diagram_caption(d)) for d, img in res.diagram_crops()],
+            diagrams_markdown(res.graph, bool(crop_diagrams)),
         )
 
     from .export.steps import steps_html
@@ -84,7 +87,7 @@ def build_app(config_path: str | None = None):
     from .progress import listening
     from .ui_bench import build_benchmark_tab
     from .ui_progress import ProgressTracker
-    from .ui_vlm import text_blocks_markdown, vlm_markdown, vlm_overlays
+    from .ui_vlm import DIAGRAMS_HINT, diagram_caption, diagrams_markdown, text_blocks_markdown, vlm_markdown, vlm_overlays
     from .ui_workflow import build_workflow_tab, workflow_for_run
     from .workflow import WorkflowError
 
@@ -107,6 +110,9 @@ def build_app(config_path: str | None = None):
                         value=base_cfg.preprocess.clean_prose,
                         label="Cut out text far from the drawings (find shapes only in the drawings; the cut text is in 'Text only')",
                     )
+                    crop_diagrams = gr.Checkbox(
+                        value=base_cfg.diagrams.enabled, label="Crop each diagram (shown one by one in the Diagrams tab)"
+                    )
                     reach = gr.Slider(
                         0.004, 0.04, value=base_cfg.preprocess.clean_reach, step=0.002,
                         label="How close text must be to a drawing to stay (x page diagonal; larger keeps more words)",
@@ -120,6 +126,9 @@ def build_app(config_path: str | None = None):
                     with gr.Tab("Text only"):
                         text_img = gr.Image(label="Only the parts of the page that are text, cut out (no drawings)", interactive=False)
                         text_md = gr.Markdown("Run an analysis to see the text-only parts of the page.")
+                    with gr.Tab("Diagrams"):
+                        diagrams_gal = gr.Gallery(label="Each diagram on the page, cropped", columns=2, height="auto", object_fit="contain")
+                        diagrams_md = gr.Markdown(DIAGRAMS_HINT)
                     with gr.Tab("Drawings only"):
                         drawings_img = gr.Image(
                             label="The page without the text far from the drawings (tick 'Cut out text far from the drawings')",
@@ -141,8 +150,8 @@ def build_app(config_path: str | None = None):
         build_agents_tab(gr, config_path, workflow)
         go.click(
             run,
-            [image, vlm, custom, mode, detector, weights, ocr, verify, cut_far, reach, workflow, *agent_dd],
-            [overlay, desc, js, mm, vlm_img, vlm_md, text_img, text_md, drawings_img, steps],
+            [image, vlm, custom, mode, detector, weights, ocr, verify, cut_far, reach, crop_diagrams, workflow, *agent_dd],
+            [overlay, desc, js, mm, vlm_img, vlm_md, text_img, text_md, drawings_img, steps, diagrams_gal, diagrams_md],
             show_progress_on=[overlay, text_img],
         )
     return app

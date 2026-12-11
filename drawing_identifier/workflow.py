@@ -48,6 +48,7 @@ CATEGORY = {
     "verifier": "reasoning",
     "eg": "logic",
     "text_blocks": "perception",
+    "diagrams": "perception",
 }
 
 
@@ -218,6 +219,7 @@ def default_workflow() -> Workflow:
         ("verifier", "verifier", 4, 3.9),
         ("eg", "eg", 5, 3.9),
         ("text_blocks", "text_blocks", 5, 4.9),
+        ("diagrams", "diagrams", 4, 4.9),
     ]
     nodes = [WorkflowNode(id=i, agent=a, x=30 + c * col, y=30 + r * row) for i, a, c, r in spec]
     edges = [
@@ -233,5 +235,6 @@ def default_workflow() -> Workflow:
         ("topology_3", "verifier"),
         ("verifier", "eg"),
         ("verifier", "text_blocks"),
+        ("verifier", "diagrams"),
     ]
     return Workflow(name="default", nodes=nodes, edges=[WorkflowEdge(source=s, target=t) for s, t in edges])

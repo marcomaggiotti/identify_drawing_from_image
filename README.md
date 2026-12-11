@@ -256,6 +256,14 @@ Tick **Cut out text far from the drawings** in the Analyse tab (`drawid analyze 
 
 The cut text is not lost: the **Text only** view still shows it as text blocks, and the page survey still counts it. The **Drawings only** view (`<name>_drawings_only.png`) shows the page with the cut text filled in with the paper colour.
 
+## Each diagram, cropped
+
+The `diagrams` step finds each separate diagram on the page and crops it; the Analyse tab's **Diagrams** tab shows them one by one (tick or untick **Crop each diagram**), and each crop is saved as `<name>_diagram_D1.png`, `_D2`, ... The list is in the JSON as `diagrams`, with the shapes, texts and lines inside each.
+
+A diagram starts from a closed outline (an oval, a box, a cut) clearly bigger than a line of text, then takes in the labels and lines round it. Outlines are found directly in the ink, also in fainter pencil, so a thin or low-resolution oval the shape detector misses still counts; shapes the detector did find are used too. Sizes are measured in text-line heights, so the settings (`diagrams:` in the config) work at any resolution.
+
+Example: on `examples/images/two_diagrams_rotated.png`, a low-resolution page turned 90°, the two "man / wounded" ovals come out as D1 and D2, upright, with their labels and without the prose around them. Known limits: an oval whose outline is broken in the scan is missed (`oval_with_sentence.png`), and ruled boxes or heavily overwritten prose can come out as small extra diagrams.
+
 ## The page after every step
 
 The **Steps** tab in the Analyse tab shows the analysis like a notebook: one cell per workflow step (`In [n]: agent`), with the step's time, what it found and a picture of the page after it. The preprocessing cell shows the scan next to the polished ink (the cut text in red), the page survey its diagram regions, the text-only step its blocks, and every other step the detections so far. Skipped steps are greyed out. From the command line, `drawid analyze page.jpg --steps` writes the same notebook as `<name>_steps.html` (`orchestrator.step_images: true`).

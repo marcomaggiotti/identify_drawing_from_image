@@ -134,6 +134,13 @@ verifier:
   max_rounds: 2
 
 # Peirce's existential graphs: cuts, spots, lines of identity -> EGIF + first-order logic
+diagrams:                 # crop each separate diagram on the page (Analyse tab: Diagrams)
+  enabled: true
+  faint_gray: 215         # faint pencil below this grey level still closes an outline (0 = off)
+  min_area_lines2: 16     # smallest enclosed area of a figure, in squared text-line heights
+  grow_lines: 1.5         # how far round a figure its labels and lines are taken in
+  pad_lines: 0.4          # margin round each crop
+
 eg:
   enabled: auto           # auto = when the page has at least one closed curve; true | false
   line_mode: auto         # heavy | all | auto (only heavy strokes when there are any)

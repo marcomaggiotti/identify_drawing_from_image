@@ -28,7 +28,7 @@ class PreprocessAgent(Agent):
     description = "Crop the page from the scanner frame, fix orientation (asks the VLM when unsure), flatten the background and binarise the ink."
     provides = ("preprocessed",)
     uses_vlm = True
-    invalidates = ("triaged", "shapes", "connections", "text_regions", "topology", "vlm_analysis", "text_read", "verified", "eg", "text_blocks")
+    invalidates = ("triaged", "shapes", "connections", "text_regions", "topology", "vlm_analysis", "text_read", "verified", "eg", "text_blocks", "diagrams")
 
     def run(self, ctx: AnalysisContext, rotation: int | None = None, **_: Any) -> AgentReport:
         cfg = self.config.preprocess
@@ -244,6 +244,35 @@ class TextBlocksAgent(Agent):
         )
 
 
+class DiagramsAgent(Agent):
+    name = "diagrams"
+    description = (
+        "Find each separate diagram on the page (closed outlines taller than a text line, with the labels and lines "
+        "round them) so it can be cropped and shown on its own; works even where the shape detector misses a faint outline."
+    )
+    requires = ("topology",)
+    provides = ("diagrams",)
+
+    def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
+        from ..vision.diagrams import DiagramParams, find_diagrams
+        from ..vision.text_blocks import line_height
+
+        cfg = self.config.diagrams
+        g, prep = ctx.graph, ctx.prep
+        if not cfg.enabled:
+            g.diagrams = []
+            return AgentReport(self.name, "skipped: diagrams.enabled is false", skipped=True)
+        ink = prep.ink_full if prep.ink_full is not None else prep.ink
+        lh = line_height(None, ink, prep.stroke_width)  # from the ink: text items can be whole lines
+        p = DiagramParams(
+            faint_gray=cfg.faint_gray, min_area_lines2=cfg.min_area_lines2, grow_lines=cfg.grow_lines, pad_lines=cfg.pad_lines
+        )
+        found = find_diagrams(ink, prep.stroke_width, lh, g, p, gray=prep.gray)
+        g.diagrams = [d.to_dict() for d in found]
+        sizes = ", ".join(f"{d.id} {d.bbox[2] - d.bbox[0]}x{d.bbox[3] - d.bbox[1]}" for d in found)
+        return AgentReport(self.name, f"{len(found)} diagram(s)" + (f": {sizes}" if sizes else ""), {"n_diagrams": len(found)})
+
+
 # --------------------------------------------------------------------------- shapes
 def _iou_xyxy(a, b) -> float:
     ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
@@ -258,7 +287,7 @@ class ShapeDetectionAgent(Agent):
     description = "Find closed hand-drawn shapes and classify them (ellipse, circle, rectangle, rounded rectangle, triangle, diamond, polygon, irregular region) with classical CV and, if configured, the locally trained detector."
     requires = ("preprocessed",)
     provides = ("shapes",)
-    invalidates = ("connections", "text_regions", "topology", "verified", "eg", "text_blocks")
+    invalidates = ("connections", "text_regions", "topology", "verified", "eg", "text_blocks", "diagrams")
 
     def __init__(self, config, vlm=None):
         super().__init__(config, vlm)
@@ -460,7 +489,7 @@ class ConnectionAgent(Agent):
     description = "Trace lines, arrows and heavy lines of identity between shapes and labels (erasing outlines first, re-joining lines cut at outlines)."
     requires = ("shapes",)
     provides = ("connections",)
-    invalidates = ("text_regions", "topology", "verified", "eg", "text_blocks")
+    invalidates = ("text_regions", "topology", "verified", "eg", "text_blocks", "diagrams")
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
         prep = ctx.prep
@@ -507,7 +536,7 @@ class TextLayoutAgent(Agent):
     description = "Group the remaining ink into words / text lines and locate them (does not read them)."
     requires = ("connections",)
     provides = ("text_regions",)
-    invalidates = ("text_read", "topology", "verified", "eg", "text_blocks")
+    invalidates = ("text_read", "topology", "verified", "eg", "text_blocks", "diagrams")
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
         text_mask = ctx.artifacts.get("text_mask")
@@ -550,7 +579,7 @@ class TopologyAgent(Agent):
     description = "Compute nesting (which shape contains which), overlaps/touching shapes, which text is inside/near which shape, and what each line end is attached to."
     requires = ("shapes",)
     provides = ("topology",)
-    invalidates = ("eg", "text_blocks")  # the existential-graph reading is built on the topology
+    invalidates = ("eg", "text_blocks", "diagrams")  # the existential-graph reading is built on the topology
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
         update_topology(

@@ -220,6 +220,8 @@ class DiagramGraph(BaseModel):
     page: dict[str, Any] | None = None  # page survey (triage): share of prose / diagram / formula / drawing, diagram regions
     # parts of the page that are only text (prose, no drawing): {id, bbox, text_ids, text} (text_blocks agent)
     text_blocks: list[dict[str, Any]] = Field(default_factory=list)
+    # each separate diagram: {id, bbox, seeds, shape_ids, text_ids, connection_ids} (diagrams agent)
+    diagrams: list[dict[str, Any]] = Field(default_factory=list)
     # each VLM's own reading of the whole picture (vlm_analyst): {model, merged, graph | error, fusion}
     vlm_readings: list[dict[str, Any]] = Field(default_factory=list)
     eg: dict[str, Any] | None = None  # existential-graph reading (eg.py): egif, fol, areas, spots, lines, issues

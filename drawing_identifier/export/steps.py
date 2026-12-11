@@ -75,6 +75,17 @@ def _triage(ctx) -> np.ndarray | None:
     return out
 
 
+def _diagrams(ctx) -> np.ndarray | None:
+    """Faded page with each diagram's crop box."""
+    out = cv2.addWeighted(_bgr(ctx.image), 0.55, np.full_like(_bgr(ctx.image), 255), 0.45, 0)
+    t = max(2, max(out.shape[:2]) // 500)
+    for d in ctx.graph.diagrams:
+        x0, y0, x1, y1 = d["bbox"]
+        cv2.rectangle(out, (x0, y0), (x1, y1), (40, 40, 220), t)
+        cv2.putText(out, d["id"], (x0 + 4, y0 + 22 * t), cv2.FONT_HERSHEY_SIMPLEX, 0.6 * t, (40, 40, 220), t, cv2.LINE_AA)
+    return out
+
+
 def _text_blocks(ctx) -> np.ndarray | None:
     from ..vision.text_blocks import text_only_view
 
@@ -94,6 +105,7 @@ PICTURES: dict[str, Callable[[Any], np.ndarray | None]] = {
     "preprocess": _preprocess,
     "triage": _triage,
     "text_blocks": _text_blocks,
+    "diagrams": _diagrams,
 }
 
 
