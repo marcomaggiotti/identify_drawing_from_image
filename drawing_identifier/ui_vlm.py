@@ -83,3 +83,33 @@ def text_blocks_markdown(g: DiagramGraph) -> str:
         read = f": {b['text']}" if b.get("text") else (" (not read yet: choose a text reader)" if b.get("text_ids") else "")
         lines.append(f"- **{b['id']}** at ({x0}, {y0})–({x1}, {y1}){read}")
     return "\n".join(lines)
+
+
+# ----------------------------------------------------------------------------- diagrams
+DIAGRAMS_HINT = "Run an analysis to see each diagram on the page cropped on its own."
+
+
+def diagram_caption(d: dict) -> str:
+    parts = [d["id"]]
+    if d.get("shape_ids"):
+        parts.append(f"{len(d['shape_ids'])} shape(s)")
+    if d.get("text_ids"):
+        parts.append(f"{len(d['text_ids'])} text(s)")
+    return " · ".join(parts)
+
+
+def diagrams_markdown(g, enabled: bool = True) -> str:
+    if not enabled:
+        return "Tick **Crop each diagram** to find the diagrams on the page and show each one here."
+    if not g.diagrams:
+        return "No diagram found on this page: no closed outline clearly taller than a line of text."
+    texts = {t.id: t.text for t in g.texts}
+    rows = [f"**{len(g.diagrams)} diagram(s)**, top to bottom. Each crop is saved as `<name>_diagram_<id>.png`.", ""]
+    for d in g.diagrams:
+        x0, y0, x1, y1 = d["bbox"]
+        words = [texts[t] for t in d.get("text_ids", []) if texts.get(t)]
+        line = f"- **{d['id']}** {x1 - x0}×{y1 - y0}px at ({x0}, {y0}): {len(d.get('shape_ids', []))} shape(s), {len(d.get('text_ids', []))} text(s)"
+        if words:
+            line += ": " + ", ".join(f"“{w}”" for w in words[:8])
+        rows.append(line)
+    return "\n".join(rows)

@@ -43,6 +43,7 @@ class AnalysisContext:
     reports: list[AgentReport] = field(default_factory=list)
     requests: list[str] = field(default_factory=list)  # agents another agent asked to re-run
     step: int = 0
+    snapshots: list[dict] | None = None  # pictures after every step (orchestrator.step_images); None = off
 
     @property
     def image(self) -> np.ndarray:
@@ -119,11 +120,28 @@ class Agent:
         progress.emit("agent_end", agent=self.name, seconds=rep.seconds, summary=rep.summary)
         ctx.reports.append(rep)
         ctx.log(self.name, rep.summary, rep.seconds, **{k: v for k, v in rep.data.items() if _jsonable(v)})
+        if ctx.snapshots is not None:
+            self._snapshot(ctx, rep)
         if not rep.skipped:
             stale = rep.data.get("invalidates")
             ctx.facts -= set(self.invalidates if stale is None else stale)
             ctx.facts.update(self.provides)
         return rep
+
+    def _snapshot(self, ctx: AnalysisContext, rep: AgentReport) -> None:
+        """Record the page after this step for the notebook view (never breaks the analysis)."""
+        from ..export.steps import snapshot
+
+        img = None
+        if not rep.skipped:
+            try:
+                img = snapshot(self.name, ctx)
+            except Exception:
+                log.debug("no snapshot for %s", self.name, exc_info=True)
+        data = {k: v for k, v in rep.data.items() if k in ("egif", "fol")}
+        ctx.snapshots.append(
+            {"agent": self.name, "summary": rep.summary, "seconds": rep.seconds, "skipped": rep.skipped, "data": data, "image": img}
+        )
 
     def run(self, ctx: AnalysisContext, **params: Any) -> AgentReport:  # pragma: no cover - abstract
         raise NotImplementedError

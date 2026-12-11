@@ -41,6 +41,10 @@ def config_overrides(args: argparse.Namespace) -> dict:
         set_dotted(o, "preprocess.orientation", args.orientation)
     if getattr(args, "no_verify", False):
         set_dotted(o, "verifier.enabled", False)
+    if getattr(args, "cut_far_text", False):
+        set_dotted(o, "preprocess.clean_prose", True)
+    if getattr(args, "steps", False):
+        set_dotted(o, "orchestrator.step_images", True)
     for item in getattr(args, "set", None) or []:
         key, _, val = item.partition("=")
         set_dotted(o, key.strip(), yaml.safe_load(val))
@@ -64,6 +68,8 @@ def add_common(p: argparse.ArgumentParser, vlm_multi: bool = False) -> None:
     p.add_argument("--weights", help="local detector weights (drawid train-detector)")
     p.add_argument("--ocr", help="how text is read: vlm | consensus | tesseract | easyocr | trocr | <engine id> | none")
     p.add_argument("--no-verify", action="store_true", help="skip the VLM verification loop")
+    p.add_argument("--cut-far-text", action="store_true", help="cut out the text far from the drawings before finding shapes")
+    p.add_argument("--steps", action="store_true", help="also save <name>_steps.html: the page after every workflow step")
     p.add_argument("--workflow", help="workflow graph JSON (drawid workflow / the UI's Workflow tab) to run instead of the default order")
     add_set(p)
 

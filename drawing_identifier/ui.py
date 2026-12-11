@@ -36,17 +36,22 @@ def build_app(config_path: str | None = None):
         rows = VLMRegistry(base_cfg).describe()
         return [[r["name"], r["provider"], r["model"], r["available"], r["status"]] for r in rows]
 
-    def run(image, vlm, custom, mode, detector, weights, ocr, verify, workflow, *agent_choices, progress=gr.Progress()):
+    def nothing(msg: str):
+        return None, msg, "{}", "", gr.update(visible=False), "", None, "", None, steps_html([]), [], DIAGRAMS_HINT
+
+    def run(image, vlm, custom, mode, detector, weights, ocr, verify, cut_far, reach, crop_diagrams, workflow, *agent_choices, progress=gr.Progress()):
         if image is None:
-            return None, "Upload an image first.", "{}", "", gr.update(visible=False), "", None, ""
+            return nothing("Upload an image first.")
         try:
             wf = workflow_for_run(workflow) if mode in ("pipeline", "langgraph") else None
         except WorkflowError as e:
-            return None, f"**The workflow in the Workflow tab is invalid:** {e}", "{}", "", gr.update(visible=False), "", None, ""
+            return nothing(f"**The workflow in the Workflow tab is invalid:** {e}")
         sel = custom.strip() if vlm == "custom" else vlm
         overrides: dict = {
             "default_vlm": sel or "auto",
-            "orchestrator": {"mode": mode, "workflow": wf},
+            "orchestrator": {"mode": mode, "workflow": wf, "step_images": True},
+            "preprocess": {"clean_prose": bool(cut_far), "clean_reach": float(reach)},
+            "diagrams": {"enabled": bool(crop_diagrams)},
             "shapes": {"detector": detector, "weights": weights or None},
             "text": {"ocr": ocr},
             "verifier": {"enabled": bool(verify)},
@@ -71,13 +76,18 @@ def build_app(config_path: str | None = None):
             vlm_markdown(res.graph),
             text_img,
             text_blocks_markdown(res.graph),
+            None if (drawings := res.drawings_only()) is None else drawings[:, :, ::-1],
+            steps_html(res.context.snapshots or [], "The page after every step"),
+            [(img[:, :, ::-1], diagram_caption(d)) for d, img in res.diagram_crops()],
+            diagrams_markdown(res.graph, bool(crop_diagrams)),
         )
 
+    from .export.steps import steps_html
     from .ui_agents import build_agents_tab
     from .progress import listening
     from .ui_bench import build_benchmark_tab
     from .ui_progress import ProgressTracker
-    from .ui_vlm import text_blocks_markdown, vlm_markdown, vlm_overlays
+    from .ui_vlm import DIAGRAMS_HINT, diagram_caption, diagrams_markdown, text_blocks_markdown, vlm_markdown, vlm_overlays
     from .ui_workflow import build_workflow_tab, workflow_for_run
     from .workflow import WorkflowError
 
@@ -86,7 +96,7 @@ def build_app(config_path: str | None = None):
         with gr.Tab("Analyse"):
             with gr.Row():
                 with gr.Column(scale=1):
-                    image = gr.Image(type="numpy", label="Drawing")
+                    image = gr.Image(type="numpy", label="Drawing", sources=["upload", "clipboard"])  # no webcam
                     vlm = gr.Dropdown(choices, value=base_cfg.default_vlm if base_cfg.default_vlm in choices else "auto", label="VLM for all agents (auto = every available VLM reads the picture)")
                     custom = gr.Textbox(label="custom VLM spec", placeholder="ollama:qwen2.5vl:7b  |  openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1")
                     with gr.Accordion("Per-agent VLM", open=False):
@@ -96,6 +106,17 @@ def build_app(config_path: str | None = None):
                     weights = gr.Textbox(value=base_cfg.shapes.weights or "", label="Local detector weights")
                     ocr = gr.Radio(["vlm", "consensus", "tesseract", "easyocr", "trocr", "none"], value=base_cfg.text.ocr, label="Text reading (consensus = local-first cascade)")
                     verify = gr.Checkbox(value=base_cfg.verifier.enabled, label="VLM verification loop")
+                    cut_far = gr.Checkbox(
+                        value=base_cfg.preprocess.clean_prose,
+                        label="Cut out text far from the drawings (find shapes only in the drawings; the cut text is in 'Text only')",
+                    )
+                    crop_diagrams = gr.Checkbox(
+                        value=base_cfg.diagrams.enabled, label="Crop each diagram (shown one by one in the Diagrams tab)"
+                    )
+                    reach = gr.Slider(
+                        0.004, 0.04, value=base_cfg.preprocess.clean_reach, step=0.002,
+                        label="How close text must be to a drawing to stay (x page diagonal; larger keeps more words)",
+                    )
                     go = gr.Button("Analyse", variant="primary")
                     with gr.Accordion("VLM availability", open=False):
                         gr.Dataframe(availability(), headers=["profile", "provider", "model", "available", "status"], interactive=False)
@@ -105,6 +126,16 @@ def build_app(config_path: str | None = None):
                     with gr.Tab("Text only"):
                         text_img = gr.Image(label="Only the parts of the page that are text, cut out (no drawings)", interactive=False)
                         text_md = gr.Markdown("Run an analysis to see the text-only parts of the page.")
+                    with gr.Tab("Diagrams"):
+                        diagrams_gal = gr.Gallery(label="Each diagram on the page, cropped", columns=2, height="auto", object_fit="contain")
+                        diagrams_md = gr.Markdown(DIAGRAMS_HINT)
+                    with gr.Tab("Drawings only"):
+                        drawings_img = gr.Image(
+                            label="The page without the text far from the drawings (tick 'Cut out text far from the drawings')",
+                            interactive=False,
+                        )
+                    with gr.Tab("Steps"):
+                        steps = gr.HTML(steps_html([]))
                     with gr.Accordion("VLM interpretation of the whole picture", open=True):
                         vlm_img = gr.Gallery(label="What each VLM sees", columns=3, height=320, object_fit="contain", visible=False)
                         vlm_md = gr.Markdown("Run an analysis to see how each available VLM reads the full drawing (VLM `auto` = every available model).")
@@ -117,7 +148,12 @@ def build_app(config_path: str | None = None):
         build_benchmark_tab(gr, config_path)
         workflow = build_workflow_tab(gr)
         build_agents_tab(gr, config_path, workflow)
-        go.click(run, [image, vlm, custom, mode, detector, weights, ocr, verify, workflow, *agent_dd], [overlay, desc, js, mm, vlm_img, vlm_md, text_img, text_md], show_progress_on=[overlay, text_img])
+        go.click(
+            run,
+            [image, vlm, custom, mode, detector, weights, ocr, verify, cut_far, reach, crop_diagrams, workflow, *agent_dd],
+            [overlay, desc, js, mm, vlm_img, vlm_md, text_img, text_md, drawings_img, steps, diagrams_gal, diagrams_md],
+            show_progress_on=[overlay, text_img],
+        )
     return app
 
 

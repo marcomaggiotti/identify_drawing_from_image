@@ -37,6 +37,8 @@ class OrchestratorConfig(BaseModel):
     # pipeline mode: a workflow graph (JSON file path or inline dict) instead of the built-in order;
     # edit it graphically in the UI's Workflow tab or export the default with `drawid workflow`
     workflow: str | dict | None = None
+    # keep a picture of the page after every step (the UI's Steps tab, `drawid analyze --steps`)
+    step_images: bool = False
 
 
 class PreprocessConfig(BaseModel):
@@ -97,6 +99,15 @@ class ToggleConfig(BaseModel):
     enabled: bool = True
 
 
+class DiagramsConfig(ToggleConfig):
+    """Each separate diagram on the page, cropped (vision/diagrams.py; sizes in text-line heights)."""
+
+    faint_gray: int = 215  # faint pencil below this grey level still closes an outline (0 = off)
+    min_area_lines2: float = 16.0  # smallest enclosed area of a figure
+    grow_lines: float = 1.5  # how far round a figure its labels and lines are taken in
+    pad_lines: float = 0.4  # margin round each crop
+
+
 class AnalystConfig(ToggleConfig):
     compare: str = "all"  # with default_vlm auto: also read the page with the other available VLMs (all | local | none)
 
@@ -130,6 +141,7 @@ class AppConfig(BaseModel):
     verifier: VerifierConfig = Field(default_factory=VerifierConfig)
     consensus: ConsensusConfig = Field(default_factory=ConsensusConfig)
     eg: EGConfig = Field(default_factory=EGConfig)
+    diagrams: DiagramsConfig = Field(default_factory=DiagramsConfig)
 
     def vlm_for(self, agent: str) -> str:
         return self.agent_vlms.get(agent, self.default_vlm)

@@ -1,0 +1,6 @@
+# the image needs only pyproject.toml, drawing_identifier/ and freehand/entrypoint.sh
+*
+!pyproject.toml
+!drawing_identifier/
+!freehand/entrypoint.sh
+**/__pycache__
