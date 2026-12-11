@@ -96,7 +96,7 @@ def build_app(config_path: str | None = None):
         with gr.Tab("Analyse"):
             with gr.Row():
                 with gr.Column(scale=1):
-                    image = gr.Image(type="numpy", label="Drawing")
+                    image = gr.Image(type="numpy", label="Drawing", sources=["upload", "clipboard"])  # no webcam
                     vlm = gr.Dropdown(choices, value=base_cfg.default_vlm if base_cfg.default_vlm in choices else "auto", label="VLM for all agents (auto = every available VLM reads the picture)")
                     custom = gr.Textbox(label="custom VLM spec", placeholder="ollama:qwen2.5vl:7b  |  openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1")
                     with gr.Accordion("Per-agent VLM", open=False):
