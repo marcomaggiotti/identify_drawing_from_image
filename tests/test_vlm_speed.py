@@ -56,3 +56,17 @@ def test_auto_skips_in_process_models_without_gpu(monkeypatch):
     monkeypatch.setattr(backends, "hf_cached", lambda m: True)
     monkeypatch.setattr(backends, "has_gpu", lambda: False)
     assert cpu_ok.auto_usable()[0] is True
+
+
+def test_no_compile_without_triton(monkeypatch):
+    """On Windows there is no Triton: transformers must not try to torch.compile the model."""
+    import pytest
+
+    pytest.importorskip("transformers")
+    hf = backends.HuggingFaceBackend(VLMProfile(provider="hf", model="m"), "hf-x")
+    monkeypatch.setattr(backends, "triton_available", lambda: False)
+    assert hf._compile_kwargs() == {"disable_compile": True}
+    monkeypatch.setattr(backends, "triton_available", lambda: True)
+    assert hf._compile_kwargs() == {}
+    forced = backends.HuggingFaceBackend(VLMProfile(provider="hf", model="m", extra={"compile": False}), "f")
+    assert forced._compile_kwargs() == {"disable_compile": True}

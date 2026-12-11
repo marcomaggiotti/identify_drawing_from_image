@@ -306,6 +306,24 @@ class HuggingFaceBackend(VLMBackend):
             return False, "no GPU: too slow for auto (use Ollama, or select it explicitly)"
         return True, "ok"
 
+    def _compile_kwargs(self) -> dict[str, Any]:
+        """Keep transformers from compiling the model when Triton is missing.
+
+        On a GPU, ``generate`` compiles the model's forward pass with ``torch.compile`` by itself
+        when the model's settings ask for a static cache. Its compiler needs Triton, which has no
+        Windows build, so that fails with "No module named 'triton'". Without Triton the model
+        runs uncompiled: same answers, only without that extra speed-up. ``extra.compile: true``
+        or ``false`` forces the choice.
+        """
+        want = self.profile.extra.get("compile")
+        if want is None:
+            want = triton_available()
+        if want:
+            return {}
+        from transformers import GenerationConfig
+
+        return {"disable_compile": True} if hasattr(GenerationConfig(), "disable_compile") else {}
+
     def _load(self):
         if self._model is not None:
             return
@@ -323,6 +341,13 @@ class HuggingFaceBackend(VLMBackend):
             transformers, "AutoModelForVision2Seq"
         )
         log.info("loading %s (this can take a while)", self.profile.model)
+        if not self.profile.extra.get("compile") and not triton_available():
+            try:  # any other torch.compile on the way (a model's own code, a library) runs uncompiled too
+                import torch._dynamo
+
+                torch._dynamo.config.suppress_errors = True
+            except Exception:
+                pass
         if not has_gpu():
             log.warning(
                 "%s runs on the CPU: expect minutes per answer. Ollama (qwen2.5vl:3b) is much faster on a CPU.",
@@ -352,7 +377,7 @@ class HuggingFaceBackend(VLMBackend):
         text = proc.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
         inputs = proc(text=[text], images=images or None, return_tensors="pt").to(self._model.device)
         with torch.no_grad():
-            out = self._model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False)
+            out = self._model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False, **self._compile_kwargs())
         gen = out[:, inputs["input_ids"].shape[1] :]
         answer = proc.batch_decode(gen, skip_special_tokens=True)[0]
         return VLMResponse(text=answer, usage={"output_tokens": int(gen.shape[1])})
@@ -444,6 +469,13 @@ class MockBackend(VLMBackend):
         if not isinstance(ans, str):
             ans = json.dumps(ans)
         return VLMResponse(text=ans)
+
+
+def triton_available() -> bool:
+    """True when the Triton compiler (used by torch.compile on GPUs) is installed; never on plain Windows."""
+    import importlib.util
+
+    return importlib.util.find_spec("triton") is not None
 
 
 def has_gpu() -> bool:
