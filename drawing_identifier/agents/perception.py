@@ -13,7 +13,8 @@ from ..prompts import ORIENTATION_PROMPT, PAGE_SURVEY_PROMPT, SYSTEM_PROMPT
 from ..schema import BBox, Connection, ConnectionType, Endpoint, ImageInfo, Shape, ShapeType, TextItem
 from ..vision.geometry import simplify
 from ..vision.lines import LineParams, extract_lines, shape_ring_mask
-from ..vision.preprocess import preprocess, rotate
+from ..vision.image_utils import rotate
+from ..vision.preprocess import preprocess
 from ..vision.shapes import ShapeDetectorParams, detect_shapes
 from ..vision.text_layout import estimate_text_height, group_text
 from ..vision.topology import update_topology

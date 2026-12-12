@@ -1,91 +1,28 @@
 """Preprocessing: polish the page, then measure and orient it.
 
 The pixel work (page crop, resize, background flattening, binarisation, speck and rule
-removal) is done by :class:`vision.polish.ImagePolisher`; this module adds what is
-*measured* on the polished ink: the pen's stroke width and the page orientation
-(pages lying on their side are common on microfilm).
+removal) and the image helpers (loading, rotating, the orientation guess) live in
+:mod:`vision.image_utils`; this module runs them in order and adds what is *measured* on
+the polished ink: the pen's stroke width and the page orientation (pages lying on their
+side are common on microfilm).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-import cv2
 import numpy as np
-from PIL import Image, ImageOps
 
-from .geometry import disk, stroke_width
-from .polish import ImagePolisher, PolishParams
-
-ROTATIONS = {
-    0: None,
-    90: cv2.ROTATE_90_CLOCKWISE,
-    180: cv2.ROTATE_180,
-    270: cv2.ROTATE_90_COUNTERCLOCKWISE,
-}
-
-
-def load_image(path: str) -> np.ndarray:
-    """Load any PIL-readable file (jpg/png/webp/tiff...) as a BGR uint8 array."""
-    with Image.open(path) as im:
-        im = ImageOps.exif_transpose(im)
-        if im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
-            # transparent background -> white paper, not black
-            im = im.convert("RGBA")
-            im = Image.alpha_composite(Image.new("RGBA", im.size, (255, 255, 255, 255)), im)
-        if im.mode in ("I;16", "I", "F"):
-            a = np.asarray(im, dtype=np.float64)
-            a = 255.0 * (a - a.min()) / max(1e-9, a.max() - a.min())
-            im = Image.fromarray(a.astype(np.uint8))
-        arr = np.asarray(im.convert("RGB"))
-    return np.ascontiguousarray(arr[:, :, ::-1])
-
-
-def rotate(img: np.ndarray, degrees_cw: int) -> np.ndarray:
-    code = ROTATIONS[int(degrees_cw) % 360]
-    return img if code is None else cv2.rotate(img, code)
-
-
-def _small_components(ink: np.ndarray, max_dim: int) -> np.ndarray:
-    n, lab, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
-    keep = (stats[:, cv2.CC_STAT_WIDTH] < max_dim) & (stats[:, cv2.CC_STAT_HEIGHT] < max_dim)
-    keep[0] = False
-    return keep[lab]
-
-
-def text_direction_ratio(ink: np.ndarray, sw: float) -> float:
-    """Ink mass of vertically elongated word blobs / horizontally elongated ones.
-
-    Words written left-to-right form wide blobs once letters are merged, so a
-    ratio well above 1 means the page is lying on its side.
-    """
-    text = _small_components(ink, max_dim=int(max(25, 18 * sw)))
-    r = max(2, int(round(2.5 * sw)))
-    blobs = cv2.dilate(text.astype(np.uint8), disk(r))
-    n, _, st, _ = cv2.connectedComponentsWithStats(blobs, connectivity=8)
-    if n <= 1:
-        return 1.0
-    w = st[1:, cv2.CC_STAT_WIDTH].astype(float)
-    h = st[1:, cv2.CC_STAT_HEIGHT].astype(float)
-    a = st[1:, cv2.CC_STAT_AREA].astype(float)
-    hor = (a * (w > 2 * h)).sum()
-    ver = (a * (h > 2 * w)).sum()
-    return float((ver + 1.0) / (hor + 1.0))
-
-
-def estimate_rotation(ink: np.ndarray, sw: float) -> tuple[int, float]:
-    """Classical orientation guess: (clockwise rotation to apply, confidence 0..1).
-
-    Only distinguishes horizontal from vertical writing; telling 90 from 270 (or
-    0 from 180) needs reading the text, which the preprocessing agent asks the VLM
-    for. Without a VLM a vertical page is turned 90 degrees clockwise, the usual
-    microfilm convention (both rotated examples in examples/images need it).
-    """
-    ratio = text_direction_ratio(ink, sw)
-    if ratio > 2.0:
-        return 90, float(min(1.0, np.log(ratio) / np.log(20)))
-    return 0, float(min(1.0, np.log(1.0 / max(ratio, 1e-6)) / np.log(20)))
-
+from .geometry import stroke_width
+from .image_utils import (  # noqa: F401  (load_image, rotate, estimate_rotation stay importable from here)
+    ROTATIONS,
+    ImagePolisher,
+    PolishParams,
+    estimate_rotation,
+    load_image,
+    rotate,
+    text_direction_ratio,
+)
 
 @dataclass
 class Preprocessed:

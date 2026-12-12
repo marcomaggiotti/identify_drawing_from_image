@@ -270,7 +270,7 @@ Example: on `examples/images/two_diagrams_rotated.png`, a low-resolution page tu
 
 ## The page after every step
 
-The **Steps** tab in the Analyse tab shows the analysis like a notebook: one cell per workflow step (`In [n]: agent`), with the step's time, what it found and a picture of the page after it. The preprocessing cell shows the scan next to the polished ink (the cut text in red), the page survey its diagram regions, the text-only step its blocks, and every other step the detections so far. Skipped steps are greyed out. From the command line, `drawid analyze page.jpg --steps` writes the same notebook as `<name>_steps.html` (`orchestrator.step_images: true`).
+The **Steps** tab in the Analyse tab shows the analysis like a notebook: one cell per workflow step (`In [n]: agent`), with the step's time, what it found and a picture of the page after it. The preprocessing cell shows the scan next to the polished ink (the cut text in red), the page survey its diagram regions, the text-only step its blocks, and every other step the detections so far. Skipped steps are greyed out. Click any picture to zoom: the mouse wheel zooms at the pointer, dragging moves the picture, a double-click switches between fit and actual pixels (keys `+`, `-`, `0`, `1`), and Esc closes it. The pictures are kept at the working image's resolution so there is detail to zoom into. From the command line, `drawid analyze page.jpg --steps` writes the same notebook as `<name>_steps.html` (`orchestrator.step_images: true`).
 
 ## The Agents tab and the VLM's own reading
 
@@ -446,7 +446,7 @@ What the measurements say (in this container):
 ```
 drawing_identifier/
   agents/        base (Agent, blackboard), perception agents, VLM agents, logic (existential graphs), orchestrator (workflow / planner)
-  vision/        polish (ImagePolisher: crop, resize, flatten, binarise, specks, rules), preprocess (orientation, stroke width),
+  vision/        image_utils (load_image, rotate, estimate_rotation, ImagePolisher: crop, resize, flatten, binarise, specks, rules), preprocess (orientation, stroke width),
                  shapes, lines, text_layout, topology, geometry, oval_ensemble, clean, text_blocks
   vlm/           backends (anthropic, openai/compatible, gemini, ollama, hf, mock) + registry
   synthetic/     hand-drawing primitives, handwriting, scene generator, dataset exporters

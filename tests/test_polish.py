@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from drawing_identifier.vision.polish import ImagePolisher, PolishParams
+from drawing_identifier.vision.image_utils import ImagePolisher, PolishParams
 from drawing_identifier.vision.preprocess import preprocess
 
 

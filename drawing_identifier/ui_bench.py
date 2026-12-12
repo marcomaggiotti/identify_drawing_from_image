@@ -332,7 +332,7 @@ def list_examples() -> list[str]:
 def load_example(name: str) -> np.ndarray | None:
     if not name:
         return None
-    from .vision.preprocess import load_image
+    from .vision.image_utils import load_image
 
     return load_image(str(EXAMPLES_DIR / name))[:, :, ::-1].copy()
 
