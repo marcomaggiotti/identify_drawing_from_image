@@ -309,6 +309,52 @@ drawid workflow --check my_flow.json                      # validate an edited o
 drawid analyze page.jpg --workflow my_flow.json           # or set orchestrator.workflow in the config
 ```
 
+## Drawings database (Database tab)
+
+Every analysed page can be kept in a local database, laid out so it can be moved to **Azure Cosmos DB** later without changes. Each file has its diagrams and its text zones; each diagram has its own text zones and the interpretations of every tool that read it; each zone has the reading of every engine. Whenever a reading or an interpretation is added, the **consensus** is recomputed.
+
+**What is stored.** One container, three kinds of JSON documents, all with the partition key `/fileId`, so one file and everything that belongs to it sit in one partition:
+
+| `type` | holds |
+|---|---|
+| `file` | name, SHA-256, the original scan and the upright working page (as image keys), rotation / crop / scale, the analysis summary (EGIF, first-order logic, VLM readings) |
+| `diagram` | box on the page and on the original scan, crop, its text zones, `interpretations[]` (tool, EGIF, logic, structure, counts, problems) and `consensus` |
+| `textZone` | box on the page and on the original scan, crop, the diagram it belongs to, `readings[]` (engine, text, confidence, time) and `consensus` |
+
+Images are not put in the documents (Cosmos items are limited to 2 MB). They are saved once, by content hash, in a blob folder (`data/db/blobs/<ab>/<sha256>.png`), and the documents keep the key, which maps onto Azure Blob Storage. The local database is SQLite in `data/db/drawings.sqlite`; `data/` is git-ignored.
+
+**How to use it.**
+1. Tick **Save to the drawings database** (on by default) and click Analyse. The file, its diagrams and the text found by the analysis are saved. Analysing the same file again updates it: nothing is duplicated, and what a person typed is kept.
+2. In the **Database** tab, pick the file. Diagrams are drawn in blue, zones in the colour of their consensus.
+3. **Select a text zone**: click two opposite corners on the page, then **Process the selected text**. The zone is cropped, stored, and read by the consensus cascade (local OCR first, then bigger models only if they disagree), or by the engines you choose; tick **Ask every engine** to have them all read it. Each engine's reading is listed with whether it agrees. A zone inside a diagram is linked to it.
+4. Type the right text and **Save my reading** when the engines are wrong: a person's reading always wins.
+5. For a diagram, the interpretations come from the analysis (`pipeline`), from each VLM that read the whole page (`vlm:<model>`), from a VLM asked about the diagram crop alone (**Interpret the diagram with this VLM**, `vlm-crop:<model>`), and from you (**Save my interpretation**, as EGIF).
+
+**Consensus rules.**
+- *Text:* the same weighted vote as the Benchmark tab; engines of one family count once. Status: `consensus`, `best_effort` (no agreement), `single` (one engine), or `confirmed` (a person).
+- *Diagrams:* each interpretation is reduced to a canonical form (the EGIF with the items of each area sorted and the variables renamed, or the nesting of the shapes when there is no EGIF), so two tools that drew the same graph in a different order agree. Interpretations are grouped by similarity; there is `consensus` when enough tool families agree (`consensus.min_agree`, `consensus.agreement`), `disputed` otherwise, `single` with one tool, and `confirmed` when a person gave one.
+
+**From the command line.**
+
+```bash
+drawid db add page.jpg --analyse        # store (and analyse) a page
+drawid db list                          # files with their counts
+drawid db show f-1a2b...                # a file, its diagrams and text zones
+drawid db zone f-1a2b... 433 268 617 309 --all   # select a zone (page pixels) and read it with every engine
+drawid db correct f-1a2b... tz-... "mortal"      # a person's reading
+drawid db export out/drawings.jsonl     # every document, one per line
+```
+
+**Moving it to Azure Cosmos DB.**
+1. `pip install "drawing-identifier[azure]"` (or `pip install azure-cosmos`).
+2. Put `COSMOS_ENDPOINT=https://<account>.documents.azure.com:443/` and `COSMOS_KEY=...` in `.env`. They are read from the environment only and never written to the config.
+3. `drawid db push` copies every document to the database `drawings`, container `items` (created with partition key `/fileId` if missing; names under `database:` in the config). Pushing again updates the same documents.
+4. Upload the images with the same keys, e.g. `azcopy copy "data/db/blobs/*" "https://<account>.blob.core.windows.net/<container>" --recursive`.
+
+To work directly against Cosmos instead of the local file, set `database.url: cosmos`. `drawid db export` writes the JSONL that the Azure data migration tools import, and is also a plain backup.
+
+Not tested yet: the Cosmos code was only checked against a stand-in for the `azure-cosmos` client, not a real Azure account.
+
 ## Synthetic training data
 
 <img src="docs/images/synthetic_0.jpg" width="49%"> <img src="docs/images/synthetic_1_gt.jpg" width="49%">
@@ -465,12 +511,13 @@ drawing_identifier/
   index.py       per-shape search index (local store or Qdrant)
   evaluation.py  metrics, coordinate mapping, VLM benchmark
   prompts.py     prompts + the JSON contract shared by agents and fine-tuning data
-  cli/           drawid commands, one module per group: analysis, evaluation, data, training
+  db/            drawings database: documents (file / diagram / textZone), stores (SQLite, Cosmos), blobs, consensus, repository (DrawingDB)
+  cli/           drawid commands, one module per group: analysis, evaluation, data, database, training
   eg.py          existential-graph interpreter (EGIF + first-order logic)   workflow.py  editable agent workflow
-  ui.py, ui_bench.py (Benchmark tab), ui_workflow.py + resources/workflow_editor.* (Workflow tab)
+  ui.py, ui_bench.py (Benchmark tab), ui_database.py (Database tab), ui_workflow.py + resources/workflow_editor.* (Workflow tab)
 configs/example.yaml   examples/images   scripts/download_fonts.py   tests/
 ```
 
 ```bash
-pytest          # 95 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
+pytest          # about 120 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
 ```

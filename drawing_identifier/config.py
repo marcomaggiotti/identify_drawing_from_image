@@ -129,6 +129,17 @@ class EGConfig(BaseModel):
     max_spot_words: int = 4  # longer free text on the sheet is prose
 
 
+class DatabaseConfig(BaseModel):
+    """The drawings database (drawing_identifier/db): local SQLite now, Azure Cosmos DB later."""
+
+    url: str = "sqlite:data/db/drawings.sqlite"  # sqlite:<file> | cosmos (COSMOS_ENDPOINT / COSMOS_KEY from the environment)
+    blobs: str = "data/db/blobs"  # folder of the images (an Azure Blob Storage container later)
+    save_analyses: bool = True  # the Analyse tab saves every analysis
+    store_graphs: bool = True  # keep a compact copy of each tool's graph in its interpretation
+    cosmos_database: str = "drawings"
+    cosmos_container: str = "items"
+
+
 class AppConfig(BaseModel):
     default_vlm: str = "auto"
     auto_preference: list[str] = Field(default_factory=list)
@@ -144,6 +155,7 @@ class AppConfig(BaseModel):
     consensus: ConsensusConfig = Field(default_factory=ConsensusConfig)
     eg: EGConfig = Field(default_factory=EGConfig)
     diagrams: DiagramsConfig = Field(default_factory=DiagramsConfig)
+    database: DatabaseConfig = Field(default_factory=DatabaseConfig)
 
     def vlm_for(self, agent: str) -> str:
         return self.agent_vlms.get(agent, self.default_vlm)

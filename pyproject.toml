@@ -30,6 +30,8 @@ ocr = ["pytesseract>=0.3.10", "easyocr>=1.7"]
 ui = ["gradio>=4.0"]
 # LangGraph runs the workflow in orchestrator.mode: langgraph; langchain adds the `langchain` VLM provider
 langchain = ["langgraph>=1.0", "langchain-core>=1.0", "langchain>=1.0"]
+# `drawid db push` / database.url: cosmos (the local SQLite database needs nothing extra)
+azure = ["azure-cosmos>=4.7"]
 dev = ["pytest>=7.4"]
 all = [
     "anthropic>=0.40",
@@ -46,6 +48,7 @@ all = [
     "langgraph>=1.0",
     "langchain-core>=1.0",
     "langchain>=1.0",
+    "azure-cosmos>=4.7",
 ]
 
 [project.scripts]

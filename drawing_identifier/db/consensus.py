@@ -1,0 +1,275 @@
+"""Consensus between tools: on the text of a zone, and on the interpretation of a diagram.
+
+The final objective of the database is one agreed reading per text zone and per diagram. Every
+tool's answer is kept (``readings`` / ``interpretations``) and the consensus is *recomputed* from
+them whenever one is added, so a new engine or a person's correction can change the outcome, and
+the decision can be audited later.
+
+* Text: the same weighted vote as the transcription cascade (``transcription.consensus.decide``):
+  readings are clustered by similarity, engines of one family (e.g. Tesseract modes) count once.
+* Diagrams: each interpretation is reduced to a canonical form (its existential graph in EGIF with
+  variable names and the order of items normalised, or else the outline of its shapes and words),
+  the forms are clustered by similarity, and the heaviest cluster wins.
+* A person's answer (origin ``human``) always wins and makes the status ``confirmed``.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from ..config import ConsensusConfig
+from ..schema import DiagramGraph
+from ..transcription.consensus import Vote, decide
+from ..transcription.metrics import similarity
+from .documents import Consensus, Interpretation, Reading
+
+HUMAN_WEIGHT = 3.0
+
+
+# --------------------------------------------------------------------------- text
+def text_consensus(readings: list[Reading], params: ConsensusConfig | None = None) -> Consensus:
+    """The agreed text of a zone from all its readings.
+
+    A person's latest correction wins outright (``confirmed``). Otherwise the engine readings become
+    votes for the cascade's weighted vote: similar readings form clusters, the heaviest cluster
+    wins, and the status is ``consensus`` only when enough independent engines back it with
+    enough of the weight (``consensus.min_agree`` / ``consensus.agreement`` in the config).
+    """
+    params = params or ConsensusConfig()
+    human = [r for r in readings if r.origin == "human" and r.text.strip()]
+    if human:
+        last = max(human, key=lambda r: r.at)
+        return Consensus(value=last.text, status="confirmed", agreement=1.0, supporters=["human"], method="human correction")
+    votes = [
+        Vote(r.tool, r.tool, r.tier, r.local, r.weight, r.text, r.confidence, r.crossedOut, r.seconds, r.error, r.variant)
+        for r in readings
+    ]
+    text, status, share, supporters, crossed = decide(votes, params)
+    answered = len({r.tool for r in readings if r.error is None and r.text.strip()})
+    if status == "best_effort" and answered == 1:
+        status = "single"  # one engine is not a disagreement, just not enough evidence
+    return Consensus(
+        value=text,
+        status=status,
+        agreement=round(share, 4),
+        supporters=supporters,
+        method="weighted vote (transcription consensus)",
+        details={"crossedOut": crossed, "readings": len(readings), "answered": answered},
+    )
+
+
+# --------------------------------------------------------------------------- diagrams: canonical forms
+_TOKEN = re.compile(r'~\[|\[|\]|\(|\)|"(?:[^"\\]|\\.)*"|[^\s\[\]()]+')
+_UNREAD = re.compile(r'^"?\?[A-Za-z]*\d*"?$')  # a spot whose word was not read: "?T12"
+
+
+def _parse_area(tokens: list[str], i: int) -> tuple[list[tuple], int]:
+    """Parse EGIF items until the closing ``]`` of the current area; returns (items, next index).
+
+    Items: ("def", [vars]) for ``[*x]``, ("coref", [vars]) for ``[x y]``, ("spot", name, [args]) for
+    ``(name args)`` and ("cut", items) for ``~[ ... ]``.
+    """
+    items: list[tuple] = []
+    while i < len(tokens):
+        t = tokens[i]
+        if t == "]":
+            return items, i + 1
+        if t == "~[":
+            inner, i = _parse_area(tokens, i + 1)
+            items.append(("cut", inner))
+        elif t == "[":
+            j = i + 1
+            names = []
+            while j < len(tokens) and tokens[j] != "]":
+                names.append(tokens[j])
+                j += 1
+            if names and all(n.startswith("*") for n in names):
+                items.append(("def", [n[1:] for n in names]))
+            else:
+                items.append(("coref", [n.lstrip("*") for n in names]))
+            i = j + 1
+        elif t == "(":
+            j = i + 1
+            words = []
+            while j < len(tokens) and tokens[j] != ")":
+                words.append(tokens[j])
+                j += 1
+            if words:
+                items.append(("spot", words[0], words[1:]))
+            i = j + 1
+        else:
+            i += 1  # stray token: ignored rather than failing the whole reading
+    return items, i
+
+
+def _render(items: list[tuple], names: dict[str, str] | None) -> str:
+    """Write items back as EGIF; with ``names`` variables are renamed, without them they are blanked.
+
+    Blanked variables give an order key that does not depend on how a tool named its variables.
+    """
+
+    def var(v: str) -> str:
+        """The canonical name of a variable: ``_`` while sorting, v1, v2... in reading order after."""
+        if names is None:
+            return "_"
+        if v not in names:
+            names[v] = f"v{len(names) + 1}"
+        return names[v]
+
+    out = []
+    for it in items:
+        if it[0] == "def":
+            out.append("[" + " ".join("*" + var(v) for v in it[1]) + "]")
+        elif it[0] == "coref":
+            out.append("[" + " ".join(var(v) for v in it[1]) + "]")
+        elif it[0] == "spot":
+            name = "?" if _UNREAD.match(it[1]) else it[1]
+            out.append("(" + " ".join([name] + [var(a) for a in it[2]]) + ")")
+        else:
+            out.append("~[ " + _render(it[1], names) + " ]" if it[1] else "~[ ]")
+    return " ".join(out)
+
+
+def _sort(items: list[tuple]) -> list[tuple]:
+    """Order the items of every area the same way, whatever order a tool listed them in."""
+    rank = {"def": 0, "coref": 1, "spot": 2, "cut": 3}
+    done = [("cut", _sort(it[1])) if it[0] == "cut" else it for it in items]
+    return sorted(done, key=lambda it: (rank[it[0]], _render([it], None)))
+
+
+def canonical_egif(egif: str) -> str:
+    """EGIF in a canonical form, so two tools that found the same graph give the same string.
+
+    Items in each area are sorted, variables are renamed v1, v2... in order of appearance, and
+    unread words ("?T12") become "?". Text that does not parse is returned with its spacing
+    normalised, which still lets the similarity measure compare it.
+    """
+    egif = (egif or "").strip()
+    if not egif:
+        return ""
+    try:
+        items, _ = _parse_area(_TOKEN.findall(egif), 0)
+        return _render(_sort(items), {})
+    except Exception:
+        return " ".join(egif.split())
+
+
+FAMILY = {"circle": "oval", "ellipse": "oval", "rectangle": "box", "rounded_rectangle": "box"}
+
+
+def structure_signature(g: DiagramGraph) -> str:
+    """A tool-independent outline of a diagram: nested shapes with the words inside each.
+
+    Example: ``oval(man)[oval(mortal)] | lines:1``. Shapes are reduced to families (circle and
+    ellipse are both "oval"), children and words are sorted, unread words are "?". Used to compare
+    tools when no existential-graph reading is available.
+    """
+    texts_in: dict[str | None, list[str]] = {}
+    for t in g.texts:
+        texts_in.setdefault(t.inside_shape_id, []).append((t.text or "?").strip() or "?")
+    ids = {s.id for s in g.shapes}
+
+    def node(sid: str | None) -> str:
+        """The signature of one shape (or of the page when ``sid`` is None): its family, its own
+        words and its children, each part sorted so the drawing order does not matter."""
+        kids = sorted(node(s.id) for s in g.shapes if (s.parent_id if s.parent_id in ids else None) == sid)
+        words = ",".join(sorted(texts_in.get(sid, [])))
+        if sid is None:
+            return " ".join(kids + ([f"text({words})"] if words else []))
+        s = next(x for x in g.shapes if x.id == sid)
+        kind = FAMILY.get(s.type.value, s.type.value)
+        return f"{kind}({words})" + (f"[{' '.join(kids)}]" if kids else "")
+
+    lines = sum(1 for c in g.connections)
+    return f"{node(None)} | lines:{lines}".strip()
+
+
+def interpretation_key(it: Interpretation) -> str:
+    """What is compared between tools: the canonical EGIF, or the structure when there is none."""
+    egif = canonical_egif(it.egif)
+    return egif if egif else ("struct:" + it.structure if it.structure else "")
+
+
+def tool_family(tool: str) -> str:
+    """Tools that are really one source count once: ``vlm:claude`` and ``vlm-crop:claude`` are both Claude."""
+    head, _, rest = tool.partition(":")
+    if head in ("vlm", "vlm-crop") and rest:
+        return "vlm:" + rest
+    return tool
+
+
+# --------------------------------------------------------------------------- diagrams: vote
+def diagram_consensus(interps: list[Interpretation], params: ConsensusConfig | None = None) -> Consensus:
+    """The agreed interpretation of a diagram from every tool's interpretation.
+
+    1. A person's latest interpretation wins outright (``confirmed``).
+    2. Otherwise each usable interpretation (no error, non-empty key) votes with its weight; votes of
+       one family (the same model on the page and on the crop) are merged, keeping the heaviest.
+    3. Keys are clustered by similarity (``consensus.similarity``); the heaviest cluster wins and
+       its value is the EGIF of its strongest member.
+    4. ``consensus`` when at least ``consensus.min_agree`` families back it with at least
+       ``consensus.agreement`` of the weight; ``single`` with one tool; ``disputed`` otherwise.
+    """
+    params = params or ConsensusConfig()
+    human = [i for i in interps if i.origin == "human" and (i.egif.strip() or i.structure.strip())]
+    if human:
+        last = max(human, key=lambda i: i.at)
+        return Consensus(
+            value=last.egif or last.structure, status="confirmed", agreement=1.0, supporters=["human"],
+            method="human interpretation", details={"key": interpretation_key(last), "fol": last.fol},
+        )
+    usable = [(i, interpretation_key(i)) for i in interps if i.error is None]
+    usable = [(i, k) for i, k in usable if k]
+    if not usable:
+        return Consensus(status="no_answer", method="no usable interpretation")
+    best_of_family: dict[str, tuple[Interpretation, str]] = {}
+    for i, k in usable:
+        f = tool_family(i.tool)
+        if f not in best_of_family or i.weight > best_of_family[f][0].weight:
+            best_of_family[f] = (i, k)
+    votes = sorted(best_of_family.values(), key=lambda ik: -ik[0].weight)
+    clusters: list[list[tuple[Interpretation, str]]] = []
+    for i, k in votes:
+        for c in clusters:
+            if similarity(c[0][1], k, params.case_sensitive) >= params.similarity:
+                c.append((i, k))
+                break
+        else:
+            clusters.append([(i, k)])
+    total = sum(i.weight for i, _ in votes)
+    best = max(clusters, key=lambda c: (sum(i.weight for i, _ in c), len(c)))
+    share = sum(i.weight for i, _ in best) / total if total else 0.0
+    winner = best[0][0]
+    supporters = [i.tool for i, k in usable if any(similarity(k, bk, params.case_sensitive) >= params.similarity for _, bk in best)]
+    if len(votes) == 1:
+        status = "single"
+    elif len(best) >= params.min_agree and share >= params.agreement:
+        status = "consensus"
+    else:
+        status = "disputed"
+    return Consensus(
+        value=winner.egif or winner.structure,
+        status=status,
+        agreement=round(share, 4),
+        supporters=supporters,
+        method="clustered vote on canonical EGIF / structure",
+        details={
+            "key": best[0][1],
+            "fol": winner.fol,
+            "families": len(votes),
+            "clusters": [{"key": c[0][1], "tools": [i.tool for i, _ in c], "weight": round(sum(i.weight for i, _ in c), 3)} for c in clusters],
+        },
+    )
+
+
+def summarize_graph(g: DiagramGraph) -> dict[str, Any]:
+    """A compact copy of a tool's graph for its interpretation: no outlines or paths, ids kept.
+
+    Enough to show and compare what each tool found, and small enough for a Cosmos item.
+    """
+    return {
+        "shapes": [{"id": s.id, "type": s.type.value, "bbox": [round(v, 1) for v in s.bbox.xyxy], "parent": s.parent_id} for s in g.shapes],
+        "texts": [{"id": t.id, "text": t.text, "bbox": [round(v, 1) for v in t.bbox.xyxy], "inside": t.inside_shape_id} for t in g.texts],
+        "connections": [{"id": c.id, "type": c.type.value, "heavy": c.heavy, "ends": [e.shape_id or e.text_id for e in c.endpoints]} for c in g.connections],
+    }
