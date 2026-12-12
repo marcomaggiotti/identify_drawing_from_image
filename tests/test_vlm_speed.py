@@ -70,3 +70,58 @@ def test_no_compile_without_triton(monkeypatch):
     assert hf._compile_kwargs() == {}
     forced = backends.HuggingFaceBackend(VLMProfile(provider="hf", model="m", extra={"compile": False}), "f")
     assert forced._compile_kwargs() == {"disable_compile": True}
+
+
+def test_hf_retries_uncompiled_when_triton_is_missing(monkeypatch):
+    """A compile that still reaches Triton (Windows): the answer is generated again without compiling."""
+    import sys
+    import types
+
+    calls = []
+
+    class FakeModel:
+        device = "cpu"
+
+        def generate(self, **kw):
+            calls.append(kw)
+            if len(calls) == 1:
+                try:
+                    raise ModuleNotFoundError("No module named 'triton'", name="triton")
+                except ModuleNotFoundError as e:
+                    raise RuntimeError("backend compiler failed") from e
+            return FakeTensor()
+
+    class FakeTensor:
+        shape = (1, 7)
+
+        def __getitem__(self, _):
+            return self
+
+        def to(self, _):
+            return self
+
+    class FakeProc:
+        def apply_chat_template(self, *a, **k):
+            return "t"
+
+        def __call__(self, **k):
+            return _To(input_ids=FakeTensor())
+
+        def batch_decode(self, *a, **k):
+            return ["{}"]
+
+    class _To(dict):
+        def to(self, _):
+            return self
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.no_grad = lambda: __import__("contextlib").nullcontext()
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(backends, "triton_available", lambda: False)
+    monkeypatch.setattr(backends, "disable_torch_compile", lambda: calls.append("disabled"))
+    hf = backends.HuggingFaceBackend(VLMProfile(provider="hf", model="m", extra={"compile": True}), "hf-x")
+    hf._model, hf._processor = FakeModel(), FakeProc()
+    monkeypatch.setattr(hf, "_compile_kwargs", lambda: {} if not getattr(hf, "_eager", False) else {"disable_compile": True})
+    out = hf._generate("p", [], None, 10, False)
+    assert out.text == "{}" and "disabled" in calls and calls[-1].get("disable_compile") is True
+    assert backends.is_triton_error(RuntimeError("x")) is False

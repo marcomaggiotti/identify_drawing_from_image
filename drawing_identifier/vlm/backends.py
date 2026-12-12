@@ -315,14 +315,17 @@ class HuggingFaceBackend(VLMBackend):
         runs uncompiled: same answers, only without that extra speed-up. ``extra.compile: true``
         or ``false`` forces the choice.
         """
-        want = self.profile.extra.get("compile")
-        if want is None:
-            want = triton_available()
-        if want:
+        if self._compiles():
             return {}
         from transformers import GenerationConfig
 
         return {"disable_compile": True} if hasattr(GenerationConfig(), "disable_compile") else {}
+
+    def _compiles(self) -> bool:
+        if getattr(self, "_eager", False):
+            return False
+        want = self.profile.extra.get("compile")
+        return triton_available() if want is None else bool(want)
 
     def _load(self):
         if self._model is not None:
@@ -341,13 +344,8 @@ class HuggingFaceBackend(VLMBackend):
             transformers, "AutoModelForVision2Seq"
         )
         log.info("loading %s (this can take a while)", self.profile.model)
-        if not self.profile.extra.get("compile") and not triton_available():
-            try:  # any other torch.compile on the way (a model's own code, a library) runs uncompiled too
-                import torch._dynamo
-
-                torch._dynamo.config.suppress_errors = True
-            except Exception:
-                pass
+        if not self._compiles():
+            disable_torch_compile()  # any torch.compile on the way (a model's own code, a library) runs uncompiled
         if not has_gpu():
             log.warning(
                 "%s runs on the CPU: expect minutes per answer. Ollama (qwen2.5vl:3b) is much faster on a CPU.",
@@ -364,6 +362,19 @@ class HuggingFaceBackend(VLMBackend):
         self._model.eval()
 
     def _generate(self, prompt, images, system, max_tokens, json_mode):
+        try:
+            return self._generate_once(prompt, images, system, max_tokens)
+        except Exception as e:
+            if not is_triton_error(e) or getattr(self, "_eager", False):
+                raise
+            # something still asked for the Triton compiler (loading or generating): run uncompiled
+            # from now on, and log where it came from
+            log.warning("%s: Triton is missing, running without compilation (it was asked for here):", self.name, exc_info=True)
+            self._eager = True
+            disable_torch_compile()
+            return self._generate_once(prompt, images, system, max_tokens)
+
+    def _generate_once(self, prompt, images, system, max_tokens):
         import torch
 
         self._load()
@@ -472,10 +483,55 @@ class MockBackend(VLMBackend):
 
 
 def triton_available() -> bool:
-    """True when the Triton compiler (used by torch.compile on GPUs) is installed; never on plain Windows."""
-    import importlib.util
+    """True when the Triton compiler (used by torch.compile on GPUs) can be imported; never on plain Windows.
 
-    return importlib.util.find_spec("triton") is not None
+    Imported for real, not only looked up: a broken or partial install must count as missing.
+    """
+    global _TRITON
+    if _TRITON is None:
+        try:
+            import triton  # noqa: F401
+
+            _TRITON = True
+        except Exception:
+            _TRITON = False
+    return _TRITON
+
+
+_TRITON: bool | None = None
+
+
+def disable_torch_compile() -> None:
+    """Turn every ``torch.compile`` in this process into plain (eager) execution.
+
+    Whatever asks for a compile (transformers' generate, a model's own code, a library), nothing
+    reaches the Triton compiler: the code just runs uncompiled. Used when Triton is missing.
+    """
+    import os
+
+    os.environ["TORCHDYNAMO_DISABLE"] = "1"
+    os.environ["TORCH_COMPILE_DISABLE"] = "1"
+    try:
+        import torch._dynamo
+
+        cfg = torch._dynamo.config
+        if hasattr(cfg, "disable"):
+            cfg.disable = True
+        cfg.suppress_errors = True
+        torch._dynamo.reset()
+    except Exception:  # torch missing or an old version: nothing to disable
+        pass
+
+
+def is_triton_error(e: BaseException) -> bool:
+    """The failure comes from a missing Triton (anywhere in the exception chain)."""
+    seen = set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if getattr(e, "name", None) == "triton" or "triton" in str(e).lower():
+            return True
+        e = e.__cause__ or e.__context__
+    return False
 
 
 def has_gpu() -> bool:
