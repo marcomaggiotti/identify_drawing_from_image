@@ -17,6 +17,7 @@ from .geometry import stroke_width
 from .image_utils import (  # noqa: F401  (load_image, rotate, estimate_rotation stay importable from here)
     ROTATIONS,
     ImagePolisher,
+    OrientationParams,
     PolishParams,
     estimate_rotation,
     load_image,
@@ -52,18 +53,27 @@ def preprocess(
     rotation: int | None = None,
     remove_rules: bool = True,
     polisher: ImagePolisher | None = None,
+    polish: dict | None = None,
+    orientation: OrientationParams | dict | None = None,
 ) -> Preprocessed:
     """Polish the page, measure the pen, fix the orientation. ``rotation=None`` means estimate it classically.
 
-    ``polisher`` overrides ``max_side`` / ``crop_page`` / ``remove_rules`` with its own parameters.
+    ``polisher`` overrides ``max_side`` / ``crop_page`` / ``remove_rules`` with its own parameters;
+    ``polish`` sets other :class:`PolishParams` fields, ``orientation`` the :class:`OrientationParams`.
     """
     oh, ow = bgr.shape[:2]
-    polisher = polisher or ImagePolisher(PolishParams(max_side=max_side, crop_page=crop_page, remove_rules=remove_rules))
+    if polisher is None:
+        extra = dict(polish or {})
+        if "threshold_range" in extra:
+            extra["threshold_range"] = tuple(float(v) for v in extra["threshold_range"])
+        polisher = ImagePolisher(PolishParams(**{**extra, "max_side": max_side, "crop_page": crop_page, "remove_rules": remove_rules}))
+    if isinstance(orientation, dict):
+        orientation = OrientationParams(**orientation)
     pol = polisher.polish(bgr)
     bgr, gray, ink, rules, notes = pol.image, pol.gray, pol.ink, pol.rules, list(pol.notes)
     sw, heavy = stroke_width(ink)
     if rotation is None:
-        rotation, conf = estimate_rotation(ink, sw)
+        rotation, conf = estimate_rotation(ink, sw, orientation)
         if rotation:
             notes.append(f"estimated rotation {rotation} deg (confidence {conf:.2f})")
     if rotation:

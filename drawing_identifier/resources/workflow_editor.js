@@ -2,6 +2,7 @@
 // In scope: element, props, trigger, watch. CATALOG is injected by ui_workflow.py.
 // The workflow JSON lives in props.value; every edit writes it back and fires 'change'.
 const CATALOG = __CATALOG__;
+const TOOLS = __TOOLS__;   // agent -> [{name, kind, file, line, summary, note, settings: [{key, name, kind, default, help, choices}], source}]
 const NODE_W = 150, NODE_H = 58, PAD = 40;
 const COLORS = { prepare: "#2f80ed", perception: "#27ae60", reasoning: "#9b51e0", logic: "#e67e22", other: "#7b8794" };
 const SVGNS = "http://www.w3.org/2000/svg";
@@ -113,7 +114,10 @@ function render() {
     const t1 = el("text", { x: 14, y: 23, class: "wf-t1" }, g); t1.textContent = n.agent;
     const meta = [];
     if (n.id !== n.agent) meta.push(n.id);
-    if (n.params && Object.keys(n.params).length) meta.push(Object.keys(n.params).join(", "));
+    const ps = Object.keys(n.params || {}).filter(k => k !== "settings");
+    if (ps.length) meta.push(ps.join(", "));
+    const ns = Object.keys((n.params || {}).settings || {}).length;
+    if (ns) meta.push(`${ns} setting${ns > 1 ? "s" : ""}`);
     if ((CATALOG[n.agent] || {}).needs_vlm) meta.push("VLM");
     const t2 = el("text", { x: 14, y: 42, class: "wf-t2" }, g); t2.textContent = meta.join(" · ").slice(0, 26);
     if (order) {
@@ -217,13 +221,15 @@ function renderPanel() {
   const en = h("input", { type: "checkbox" }, enRow); en.checked = n.enabled !== false;
   h("span", {}, enRow, " enabled");
   h("label", {}, panel, "Parameters (JSON)");
-  const pa = h("textarea", { class: "wf-params", rows: "4" }, panel);
-  pa.value = JSON.stringify(n.params || {}, null, 1);
+  const pa = h("textarea", { class: "wf-params", rows: "3" }, panel);
+  const plain = Object.assign({}, n.params || {}); delete plain.settings;
+  pa.value = JSON.stringify(plain, null, 1);
   const hints = spec.params || {};
   if (Object.keys(hints).length) {
     const ul = h("ul", { class: "wf-hints" }, panel);
     Object.entries(hints).forEach(([k, v]) => h("li", {}, ul, `${k}: ${v}`));
   } else h("div", { class: "wf-desc" }, panel, "This step takes no parameters.");
+  const readTools = toolsSection(n);
   h("label", {}, panel, "Note");
   const note = h("input", { class: "wf-in-text", value: n.note || "" }, panel);
   const err = h("div", { class: "wf-err" }, panel);
@@ -234,6 +240,10 @@ function renderPanel() {
     let params;
     try { params = JSON.parse(pa.value || "{}"); if (typeof params !== "object" || Array.isArray(params)) throw 0; }
     catch (e) { err.textContent = "Parameters must be a JSON object, e.g. {\"relax\": true}"; return; }
+    let settings;
+    try { settings = readTools(); } catch (e) { err.textContent = String(e.message || e); return; }
+    delete params.settings;
+    if (Object.keys(settings).length) params.settings = settings;
     const newId = idIn.value.trim();
     if (!newId) { err.textContent = "The step id cannot be empty"; return; }
     if (newId !== n.id && node(newId)) { err.textContent = `There is already a step called ${newId}`; return; }
@@ -243,6 +253,84 @@ function renderPanel() {
     commit(); render();
   };
   del.onclick = () => deleteSelected();
+}
+
+// ---------------------------------------------------------------- tools of a step and their settings
+function fmt(v) { return typeof v === "object" && v !== null ? JSON.stringify(v) : String(v); }
+function settingInput(s, current, parent) {
+  const box = h("div", { class: "wf-set" }, parent);
+  const top = h("div", { class: "wf-set-top" }, box);
+  h("span", { class: "wf-set-name", title: s.key }, top, s.name);
+  let inp;
+  if (s.kind === "bool") {
+    inp = h("input", { type: "checkbox", class: "wf-set-in" }, top);
+    inp.checked = current === undefined ? !!s.default : !!current;
+  } else if (s.kind === "choice") {
+    inp = h("select", { class: "wf-set-in" }, top);
+    s.choices.forEach(c => h("option", { value: c }, inp, c));
+    inp.value = current === undefined ? s.default : String(current);
+  } else {
+    inp = h("input", { class: "wf-set-in", type: s.kind === "int" || s.kind === "float" ? "number" : "text" }, top);
+    if (s.kind === "float") inp.step = "any";
+    inp.value = current === undefined ? fmt(s.default) : fmt(current);
+  }
+  const reset = h("button", { class: "wf-set-reset", title: `back to the default (${fmt(s.default)})` }, top, "↺");
+  if (s.help) h("div", { class: "wf-set-help" }, box, s.help);
+  const value = () => {
+    if (s.kind === "bool") return inp.checked;
+    const t = inp.value.trim();
+    if (s.kind === "int" || s.kind === "float") {
+      if (t === "" || isNaN(Number(t))) throw new Error(`${s.key}: a number is needed`);
+      return s.kind === "int" ? Math.round(Number(t)) : Number(t);
+    }
+    if (s.kind === "json" || /^[\[{]/.test(t)) {
+      try { return JSON.parse(t); } catch (e) { if (s.kind === "json") throw new Error(`${s.key}: not valid JSON`); }
+    }
+    return t;
+  };
+  const changed = () => { try { return fmt(value()) !== fmt(s.default); } catch (e) { return true; } };
+  const mark = () => box.classList.toggle("mod", changed());
+  inp.addEventListener("input", mark); inp.addEventListener("change", mark);
+  reset.onclick = ev => {
+    ev.preventDefault();
+    if (s.kind === "bool") inp.checked = !!s.default; else inp.value = fmt(s.default);
+    mark();
+  };
+  mark();
+  return { key: s.key, value, changed };
+}
+
+function toolsSection(n) {
+  const tools = TOOLS[n.agent] || [];
+  const fields = [];
+  if (!tools.length) return () => ({});
+  const current = (n.params || {}).settings || {};
+  h("label", {}, panel, `Tools (${tools.length})`);
+  h("div", { class: "wf-desc" }, panel, "What this step is made of. Settings changed here apply to this step only; ↺ restores the default.");
+  tools.forEach(t => {
+    const card = h("details", { class: "wf-tool" }, panel);
+    const sum = h("summary", {}, card);
+    h("span", { class: "wf-tool-name" }, sum, t.name);
+    h("span", { class: "wf-tool-kind" }, sum, t.kind);
+    const nSet = t.settings.filter(s => s.key in current).length;
+    if (t.settings.length) h("span", { class: "wf-tool-count" + (nSet ? " mod" : "") }, sum, nSet ? `${nSet}/${t.settings.length} changed` : `${t.settings.length} setting${t.settings.length > 1 ? "s" : ""}`);
+    if (nSet) card.open = true;
+    h("div", { class: "wf-tool-sum" }, card, t.summary);
+    if (t.file) h("div", { class: "wf-tool-file" }, card, `${t.file}:${t.line}`);
+    if (t.note) h("div", { class: "wf-tool-note" }, card, t.note);
+    t.settings.forEach(s => fields.push(settingInput(s, current[s.key], card)));
+    if (t.source) {
+      const code = h("details", { class: "wf-code" }, card);
+      h("summary", {}, code, "Show code");
+      h("pre", {}, code, t.source);
+    }
+  });
+  // only what differs from the default is stored
+  return () => {
+    const out = {};
+    fields.forEach(f => { if (f.changed()) out[f.key] = f.value(); });
+    return out;
+  };
 }
 
 function deleteSelected() {

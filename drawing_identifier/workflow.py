@@ -147,9 +147,10 @@ class Workflow(BaseModel):
             if n.agent not in catalog:
                 problems.append(("error", f"node '{n.id}': unknown agent '{n.agent}'"))
             else:
-                unknown = sorted(set(n.params) - set(AGENT_PARAMS.get(n.agent, {})))
+                unknown = sorted(set(n.params) - set(AGENT_PARAMS.get(n.agent, {})) - {"settings"})
                 if unknown:
                     problems.append(("warning", f"node '{n.id}': {n.agent} ignores parameter(s) {', '.join(unknown)}"))
+                problems += _check_settings(n)
         for e in self.edges:
             if e.source not in seen or e.target not in seen:
                 problems.append(("error", f"edge {e.source} -> {e.target} refers to a missing node"))
@@ -180,6 +181,27 @@ class Workflow(BaseModel):
             return " → ".join(n.id + ("" if n.enabled else " (off)") for n in self.order())
         except WorkflowError as ex:
             return f"(no order: {ex})"
+
+
+def _check_settings(n: WorkflowNode) -> list[tuple[str, str]]:
+    """A node's tool settings (params.settings): known to its tools and valid for the config."""
+    from .config import config_with, load_config
+    from .step_tools import known_settings
+
+    settings = n.params.get("settings")
+    if not settings:
+        return []
+    if not isinstance(settings, dict):
+        return [("error", f"node '{n.id}': settings must be an object of dotted config keys")]
+    out = []
+    unknown = sorted(set(settings) - known_settings(n.agent))
+    if unknown:
+        out.append(("warning", f"node '{n.id}': {n.agent} does not use the setting(s) {', '.join(unknown)}"))
+    try:
+        config_with(load_config(), settings)
+    except Exception as e:  # pydantic validation error: wrong type
+        out.append(("error", f"node '{n.id}': invalid setting value ({str(e).splitlines()[0]})"))
+    return out
 
 
 def agent_catalog() -> dict[str, dict]:

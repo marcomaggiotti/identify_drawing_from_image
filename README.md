@@ -288,7 +288,16 @@ The analysis is a graph of agents, and the **Workflow** tab shows it as boxes an
 * use "+ Add step" to add any agent, including a second `shapes` pass with `{"mode": "merge", "relax": true}`;
 * use the side panel to rename a step or set its parameters, with hints for each agent.
 
-Each change is checked straight away: the run order, cycles, unknown agents or parameters, and steps placed before what they need. **Analyse** (pipeline mode) runs the graph shown, and you can download it as JSON or load one.
+Each change is checked straight away: the run order, cycles, unknown agents or parameters, and steps placed before what they need.
+
+### The tools of each step
+
+Select a step and its side panel lists the **Tools** the step is made of: the functions and classes it calls, each with a one-line description, its file and line, its settings and its source code ("Show code", read-only). For `preprocess`: `load_image`, `preprocess`, `ImagePolisher`, `PolishParams` (every polishing threshold), `estimate_rotation` and `text_direction_ratio` (when a page counts as lying on its side), `_small_components`, `rotate`, `ROTATIONS`, `stroke_width`, the VLM orientation check and `keep_mask` (cutting out text far from the drawings).
+
+* Each setting shows its current default and what it does; a changed one is marked in blue, and ↺ restores the default.
+* **Apply** stores the changed settings in the step as `params.settings`, e.g. `{"preprocess.polish.speck_area": 12, "preprocess.orientation": "90"}`. They apply **to that step only**: a second `topology` step keeps its own. Re-runs that the verifier asks for reuse them.
+* The list is in `drawing_identifier/step_tools.py`; defaults and help come from the config and from the comments next to each field, so a new field appears by itself.
+* The code is not editable from the browser: change it in the files, then restart the app. **Analyse** (pipeline mode) runs the graph shown, and you can download it as JSON or load one.
 
 ![workflow editor](docs/images/workflow_editor.png)
 

@@ -41,13 +41,13 @@ class PreprocessAgent(Agent):
         fixed: int | None = rotation
         if fixed is None and str(cfg.orientation).lower() not in ("auto",):
             fixed = 0 if str(cfg.orientation).lower() == "none" else int(cfg.orientation)
-        prep = preprocess(ctx.original, cfg.max_side, cfg.crop_page, fixed, cfg.remove_rules)
+        prep = preprocess(ctx.original, cfg.max_side, cfg.crop_page, fixed, cfg.remove_rules, polish=cfg.polish, orientation=cfg.orientation_params)
         how = "fixed" if fixed is not None else "classical"
         if fixed is None and self.vlm is not None and _ask_vlm_orientation(cfg.orientation_use_vlm, prep):
             choice = self._ask_orientation(prep.image)
             if choice is not None and choice != 0:
                 new_rot = (prep.rotation + choice) % 360
-                prep = preprocess(ctx.original, cfg.max_side, cfg.crop_page, new_rot, cfg.remove_rules)
+                prep = preprocess(ctx.original, cfg.max_side, cfg.crop_page, new_rot, cfg.remove_rules, polish=cfg.polish, orientation=cfg.orientation_params)
                 how = "vlm"
             elif choice == 0:
                 how = "classical+vlm"

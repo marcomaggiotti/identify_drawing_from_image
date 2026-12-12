@@ -49,6 +49,8 @@ class PreprocessConfig(BaseModel):
     remove_rules: bool = True
     clean_prose: bool = False  # drop running prose, keep only diagram ink (see vision/clean.py)
     clean_reach: float = 0.012  # cleanliness <-> completeness (x page diagonal)
+    polish: dict[str, Any] = Field(default_factory=dict)  # other ImagePolisher settings (PolishParams fields)
+    orientation_params: dict[str, Any] = Field(default_factory=dict)  # estimate_rotation settings (OrientationParams fields)
 
 
 class ShapesConfig(BaseModel):
@@ -186,3 +188,11 @@ def set_dotted(data: dict, dotted: str, value: Any) -> None:
     for k in keys[:-1]:
         cur = cur.setdefault(k, {})
     cur[keys[-1]] = value
+
+
+def config_with(config: AppConfig, settings: dict[str, Any]) -> AppConfig:
+    """A copy of ``config`` with dotted settings applied, e.g. {"preprocess.polish.speck_area": 8}."""
+    data = config.model_dump()
+    for key, value in settings.items():
+        set_dotted(data, key, value)
+    return AppConfig.model_validate(data)
