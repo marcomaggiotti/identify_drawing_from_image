@@ -18,58 +18,63 @@ from ..schema import (
 from .geometry import as_contour, polygon_area, rasterize_polygon, resample_polyline
 
 
-def _contour(points) -> np.ndarray:
-    return as_contour(points)
+CONTAINER_MIN_AREA_RATIO = 1.05  # a container must be at least this much larger than what it holds
+OVERLAP_MIN_SHARE = 0.03  # of the smaller shape's area
+OVERLAP_RASTER_SIDE = 700.0  # shapes are compared on a raster at most this many pixels across
+MAX_NEAR_SHAPES = 3
+CROSSED_OUT_DENSITY = 0.33  # ink share inside a shape above which it is scribbled over
 
 
 def _shape_area(s) -> float:
+    """The area of a shape's polygon, or of its box when it has no polygon."""
     return polygon_area(s.polygon) if len(s.polygon) >= 3 else s.bbox.area
+
+
+def _ancestors(s, by_id: dict) -> list[str]:
+    """The ids of a shape's containers, innermost first (stops on a cycle or a missing parent)."""
+    found: list[str] = []
+    p = s.parent_id
+    while p and p not in found:
+        found.append(p)
+        p = by_id[p].parent_id if p in by_id else None
+    return found
 
 
 def compute_containment(g: DiagramGraph, min_inside: float = 0.92) -> None:
     """Direct parent of every shape = smallest shape that contains (almost) all of its outline."""
     shapes = sorted(g.shapes, key=_shape_area)
-    contours = {s.id: _contour(s.polygon) for s in shapes if len(s.polygon) >= 3}
+    contours = {s.id: as_contour(s.polygon) for s in shapes if len(s.polygon) >= 3}
     areas = {s.id: _shape_area(s) for s in shapes}
     for s in shapes:
-        s.parent_id = None
-        pts = s.polygon if len(s.polygon) >= 3 else [s.bbox.center]
-        sample = pts[:: max(1, len(pts) // 40)]
-        for cand in shapes:
-            if cand.id == s.id or areas[cand.id] <= areas[s.id] * 1.05 or cand.id not in contours:
-                continue
-            c = contours[cand.id]
-            inside = sum(cv2.pointPolygonTest(c, (float(x), float(y)), False) >= 0 for x, y in sample) / len(sample)
-            if inside >= min_inside:
-                s.parent_id = cand.id
-                break  # shapes sorted by area: first hit is the smallest container
+        s.parent_id = _smallest_container(s, shapes, contours, areas, min_inside)
     by_id = {s.id: s for s in g.shapes}
     for s in g.shapes:
-        d = 0
-        p = s.parent_id
-        seen = set()
-        while p and p not in seen:
-            seen.add(p)
-            d += 1
-            p = by_id[p].parent_id if p in by_id else None
-        s.depth = d
+        s.depth = len(_ancestors(s, by_id))
+
+
+def _smallest_container(s, shapes_by_area: list, contours: dict, areas: dict, min_inside: float) -> str | None:
+    """The first (smallest) clearly larger shape holding ``min_inside`` of the outline of ``s``."""
+    pts = s.polygon if len(s.polygon) >= 3 else [s.bbox.center]
+    sample = pts[:: max(1, len(pts) // 40)]
+    for cand in shapes_by_area:
+        if cand.id == s.id or areas[cand.id] <= areas[s.id] * CONTAINER_MIN_AREA_RATIO or cand.id not in contours:
+            continue
+        c = contours[cand.id]
+        inside = sum(cv2.pointPolygonTest(c, (float(x), float(y)), False) >= 0 for x, y in sample) / len(sample)
+        if inside >= min_inside:
+            return cand.id
+    return None
 
 
 def shape_pairs_overlap(g: DiagramGraph, sw: float) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """(overlapping pairs, touching pairs) among shapes not nested in each other."""
-    W = max(1, g.image.width)
-    H = max(1, g.image.height)
-    scale = min(1.0, 700.0 / max(W, H))
-    shp = (int(H * scale) + 2, int(W * scale) + 2)
-    masks = {s.id: rasterize_polygon(s.polygon, shp, scale=scale) for s in g.shapes if len(s.polygon) >= 3}
-    ancestors: dict[str, set[str]] = {}
+    """(overlapping pairs, touching pairs) among shapes not nested in each other.
+
+    Two shapes overlap when their filled areas share more than a few percent of the smaller one;
+    otherwise they touch when their outlines come within about two stroke widths.
+    """
+    masks = _filled_masks(g)
     by_id = {s.id: s for s in g.shapes}
-    for s in g.shapes:
-        a, p = set(), s.parent_id
-        while p and p not in a:
-            a.add(p)
-            p = by_id[p].parent_id if p in by_id else None
-        ancestors[s.id] = a
+    ancestors = {s.id: set(_ancestors(s, by_id)) for s in g.shapes}
     # densified outlines: simplified polygons have few vertices along long straight edges
     step = max(1.0, sw)
     dense = {s.id: resample_polyline(list(s.polygon) + [s.polygon[0]], step) for s in g.shapes if len(s.polygon) >= 3}
@@ -80,12 +85,11 @@ def shape_pairs_overlap(g: DiagramGraph, sw: float) -> tuple[list[tuple[str, str
         for b in ids[i + 1 :]:
             if a in ancestors[b] or b in ancestors[a]:
                 continue
-            sa, sb = by_id[a], by_id[b]
-            if sa.bbox.expand(3 * sw).iou(sb.bbox.expand(3 * sw)) <= 0:
+            if by_id[a].bbox.expand(3 * sw).iou(by_id[b].bbox.expand(3 * sw)) <= 0:
                 continue
             inter = np.logical_and(masks[a], masks[b]).sum()
             smaller = min(masks[a].sum(), masks[b].sum())
-            if smaller and inter / smaller > 0.03:
+            if smaller and inter / smaller > OVERLAP_MIN_SHARE:
                 overlaps.append((a, b))
                 continue
             d, _ = trees[a].query(dense[b], k=1)
@@ -94,33 +98,46 @@ def shape_pairs_overlap(g: DiagramGraph, sw: float) -> tuple[list[tuple[str, str
     return overlaps, touches
 
 
+def _filled_masks(g: DiagramGraph) -> dict[str, np.ndarray]:
+    """Each shape's filled polygon on a small common raster."""
+    width = max(1, g.image.width)
+    height = max(1, g.image.height)
+    scale = min(1.0, OVERLAP_RASTER_SIDE / max(width, height))
+    size = (int(height * scale) + 2, int(width * scale) + 2)
+    return {s.id: rasterize_polygon(s.polygon, size, scale=scale) for s in g.shapes if len(s.polygon) >= 3}
+
+
 def place_texts(g: DiagramGraph, text_h: float, near_scale: float = 2.5) -> None:
     """inside = innermost shape containing the text centre; near = shapes whose outline is close.
 
     Scribbles are marks over a shape, not containers, so they never hold text."""
-    contours = {s.id: _contour(s.polygon) for s in g.shapes if len(s.polygon) >= 3 and s.type != ShapeType.SCRIBBLE}
+    contours = {s.id: as_contour(s.polygon) for s in g.shapes if len(s.polygon) >= 3 and s.type != ShapeType.SCRIBBLE}
     areas = {s.id: _shape_area(s) for s in g.shapes}
-    near_d = near_scale * text_h
     for s in g.shapes:
         s.text_inside, s.text_near = [], []
     for t in g.texts:
-        cx, cy = t.bbox.center
-        containing = [sid for sid, c in contours.items() if cv2.pointPolygonTest(c, (cx, cy), False) >= 0]
-        t.inside_shape_id = min(containing, key=lambda sid: areas[sid]) if containing else None
-        t.near_shape_ids = []
-        half = 0.5 * math.hypot(t.bbox.w, t.bbox.h)
-        for sid, c in contours.items():
-            if sid in containing:
-                continue
-            d = -cv2.pointPolygonTest(c, (cx, cy), True) - half
-            if d <= near_d:
-                t.near_shape_ids.append(sid)
-        t.near_shape_ids.sort(key=lambda sid: -cv2.pointPolygonTest(contours[sid], (cx, cy), True))
-        t.near_shape_ids = t.near_shape_ids[:3]
-        if t.placement != TextPlacement.ON_LINE or t.inside_shape_id:
-            t.placement = (
-                TextPlacement.INSIDE if t.inside_shape_id else (TextPlacement.NEAR if t.near_shape_ids else TextPlacement.FREE)
-            )
+        _place_text(t, contours, areas, near_scale * text_h)
+    _list_texts_on_shapes(g)
+
+
+def _place_text(t, contours: dict, areas: dict, near_distance: float) -> None:
+    """Set the shape a text is inside, the (up to three, closest first) shapes it is near, and its placement."""
+    cx, cy = t.bbox.center
+    containing = [sid for sid, c in contours.items() if cv2.pointPolygonTest(c, (cx, cy), False) >= 0]
+    t.inside_shape_id = min(containing, key=lambda sid: areas[sid]) if containing else None
+    half = 0.5 * math.hypot(t.bbox.w, t.bbox.h)
+    near = [sid for sid, c in contours.items() if sid not in containing and -cv2.pointPolygonTest(c, (cx, cy), True) - half <= near_distance]
+    near.sort(key=lambda sid: -cv2.pointPolygonTest(contours[sid], (cx, cy), True))
+    t.near_shape_ids = near[:MAX_NEAR_SHAPES]
+    if t.placement != TextPlacement.ON_LINE or t.inside_shape_id:
+        if t.inside_shape_id:
+            t.placement = TextPlacement.INSIDE
+        else:
+            t.placement = TextPlacement.NEAR if t.near_shape_ids else TextPlacement.FREE
+
+
+def _list_texts_on_shapes(g: DiagramGraph) -> None:
+    """Fill each shape's ``text_inside`` / ``text_near`` from the texts' placement."""
     by_id = {s.id: s for s in g.shapes}
     for t in g.texts:
         if t.inside_shape_id in by_id:
@@ -130,65 +147,84 @@ def place_texts(g: DiagramGraph, text_h: float, near_scale: float = 2.5) -> None
                 by_id[sid].text_near.append(t.id)
 
 
-def _text_boxes(g: DiagramGraph) -> np.ndarray:
-    return np.array([t.bbox.xyxy for t in g.texts], float).reshape(-1, 4)
-
-
 def _box_distance(boxes: np.ndarray, px: float, py: float) -> np.ndarray:
+    """Distance from a point to each box (0 inside)."""
     dx = np.maximum.reduce([boxes[:, 0] - px, np.zeros(len(boxes)), px - boxes[:, 2]])
     dy = np.maximum.reduce([boxes[:, 1] - py, np.zeros(len(boxes)), py - boxes[:, 3]])
     return np.hypot(dx, dy)
 
 
+class _Attachments:
+    """What a connector end can attach to: the shapes' outlines and the text boxes, with tolerances."""
+
+    def __init__(self, g: DiagramGraph, sw: float, text_h: float, attach_scale: float):
+        """Index the shapes' outlines, areas and boxes, and the text boxes."""
+        self.sw = sw
+        self.contours = {s.id: as_contour(s.polygon) for s in g.shapes if len(s.polygon) >= 3}
+        self.areas = {s.id: _shape_area(s) for s in g.shapes}
+        self.boxes = {s.id: s.bbox for s in g.shapes if s.id in self.contours}
+        self.tolerance = attach_scale * sw + 2
+        self.text_tolerance = max(self.tolerance, 0.6 * text_h)
+        self.text_boxes = np.array([t.bbox.xyxy for t in g.texts], float).reshape(-1, 4)
+        self.text_ids = [t.id for t in g.texts]
+
+    def attach(self, ep) -> None:
+        """Set what one end touches: a text label, a shape outline, a shape interior, or nothing."""
+        px, py = ep.point
+        text_id = self._nearest_text(px, py)
+        near = [sid for sid, b in self.boxes.items() if b.contains_point((px, py), pad=self.tolerance)]
+        on_outline = [sid for sid in near if abs(cv2.pointPolygonTest(self.contours[sid], (px, py), True)) <= self.tolerance]
+        inside = [sid for sid in near if cv2.pointPolygonTest(self.contours[sid], (px, py), False) >= 0]
+        ep.text_id = text_id
+        if on_outline:
+            ep.shape_id = min(on_outline, key=lambda sid: self.areas[sid])
+            ep.attachment = "text" if text_id else "boundary"
+        elif inside:
+            ep.shape_id = min(inside, key=lambda sid: self.areas[sid])
+            ep.attachment = "text" if text_id else "inside"
+        else:
+            ep.shape_id = None
+            ep.attachment = "text" if text_id else "free"
+
+    def _nearest_text(self, px: float, py: float) -> str | None:
+        """The text box nearest to the point, if within the text tolerance."""
+        if not len(self.text_ids):
+            return None
+        d = _box_distance(self.text_boxes, px, py)
+        k = int(np.argmin(d))
+        return self.text_ids[k] if d[k] <= self.text_tolerance else None
+
+    def crossed_outlines(self, c) -> list[str]:
+        """The shapes whose outline the line crosses away from its own ends."""
+        if len(c.path) < 2:
+            return []
+        pts = resample_polyline(c.path, max(2.0, self.sw))
+        ends = np.array([ep.point for ep in c.endpoints], float).reshape(-1, 2)
+        line_box = c.bbox.expand(1)
+        return [
+            sid for sid, b in self.boxes.items()
+            if b.expand(self.tolerance).iou(line_box) > 0 and self._crosses(sid, pts, ends)
+        ]
+
+    def _crosses(self, sid: str, pts: np.ndarray, ends: np.ndarray) -> bool:
+        """True when the sampled line goes in or out of the shape somewhere not next to a line end."""
+        inside = np.array([cv2.pointPolygonTest(self.contours[sid], (float(x), float(y)), False) for x, y in pts]) > 0
+        for k in np.nonzero(inside[1:] != inside[:-1])[0]:
+            if len(ends) == 0 or np.min(np.hypot(*(ends - pts[k]).T)) > self.tolerance * 1.5:
+                return True
+        return False
+
+
 def attach_connections(g: DiagramGraph, sw: float, text_h: float, attach_scale: float = 3.0) -> None:
-    """Decide what each connector end touches (text label, shape outline, shape interior)."""
-    contours = {s.id: _contour(s.polygon) for s in g.shapes if len(s.polygon) >= 3}
-    areas = {s.id: _shape_area(s) for s in g.shapes}
-    sboxes = {s.id: s.bbox for s in g.shapes if s.id in contours}
-    tol = attach_scale * sw + 2
-    text_tol = max(tol, 0.6 * text_h)
-    tboxes = _text_boxes(g)
-    tids = [t.id for t in g.texts]
+    """Decide what each connector end touches (text label, shape outline, shape interior), and
+    which outlines each connector crosses. Ends stated by a VLM (``locked_ends``) are kept."""
+    targets = _Attachments(g, sw, text_h, attach_scale)
     for c in g.connections:
         if c.attributes.get("locked_ends"):
-            continue  # ends were stated by a VLM, keep them
+            continue
         for ep in c.endpoints:
-            px, py = ep.point
-            best_t = None
-            if len(tids):
-                d = _box_distance(tboxes, px, py)
-                k = int(np.argmin(d))
-                if d[k] <= text_tol:
-                    best_t = tids[k]
-            near = [sid for sid, b in sboxes.items() if b.contains_point((px, py), pad=tol)]
-            on_boundary = [sid for sid in near if abs(cv2.pointPolygonTest(contours[sid], (px, py), True)) <= tol]
-            inside = [sid for sid in near if cv2.pointPolygonTest(contours[sid], (px, py), False) >= 0]
-            ep.text_id = best_t
-            if on_boundary:
-                ep.shape_id = min(on_boundary, key=lambda sid: areas[sid])
-                ep.attachment = "text" if best_t else "boundary"
-            elif inside:
-                ep.shape_id = min(inside, key=lambda sid: areas[sid])
-                ep.attachment = "text" if best_t else "inside"
-            else:
-                ep.shape_id = None
-                ep.attachment = "text" if best_t else "free"
-        # which outlines does the line cross?
-        c.crosses = []
-        if len(c.path) >= 2:
-            cb = c.bbox
-            pts = resample_polyline(c.path, max(2.0, sw))
-            ends = np.array([ep.point for ep in c.endpoints], float).reshape(-1, 2)
-            for sid, b in sboxes.items():
-                if b.expand(tol).iou(cb.expand(1)) <= 0:
-                    continue
-                sd = np.array([cv2.pointPolygonTest(contours[sid], (float(x), float(y)), False) for x, y in pts])
-                sign = sd > 0
-                flips = np.nonzero(sign[1:] != sign[:-1])[0]
-                for k in flips:
-                    if len(ends) == 0 or np.min(np.hypot(*(ends - pts[k]).T)) > tol * 1.5:
-                        c.crosses.append(sid)
-                        break
+            targets.attach(ep)
+        c.crosses = targets.crossed_outlines(c)
 
 
 def label_connections(g: DiagramGraph, text_h: float) -> None:
@@ -236,9 +272,12 @@ def prune_connections(g: DiagramGraph, text_h: float) -> int:
 
 
 def build_relations(g: DiagramGraph, overlaps, touches) -> None:
+    """All relations of the graph (containment, nearness, labels, overlaps, touches, connections),
+    each once."""
     rel: dict[tuple, Relation] = {}
 
     def add(r: Relation):
+        """Keep the first relation with this key."""
         rel.setdefault(r.key(), r)
 
     for s in g.shapes:
@@ -264,6 +303,7 @@ def build_relations(g: DiagramGraph, overlaps, touches) -> None:
 
 
 def update_topology(g: DiagramGraph, sw: float, text_h: float, near_scale: float = 2.5, attach_scale: float = 3.0) -> None:
+    """Recompute every spatial fact of the graph from its shapes, texts and connections."""
     compute_containment(g)
     place_texts(g, text_h, near_scale)
     attach_connections(g, sw, text_h, attach_scale)
@@ -271,8 +311,12 @@ def update_topology(g: DiagramGraph, sw: float, text_h: float, near_scale: float
     label_connections(g, text_h)
     overlaps, touches = shape_pairs_overlap(g, sw)
     build_relations(g, overlaps, touches)
-    # crossed-out shapes: densely scribbled interior
+    _mark_crossed_out(g)
+
+
+def _mark_crossed_out(g: DiagramGraph) -> None:
+    """Shapes with a densely scribbled interior are crossed out (plain regions never are)."""
     for s in g.shapes:
-        dens = s.attributes.get("ink_density")
-        if dens is not None and dens > 0.33 and s.type != ShapeType.REGION:
+        density = s.attributes.get("ink_density")
+        if density is not None and density > CROSSED_OUT_DENSITY and s.type != ShapeType.REGION:
             s.crossed_out = True

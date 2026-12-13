@@ -23,6 +23,8 @@ N8 = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]
 
 @dataclass
 class LineCandidate:
+    """A traced connector in page coordinates."""
+
     path: list[tuple[float, float]]  # main polyline (longest skeleton path)
     endpoints: list[tuple[float, float]]
     heads: list[tuple[float, float]] = field(default_factory=list)  # arrow tips
@@ -35,13 +37,22 @@ class LineCandidate:
 
 @dataclass
 class LineParams:
+    """Line-tracing settings; sizes are in stroke widths unless they say px."""
+
     stroke_width: float = 2.0
     heavy_ratio: float = 1.6
     min_line_scale: float = 10.0
     max_ratio: float = 1.7  # skeleton length / extent above which a component is text
     min_length_px: float = 0.0  # e.g. 2.5 x text height, set by the agent
+    # a branching line of identity has 3-4 ends; handwriting has many
     max_endpoints: int = 5
-    max_runs: float = 1.45  # runs per scanline above which a component reads as handwriting  # a branching line of identity has 3-4 ends; handwriting has many
+    max_runs: float = 1.45  # runs per scanline above which a component reads as handwriting
+
+
+CURSIVE_CHECK_RATIO = 1.15  # skeleton/extent above which the scanline test for cursive is applied
+MAX_THIN_WIDTH = 2.5  # stroke widths: wider ordinary components are blobs or scribbles
+MIN_HEAVY_WIDTH = 1.3  # stroke widths: thinner components of the heavy pass are ordinary lines
+SIMPLIFY_TOLERANCE = 0.6  # stroke widths
 
 
 def runs_per_scanline(comp: np.ndarray) -> float:
@@ -58,6 +69,7 @@ def runs_per_scanline(comp: np.ndarray) -> float:
 
 
 def shape_ring_mask(shape_hw: tuple[int, int], contours: list[np.ndarray], sw: float) -> np.ndarray:
+    """A band along every shape outline, wide enough to cover the drawn stroke."""
     ring = np.zeros(shape_hw, np.uint8)
     t = max(2, int(round(1.8 * sw + 2)))
     for c in contours:
@@ -66,7 +78,9 @@ def shape_ring_mask(shape_hw: tuple[int, int], contours: list[np.ndarray], sw: f
     return ring.astype(bool)
 
 
+# ------------------------------------------------------------------ skeletons
 def _bfs_far(skel_pts: set, start):
+    """Breadth-first search over skeleton pixels: the farthest pixel, distances and parents."""
     dist = {start: 0}
     prev = {start: None}
     q = deque([start])
@@ -83,6 +97,7 @@ def _bfs_far(skel_pts: set, start):
 
 
 def _path_to(prev, end):
+    """The path from the search's start to ``end``, following the parents."""
     out = []
     p = end
     while p is not None:
@@ -91,183 +106,291 @@ def _path_to(prev, end):
     return out[::-1]
 
 
+def _squared_distance(p, q) -> float:
+    """Squared distance between two points (no square root: only compared)."""
+    return (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2
+
+
 def analyse_skeleton(skel: np.ndarray, offset=(0, 0), sw: float = 2.0) -> dict:
-    """Endpoints, junctions, arrow heads and the longest path of one skeleton component."""
+    """Endpoints, junctions, arrow heads and the longest path of one skeleton component.
+
+    Short spurs (noise) and pairs of short barbs meeting at a junction (arrow heads) are pruned
+    first; the longest path through what remains is the line, and its ends are the line ends.
+    """
     skel = skel.copy()
-    ox, oy = offset
     spur = max(3, int(round(1.5 * sw)) + 1)
-    ys_, xs_ = np.nonzero(skel)
-    extent = max(int(xs_.max() - xs_.min()), int(ys_.max() - ys_.min())) if len(xs_) else 0
-    barb_max = max(8, int(round(6 * sw)), int(0.15 * extent))
-    heads: list[tuple[int, int]] = []
-
-    def walk_from(ep, deg):
-        """Walk from an endpoint until a junction; returns (pixels, junction or None)."""
-        pix = [ep]
-        prev = None
-        cur = ep
-        while True:
-            nbrs = [
-                (cur[0] + dx, cur[1] + dy)
-                for dx, dy in N8
-                if 0 <= cur[0] + dx < skel.shape[1] and 0 <= cur[1] + dy < skel.shape[0] and skel[cur[1] + dy, cur[0] + dx]
-            ]
-            nbrs = [n for n in nbrs if n != prev and n not in pix]
-            if not nbrs:
-                return pix, None
-            if any(deg[n[1], n[0]] >= 3 for n in nbrs):
-                j = next(n for n in nbrs if deg[n[1], n[0]] >= 3)
-                return pix, j
-            prev, cur = cur, nbrs[0]
-            pix.append(cur)
-            if len(pix) > 10 * barb_max:
-                return pix, None
-
-    for _ in range(2):  # prune twice: noise spurs, then arrow barbs
-        deg = neighbour_count(skel)
-        eys, exs = np.nonzero(deg == 1)
-        branches = []
-        for x, y in zip(exs, eys):
-            pix, j = walk_from((int(x), int(y)), deg)
-            if j is not None:
-                branches.append((pix, j))
-        # arrow heads: >=2 short barbs meeting at the same junction cluster
-        jl = cv2.connectedComponents(cv2.dilate((deg >= 3).astype(np.uint8), np.ones((3, 3), np.uint8)), connectivity=8)[1]
-        by_j: dict[int, list] = {}
-        for pix, j in branches:
-            by_j.setdefault(int(jl[j[1], j[0]]), []).append((pix, j))
-        removed = False
-        total = int(skel.sum())
-        for key, lst in by_j.items():
-            barbs = [b for b in lst if spur < len(b[0]) <= barb_max]
-            if len(barbs) >= 2 and total > 3 * sum(len(b[0]) for b in barbs):
-                for pix, _ in barbs:
-                    for x, y in pix:
-                        skel[y, x] = False
-                heads.append(barbs[0][1])
-                removed = True
-        for pix, j in branches:
-            if len(pix) <= spur:
-                for x, y in pix:
-                    skel[y, x] = False
-                removed = True
-        if not removed:
-            break
-
+    barb_max = _max_barb_length(skel, sw)
+    heads = _prune(skel, spur, barb_max)
+    # built in two steps on purpose: when the skeleton has no free end, the search starts from the
+    # first pixel in this set's iteration order, and existing results depend on that order
     pts = set(zip(*np.nonzero(skel)[::-1]))
     pts = {(int(x), int(y)) for x, y in pts}
     if not pts:
         return {"path": [], "endpoints": [], "heads": [], "length": 0}
-    deg = neighbour_count(skel)
-    eys, exs = np.nonzero(deg == 1)
+    eys, exs = np.nonzero(neighbour_count(skel) == 1)
     endpoints = [(int(x), int(y)) for x, y in zip(exs, eys)]
-    start = endpoints[0] if endpoints else next(iter(pts))
-    a, _, _ = _bfs_far(pts, start)
-    b, dist, prev = _bfs_far(pts, a)
-    path = _path_to(prev, b)
+    path = _longest_path(pts, endpoints[0] if endpoints else next(iter(pts)))
+    close = (2 * sw) ** 2
     # the ends of the longest path are line ends even when pruning left a tiny junction knot there
-    for q in (a, b):
-        if all((q[0] - e[0]) ** 2 + (q[1] - e[1]) ** 2 > (2 * sw) ** 2 for e in endpoints):
-            endpoints.append(q)
-    # arrow heads collapse into the endpoint nearest to them
-    head_pts = []
-    for h in heads:
-        e = min(endpoints, key=lambda e: (e[0] - h[0]) ** 2 + (e[1] - h[1]) ** 2)
-        if (e[0] - h[0]) ** 2 + (e[1] - h[1]) ** 2 <= (barb_max * 1.5) ** 2:
-            head_pts.append(e)
-    # merge endpoints that are within a few pixels (staircase artefacts)
-    merged: list[tuple[int, int]] = []
-    for e in endpoints:
-        if all((e[0] - m[0]) ** 2 + (e[1] - m[1]) ** 2 > (2 * sw) ** 2 for m in merged):
-            merged.append(e)
-    sh = lambda p: (float(p[0] + ox), float(p[1] + oy))  # noqa: E731
+    for end in (path[0], path[-1]):
+        if all(_squared_distance(end, e) > close for e in endpoints):
+            endpoints.append(end)
+    head_pts = _heads_at_endpoints(heads, endpoints, barb_max)
+    merged = _merge_close_points(endpoints, close)
+
+    def shift(p):
+        return (float(p[0] + offset[0]), float(p[1] + offset[1]))
+
     return {
-        "path": [sh(p) for p in path],
-        "endpoints": [sh(e) for e in merged],
-        "heads": [sh(h) for h in head_pts],
+        "path": [shift(p) for p in path],
+        "endpoints": [shift(e) for e in merged],
+        "heads": [shift(h) for h in head_pts],
         "length": float(len(pts)),
     }
 
 
+def _max_barb_length(skel: np.ndarray, sw: float) -> int:
+    """The longest branch still counted as an arrow barb: a few stroke widths or 15% of the extent."""
+    ys, xs = np.nonzero(skel)
+    extent = max(int(xs.max() - xs.min()), int(ys.max() - ys.min())) if len(xs) else 0
+    return max(8, int(round(6 * sw)), int(0.15 * extent))
+
+
+def _prune(skel: np.ndarray, spur: int, barb_max: int) -> list[tuple[int, int]]:
+    """Remove noise spurs and arrow barbs from the skeleton (in place), in up to two passes.
+
+    Returns the junctions where arrow heads were found.
+    """
+    heads: list[tuple[int, int]] = []
+    for _ in range(2):  # noise spurs, then the arrow barbs they hid
+        degree = neighbour_count(skel)
+        branches = _branches(skel, degree, barb_max)
+        removed = _remove_arrow_barbs(skel, degree, branches, spur, barb_max, heads)
+        for pixels, _ in branches:
+            if len(pixels) <= spur:
+                _erase(skel, pixels)
+                removed = True
+        if not removed:
+            break
+    return heads
+
+
+def _branches(skel: np.ndarray, degree: np.ndarray, barb_max: int) -> list[tuple[list, tuple[int, int]]]:
+    """Every branch from an end point to the junction it reaches (pixels, junction)."""
+    eys, exs = np.nonzero(degree == 1)
+    found = []
+    for x, y in zip(exs, eys):
+        pixels, junction = _walk_to_junction(skel, degree, (int(x), int(y)), 10 * barb_max)
+        if junction is not None:
+            found.append((pixels, junction))
+    return found
+
+
+def _walk_to_junction(skel: np.ndarray, degree: np.ndarray, start: tuple[int, int], limit: int):
+    """Walk from an end point until a junction; returns (pixels, junction or None)."""
+    pixels = [start]
+    previous = None
+    current = start
+    height, width = skel.shape
+    while True:
+        neighbours = [
+            (current[0] + dx, current[1] + dy)
+            for dx, dy in N8
+            if 0 <= current[0] + dx < width and 0 <= current[1] + dy < height and skel[current[1] + dy, current[0] + dx]
+        ]
+        neighbours = [n for n in neighbours if n != previous and n not in pixels]
+        if not neighbours:
+            return pixels, None
+        junction = next((n for n in neighbours if degree[n[1], n[0]] >= 3), None)
+        if junction is not None:
+            return pixels, junction
+        previous, current = current, neighbours[0]
+        pixels.append(current)
+        if len(pixels) > limit:
+            return pixels, None
+
+
+def _remove_arrow_barbs(skel, degree, branches, spur: int, barb_max: int, heads: list) -> bool:
+    """Arrow heads: two or more short barbs meeting at the same junction cluster are erased and
+    the junction is recorded in ``heads``. Returns True when anything was erased."""
+    junction_clusters = cv2.connectedComponents(cv2.dilate((degree >= 3).astype(np.uint8), np.ones((3, 3), np.uint8)), connectivity=8)[1]
+    by_cluster: dict[int, list] = {}
+    for pixels, junction in branches:
+        by_cluster.setdefault(int(junction_clusters[junction[1], junction[0]]), []).append((pixels, junction))
+    removed = False
+    total = int(skel.sum())
+    for group in by_cluster.values():
+        barbs = [b for b in group if spur < len(b[0]) <= barb_max]
+        if len(barbs) >= 2 and total > 3 * sum(len(b[0]) for b in barbs):
+            for pixels, _ in barbs:
+                _erase(skel, pixels)
+            heads.append(barbs[0][1])
+            removed = True
+    return removed
+
+
+def _erase(skel: np.ndarray, pixels) -> None:
+    """Clear skeleton pixels given as (x, y)."""
+    for x, y in pixels:
+        skel[y, x] = False
+
+
+def _longest_path(pts: set, start) -> list[tuple[int, int]]:
+    """The longest shortest path through the skeleton (two breadth-first searches)."""
+    a, _, _ = _bfs_far(pts, start)
+    b, _, prev = _bfs_far(pts, a)
+    return _path_to(prev, b)
+
+
+def _heads_at_endpoints(heads, endpoints, barb_max: int) -> list[tuple[int, int]]:
+    """Each arrow head collapses into the end point nearest to it, if it is close enough."""
+    found = []
+    for h in heads:
+        nearest = min(endpoints, key=lambda e: _squared_distance(e, h))
+        if _squared_distance(nearest, h) <= (barb_max * 1.5) ** 2:
+            found.append(nearest)
+    return found
+
+
+def _merge_close_points(points, squared_radius: float) -> list[tuple[int, int]]:
+    """Drop points within the radius of one kept earlier (staircase artefacts)."""
+    merged: list[tuple[int, int]] = []
+    for p in points:
+        if all(_squared_distance(p, m) > squared_radius for m in merged):
+            merged.append(p)
+    return merged
+
+
+# --------------------------------------------------------------- extraction
 def extract_lines(ink: np.ndarray, ring: np.ndarray, params: LineParams) -> tuple[list[LineCandidate], np.ndarray, np.ndarray]:
-    """Return (connectors, text_mask, connector_mask)."""
+    """Return (connectors, text_mask, connector_mask).
+
+    Heavy strokes are traced first, then the ordinary ones; components that look like writing
+    (wiggly, cursive, blobby or with many loose ends) are left for the text mask.
+    """
     sw = max(1.0, params.stroke_width)
     residual = ink & ~ring
     min_len = max(params.min_line_scale * sw, params.min_length_px)
-    dist = cv2.distanceTransform(residual.astype(np.uint8), cv2.DIST_L2, 5)
-    # distance values are quantised; the offset keeps ordinary 2-3px pen strokes out
-    heavy_r = 0.5 * params.heavy_ratio * sw + 0.75
-    heavy_core = dist >= heavy_r
-    heavy_mask = (cv2.dilate(heavy_core.astype(np.uint8), disk(int(math.ceil(heavy_r)) + 1)) > 0) & residual
-
+    heavy = _heavy_stroke_mask(residual, params.heavy_ratio, sw)
     lines: list[LineCandidate] = []
     conn_mask = np.zeros_like(ink)
-    for heavy_pass, mask in ((True, heavy_mask), (False, residual & ~heavy_mask)):
-        n, lab, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    for heavy_pass, mask in ((True, heavy), (False, residual & ~heavy)):
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
         for i in range(1, n):
             x, y, w, h, area = stats[i]
-            extent = math.hypot(w, h)
             if max(w, h) < min_len:
                 continue
-            comp = lab[y : y + h, x : x + w] == i
-            sk = skeletonize(comp)
-            sk_len = float(sk.sum())
-            if sk_len == 0:
-                continue
-            ratio = sk_len / max(extent, 1.0)
-            mean_w = float(area) / sk_len
-            if ratio > params.max_ratio:
-                continue  # wiggly: handwriting
-            if ratio > 1.15 and runs_per_scanline(comp) > params.max_runs:
-                continue  # crosses its own scanlines like cursive does
-            if not heavy_pass and mean_w > 2.5 * sw:
-                continue  # blob / scribble
-            if heavy_pass and mean_w < 1.3 * sw:
-                heavy_pass_c = False
-            else:
-                heavy_pass_c = heavy_pass
-            info = analyse_skeleton(sk, (x, y), sw)
-            if len(info["path"]) < 2 or len(info["endpoints"]) > params.max_endpoints:
-                continue  # many loose ends: a word or a scribble, not a connector
-            path = simplify(info["path"], 0.6 * sw, closed=False)
-            lines.append(
-                LineCandidate(
-                    path=path,
-                    endpoints=info["endpoints"],
-                    heads=info["heads"],
-                    heavy=heavy_pass_c,
-                    length=sk_len,
-                    width=mean_w,
-                    mask_bbox=(int(x), int(y), int(x + w), int(y + h)),
-                )
-            )
-            conn_mask[y : y + h, x : x + w] |= comp
-
+            comp = labels[y : y + h, x : x + w] == i
+            line = _connector(comp, (x, y, w, h, area), heavy_pass, params, sw)
+            if line is not None:
+                lines.append(line)
+                conn_mask[y : y + h, x : x + w] |= comp
     lines = join_across_rings(lines, ring, sw)
     grow = cv2.dilate(conn_mask.astype(np.uint8), disk(1)).astype(bool)
     text_mask = residual & ~grow
     return lines, text_mask, conn_mask
 
 
+def _heavy_stroke_mask(residual: np.ndarray, heavy_ratio: float, sw: float) -> np.ndarray:
+    """Ink at least ``heavy_ratio`` stroke widths thick, grown back to its full width.
+
+    Distance values are quantised; the 0.75 offset keeps ordinary 2-3px pen strokes out.
+    """
+    dist = cv2.distanceTransform(residual.astype(np.uint8), cv2.DIST_L2, 5)
+    heavy_r = 0.5 * heavy_ratio * sw + 0.75
+    core = dist >= heavy_r
+    return (cv2.dilate(core.astype(np.uint8), disk(int(math.ceil(heavy_r)) + 1)) > 0) & residual
+
+
+def _connector(comp: np.ndarray, stats, heavy_pass: bool, params: LineParams, sw: float) -> LineCandidate | None:
+    """The connector traced in one ink component, or None when the component reads as writing."""
+    x, y, w, h, area = stats
+    skeleton = skeletonize(comp)
+    skeleton_length = float(skeleton.sum())
+    if skeleton_length == 0:
+        return None
+    ratio = skeleton_length / max(math.hypot(w, h), 1.0)
+    mean_width = float(area) / skeleton_length
+    if _reads_as_writing(comp, ratio, mean_width, heavy_pass, params, sw):
+        return None
+    info = analyse_skeleton(skeleton, (x, y), sw)
+    if len(info["path"]) < 2 or len(info["endpoints"]) > params.max_endpoints:
+        return None  # many loose ends: a word or a scribble, not a connector
+    return LineCandidate(
+        path=simplify(info["path"], SIMPLIFY_TOLERANCE * sw, closed=False),
+        endpoints=info["endpoints"],
+        heads=info["heads"],
+        heavy=heavy_pass and mean_width >= MIN_HEAVY_WIDTH * sw,
+        length=skeleton_length,
+        width=mean_width,
+        mask_bbox=(int(x), int(y), int(x + w), int(y + h)),
+    )
+
+
+def _reads_as_writing(comp, ratio: float, mean_width: float, heavy_pass: bool, params: LineParams, sw: float) -> bool:
+    """Wiggly (handwriting), crossing its own scanlines (cursive), or a blob / scribble."""
+    if ratio > params.max_ratio:
+        return True
+    if ratio > CURSIVE_CHECK_RATIO and runs_per_scanline(comp) > params.max_runs:
+        return True
+    return not heavy_pass and mean_width > MAX_THIN_WIDTH * sw
+
+
+# ------------------------------------------------------------------ joining
+class _UnionFind:
+    """Disjoint sets over 0..n-1 with path halving."""
+
+    def __init__(self, n: int):
+        """Every element starts in its own set."""
+        self.parent = list(range(n))
+
+    def find(self, i: int) -> int:
+        """The representative of i's set."""
+        while self.parent[i] != i:
+            self.parent[i] = self.parent[self.parent[i]]
+            i = self.parent[i]
+        return i
+
+
 def join_across_rings(lines: list[LineCandidate], ring: np.ndarray, sw: float) -> list[LineCandidate]:
-    """Erasing outlines cuts lines that cross them; glue the pieces back together."""
+    """Erasing outlines cuts lines that cross them; glue the pieces back together.
+
+    Pairs of ends of the same kind of line (heavy or not), both next to an outline, are joined
+    closest first; each end is used once.
+    """
     if len(lines) < 2:
         return lines
+    sets = _UnionFind(len(lines))
+    used_ends: set = set()
+    for _, i, j, ea, eb in _ring_links(lines, ring, sw):
+        if (i, ea) in used_ends or (j, eb) in used_ends:
+            continue
+        ri, rj = sets.find(i), sets.find(j)
+        if ri == rj:
+            continue
+        sets.parent[rj] = ri
+        used_ends.update({(i, ea), (j, eb)})
+    groups: dict[int, list[int]] = {}
+    for i in range(len(lines)):
+        groups.setdefault(sets.find(i), []).append(i)
+    joined = []
+    for idx in groups.values():
+        if len(idx) == 1:
+            joined.append(lines[idx[0]])
+        else:
+            joined.append(_merge_pieces([lines[i] for i in idx], {e for (k, e) in used_ends if k in idx}))
+    return joined
+
+
+def _ring_links(lines: list[LineCandidate], ring: np.ndarray, sw: float) -> list[tuple]:
+    """Candidate joins (distance, i, j, end of i, end of j), closest first."""
     gap = 2.0 * (1.8 * sw + 2) + 2 * sw
-    H, W = ring.shape
+    height, width = ring.shape
+    reach = int(math.ceil(sw)) + 2
 
-    def on_ring(p):
+    def on_ring(p) -> bool:
         x, y = int(round(p[0])), int(round(p[1]))
-        r = int(math.ceil(sw)) + 2
-        return ring[max(0, y - r) : min(H, y + r + 1), max(0, x - r) : min(W, x + r + 1)].any()
-
-    parent = list(range(len(lines)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
+        return ring[max(0, y - reach) : min(height, y + reach + 1), max(0, x - reach) : min(width, x + reach + 1)].any()
 
     links = []
     for i, a in enumerate(lines):
@@ -281,59 +404,46 @@ def join_across_rings(lines: list[LineCandidate], ring: np.ndarray, sw: float) -
                     if d <= gap and on_ring(ea) and on_ring(eb):
                         links.append((d, i, j, ea, eb))
     links.sort()
-    used_ends: set = set()
-    for d, i, j, ea, eb in links:
-        if (i, ea) in used_ends or (j, eb) in used_ends:
-            continue
-        ri, rj = find(i), find(j)
-        if ri == rj:
-            continue
-        parent[rj] = ri
-        used_ends.update({(i, ea), (j, eb)})
+    return links
 
-    groups: dict[int, list[int]] = {}
-    for i in range(len(lines)):
-        groups.setdefault(find(i), []).append(i)
-    out = []
-    for idx in groups.values():
-        if len(idx) == 1:
-            out.append(lines[idx[0]])
-            continue
-        parts = [lines[i] for i in idx]
-        joined_ends = {e for (k, e) in used_ends if k in idx}
-        endpoints = [e for p in parts for e in p.endpoints if e not in joined_ends]
-        # stitch paths greedily, nearest end to nearest start
-        remaining = parts[:]
-        cur = remaining.pop(0)
-        path = list(cur.path)
-        while remaining:
-            best = None
-            for k, p in enumerate(remaining):
-                for rev in (False, True):
-                    pp = p.path[::-1] if rev else p.path
-                    for at_end in (True, False):
-                        anchor = path[-1] if at_end else path[0]
-                        d = math.dist(anchor, pp[0] if at_end else pp[-1])
-                        if best is None or d < best[0]:
-                            best = (d, k, pp, at_end)
-            _, k, pp, at_end = best
-            path = path + list(pp) if at_end else list(pp) + path
-            remaining.pop(k)
-        out.append(
-            LineCandidate(
-                path=path,
-                endpoints=endpoints or [path[0], path[-1]],
-                heads=[h for p in parts for h in p.heads],
-                heavy=parts[0].heavy,
-                length=sum(p.length for p in parts),
-                width=float(np.mean([p.width for p in parts])),
-                mask_bbox=(
-                    min(p.mask_bbox[0] for p in parts),
-                    min(p.mask_bbox[1] for p in parts),
-                    max(p.mask_bbox[2] for p in parts),
-                    max(p.mask_bbox[3] for p in parts),
-                ),
-                pieces=len(parts),
-            )
-        )
-    return out
+
+def _merge_pieces(parts: list[LineCandidate], joined_ends: set) -> LineCandidate:
+    """One line from the pieces of a line cut by outlines; the joined ends are no longer ends."""
+    endpoints = [e for p in parts for e in p.endpoints if e not in joined_ends]
+    path = _stitch_paths([p.path for p in parts])
+    return LineCandidate(
+        path=path,
+        endpoints=endpoints or [path[0], path[-1]],
+        heads=[h for p in parts for h in p.heads],
+        heavy=parts[0].heavy,
+        length=sum(p.length for p in parts),
+        width=float(np.mean([p.width for p in parts])),
+        mask_bbox=(
+            min(p.mask_bbox[0] for p in parts),
+            min(p.mask_bbox[1] for p in parts),
+            max(p.mask_bbox[2] for p in parts),
+            max(p.mask_bbox[3] for p in parts),
+        ),
+        pieces=len(parts),
+    )
+
+
+def _stitch_paths(paths: list[list]) -> list:
+    """Concatenate paths greedily: each time the remaining path (either way round) whose end is
+    nearest to either end of the path built so far."""
+    remaining = paths[1:]
+    path = list(paths[0])
+    while remaining:
+        best = None
+        for k, candidate in enumerate(remaining):
+            for reverse in (False, True):
+                oriented = candidate[::-1] if reverse else candidate
+                for at_end in (True, False):
+                    anchor = path[-1] if at_end else path[0]
+                    d = math.dist(anchor, oriented[0] if at_end else oriented[-1])
+                    if best is None or d < best[0]:
+                        best = (d, k, oriented, at_end)
+        _, k, oriented, at_end = best
+        path = path + list(oriented) if at_end else list(oriented) + path
+        remaining.pop(k)
+    return path
