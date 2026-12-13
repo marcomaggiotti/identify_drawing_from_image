@@ -18,10 +18,10 @@ from typing import Any
 import numpy as np
 
 from .config import load_config
+from .ui_agent_edit import DEFAULT_VLM as DEFAULT  # one meaning of "(default)" for both tabs
 from .ui_components import Components
 
 AGENT_SLOTS = ["preprocess", "triage", "vlm_analyst", "text_reader", "verifier", "planner"]
-DEFAULT = "(default)"
 
 
 def build_app(config_path: str | None = None):
@@ -46,7 +46,7 @@ def build_app(config_path: str | None = None):
                     views = _result_views(gr)
         build_benchmark_tab(gr, config_path)
         workflow = build_workflow_tab(gr)
-        build_agents_tab(gr, config_path, workflow)
+        build_agents_tab(gr, config_path, workflow, dict(zip(AGENT_SLOTS, controls.agent_dd)))
         build_database_tab(gr, config_path)
         controls.go.click(
             _analysis_handler(gr, config_path),
@@ -73,9 +73,12 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
 
     profiles = list(base_cfg.vlms)
     choices = ["auto", "none"] + profiles + ["custom"]
+    # filepath + image_mode None: the uploaded file as it is (name, bytes, colour mode) for the database
+    image = gr.Image(type="filepath", image_mode=None, label="Drawing", sources=["upload", "clipboard"])  # no webcam
+    go = gr.Button("Analyse", variant="primary")  # right under the drawing, before the options
     c = _AnalyseControls(
-        # filepath + image_mode None: the uploaded file as it is (name, bytes, colour mode) for the database
-        image=gr.Image(type="filepath", image_mode=None, label="Drawing", sources=["upload", "clipboard"]),  # no webcam
+        image=image,
+        go=go,
         vlm=gr.Dropdown(choices, value=base_cfg.default_vlm if base_cfg.default_vlm in choices else "auto", label="VLM for all agents (auto = every available VLM reads the picture)"),
         custom=gr.Textbox(label="custom VLM spec", placeholder="ollama:qwen2.5vl:7b  |  openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1"),
     )
@@ -99,7 +102,6 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
         value=base_cfg.database.save_analyses,
         label="Save to the drawings database (file, diagrams, text zones; see the Database tab)",
     )
-    c.go = gr.Button("Analyse", variant="primary")
     with gr.Accordion("VLM availability", open=False):
         rows = [[r["name"], r["provider"], r["model"], r["available"], r["status"]] for r in VLMRegistry(base_cfg).describe()]
         gr.Dataframe(rows, headers=["profile", "provider", "model", "available", "status"], interactive=False)
@@ -143,10 +145,11 @@ def _result_views(gr) -> _ResultViews:
         v.vlm_md = gr.Markdown("Run an analysis to see how each available VLM reads the full drawing (VLM `auto` = every available model).")
     gr.Markdown("#### Detections")
     v.desc = gr.Markdown()
-    with gr.Tab("JSON"):
-        v.js = gr.Code(language="json")
-    with gr.Tab("Mermaid"):
-        v.mm = gr.Code()
+    with gr.Accordion("Raw result: JSON and Mermaid", open=False):  # long: folded until asked for
+        with gr.Tab("JSON"):
+            v.js = gr.Code(language="json")
+        with gr.Tab("Mermaid"):
+            v.mm = gr.Code()
     return v
 
 
@@ -266,7 +269,7 @@ def _save_to_database(cfg, res, image) -> str:
 
 def _analysis_markdown(res) -> str:
     """The summary, the description of what was found, and the agents' trace."""
-    md = (f"> {res.graph.summary}\n\n" if res.graph.summary else "") + res.description()
+    md = (f"> {res.graph.summary}\n\n" if res.graph.summary else "") + res.description(collapsible=True)
     return md + "\n\n**Agent trace**\n\n" + "\n".join(f"{e.step}. `{e.agent}` ({e.seconds:.1f}s): {e.message}" for e in res.graph.trace)
 
 

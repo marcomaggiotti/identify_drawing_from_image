@@ -137,7 +137,7 @@ def _facts(name: str, info: dict, catalog: dict[str, dict], position: str, vlm: 
         f"- **Needs:** {_facts_list(info['requires'])}" + (f" (from {', '.join(producers)})" if producers else ""),
         f"- **Gives:** {_facts_list(info['provides'])}" + (f" (used by {', '.join(consumers)})" if consumers else ""),
         f"- **Makes stale when re-run:** {_facts_list(info['invalidates'])}",
-        f"- **VLM:** {vlm}" + (" · change it in the Analyse tab (per-agent VLM) or with `agent_vlms` in the config" if info["uses_vlm"] else ""),
+        f"- **VLM:** {vlm}" + (" · change it in *Edit this agent* above, in the Analyse tab (per-agent VLM) or with `agent_vlms` in the config" if info["uses_vlm"] else ""),
     ]
 
 
@@ -150,7 +150,7 @@ def _parameters(params: dict[str, str]) -> list[str]:
     """The agent's step parameters with their meaning (none: nothing)."""
     if not params:
         return []
-    return ["", "**Parameters** (set them on the step in the Workflow tab):", "", *(f"- `{k}`: {v}" for k, v in params.items())]
+    return ["", "**Parameters** (edit them above, or on the step in the Workflow tab):", "", *(f"- `{k}`: {v}" for k, v in params.items())]
 
 
 def _settings(config: AppConfig, sections: list[str]) -> list[str]:
@@ -158,7 +158,7 @@ def _settings(config: AppConfig, sections: list[str]) -> list[str]:
     values = {s: getattr(config, s).model_dump(mode="json") for s in sections}
     if not values:
         return []
-    return ["", "**Settings** (config file, or `--set section.key=value`):", "", "```yaml", yaml.safe_dump(values, sort_keys=False).strip(), "```"]
+    return ["", "**Settings** (edit them above for this workflow, or in the config file / `--set section.key=value`):", "", "```yaml", yaml.safe_dump(values, sort_keys=False).strip(), "```"]
 
 
 INTRO = (
@@ -169,8 +169,15 @@ INTRO = (
 )
 
 
-def build_agents_tab(gr, config_path: str | None = None, workflow=None) -> None:
-    """Create the Agents tab; ``workflow`` is the Workflow tab's editor, to follow its run order."""
+def build_agents_tab(gr, config_path: str | None = None, workflow=None, vlm_dropdowns: dict | None = None) -> None:
+    """Create the Agents tab.
+
+    ``workflow`` is the Workflow tab's editor: the table follows its run order and the edit form
+    writes into it. ``vlm_dropdowns`` (agent -> the Analyse tab's per-agent VLM dropdown) lets the
+    form set the VLM the Analyse tab uses for that agent.
+    """
+    from .ui_agent_edit import AgentEditor
+
     cfg = load_config(config_path)
     catalog = agent_catalog()
     vlms = vlm_status(cfg, catalog)
@@ -185,8 +192,12 @@ def build_agents_tab(gr, config_path: str | None = None, workflow=None) -> None:
         with gr.Row():
             ui.pick = gr.Dropdown(list(catalog), value=None, label="Details for", scale=3)
             ui.refresh = gr.Button("↻ re-check VLMs", scale=1)
-        ui.detail = gr.Markdown(agent_detail(None, cfg))
+        editor = AgentEditor(gr, config_path, ui.workflow, vlm_dropdowns)
+        editor.build()
+        with gr.Accordion("Details", open=True):
+            ui.detail = gr.Markdown(agent_detail(None, cfg))
         _AgentsActions(gr, config_path, catalog, ui).connect(follow_workflow=workflow is not None)
+        editor.connect(ui.pick)
 
 
 class _AgentsActions:

@@ -385,7 +385,8 @@ class HuggingFaceBackend(VLMBackend):
         self._model.eval()
 
     def _prepare_runtime(self) -> None:
-        """Switch compilation off when it cannot work, and warn when the model will run on the CPU."""
+        """Switch hub kernels and compilation off when they cannot work, and warn when the model runs on the CPU."""
+        safe_hf_runtime()  # without Triton: no hub kernels, no compilation
         if not self._compiles():
             disable_torch_compile()  # any torch.compile on the way (a model's own code, a library) runs uncompiled
         if not has_gpu():
@@ -395,18 +396,26 @@ class HuggingFaceBackend(VLMBackend):
             )
 
     def _generate(self, prompt, images, system, max_tokens, json_mode):
-        """Generate; when something still asks for the missing Triton compiler, run uncompiled and retry once."""
+        """Generate; when something still asks for the missing Triton, reload the model without it and retry once."""
         try:
             return self._generate_once(prompt, images, system, max_tokens)
         except Exception as e:
             if not is_triton_error(e) or getattr(self, "_eager", False):
                 raise
-            # something still asked for the Triton compiler (loading or generating): run uncompiled
-            # from now on, and log where it came from
-            log.warning("%s: Triton is missing, running without compilation (it was asked for here):", self.name, exc_info=True)
+            # something still asked for Triton (a hub kernel or a compile, while loading or generating):
+            # load the model again in plain PyTorch and log where the request came from
+            log.warning("%s: Triton is missing, reloading the model without kernels or compilation (asked for here):", self.name, exc_info=True)
             self._eager = True
-            disable_torch_compile()
+            self._without_triton()
             return self._generate_once(prompt, images, system, max_tokens)
+
+    def _without_triton(self) -> None:
+        """Turn hub kernels and compilation off for good and drop the loaded model, so it loads in plain PyTorch."""
+        import os
+
+        os.environ["USE_HUB_KERNELS"] = "NO"
+        disable_torch_compile()
+        self._model = None
 
     def _generate_once(self, prompt, images, system, max_tokens):
         """One greedy generation from the chat template with the images; only the new tokens are decoded."""
@@ -540,6 +549,28 @@ def triton_available() -> bool:
 
 
 _TRITON: bool | None = None
+
+
+def safe_hf_runtime() -> None:
+    """Make transformers run without Triton when Triton is missing (always on Windows).
+
+    Two things in transformers need Triton, and either one fails a VLM with
+    "No module named 'triton'" on a Windows GPU:
+
+    * **hub kernels**: transformers 5 replaces some layers of the model with faster
+      kernels downloaded from the Hugging Face Hub (Qwen2.5-VL's RMSNorm and rotary embedding,
+      for example), and those kernels are written in Triton. ``USE_HUB_KERNELS=NO`` keeps
+      the model's own PyTorch layers;
+    * **compilation**: ``torch.compile`` (see :func:`disable_torch_compile`).
+
+    The answers are the same, only without those speed-ups. Call it before loading a model.
+    """
+    import os
+
+    if triton_available():
+        return
+    os.environ["USE_HUB_KERNELS"] = "NO"
+    disable_torch_compile()
 
 
 def disable_torch_compile() -> None:

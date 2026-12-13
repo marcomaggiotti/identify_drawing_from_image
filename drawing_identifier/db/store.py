@@ -28,6 +28,16 @@ from .documents import PARTITION_KEY_PATH
 
 _FIELD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
+# One SQLite file is prepared once per process (table, index, WAL mode) and shares one write lock
+# between every store opened on it: the web UI opens the database from several threads at once
+# when the Database tab loads, and switching a file to WAL while another connection uses it fails
+# with "database is locked" (seen on Windows).
+_PREPARE_LOCK = threading.Lock()
+_PREPARED: set[str] = set()
+_WRITE_LOCKS: dict[str, threading.Lock] = {}
+BUSY_TIMEOUT_S = 30  # how long a connection waits for another one's write before giving up
+PREPARE_ATTEMPTS = 5  # tries to create the table / switch to WAL while another process holds the file
+
 
 class PreconditionFailed(Exception):
     """The item changed since it was read (its ``_etag`` no longer matches): read it again, then retry."""
@@ -94,18 +104,41 @@ class SQLiteStore(DocumentStore):
 
     def __init__(self, path: str | Path, container: str = "items"):
         """Open (and create if needed) the database file; ``container`` names the logical container."""
-        self.path = Path(path)
+        self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.container = container
-        self._lock = threading.Lock()  # the UI calls from several threads; SQLite writes one at a time
-        with self._connect() as con:
-            con.execute(
-                "CREATE TABLE IF NOT EXISTS items ("
-                " container TEXT NOT NULL, pk TEXT NOT NULL, id TEXT NOT NULL, type TEXT,"
-                " body TEXT NOT NULL, ts INTEGER NOT NULL, etag TEXT NOT NULL,"
-                " PRIMARY KEY (container, pk, id))"
-            )
-            con.execute("CREATE INDEX IF NOT EXISTS items_type ON items (container, type)")
+        key = str(self.path)
+        with _PREPARE_LOCK:
+            self._lock = _WRITE_LOCKS.setdefault(key, threading.Lock())  # SQLite writes one at a time
+            if key not in _PREPARED or not self.path.exists():  # deleted while running: prepare again
+                self._prepare()
+                _PREPARED.add(key)
+
+    def _prepare(self) -> None:
+        """Create the table and switch the file to WAL (readers then never wait for a writer).
+
+        Done once per file and process; retried for a moment when another process holds the file.
+        """
+        for attempt in range(PREPARE_ATTEMPTS):
+            try:
+                with self._connect() as con:
+                    con.execute(
+                        "CREATE TABLE IF NOT EXISTS items ("
+                        " container TEXT NOT NULL, pk TEXT NOT NULL, id TEXT NOT NULL, type TEXT,"
+                        " body TEXT NOT NULL, ts INTEGER NOT NULL, etag TEXT NOT NULL,"
+                        " PRIMARY KEY (container, pk, id))"
+                    )
+                    con.execute("CREATE INDEX IF NOT EXISTS items_type ON items (container, type)")
+                con = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_S)
+                try:
+                    con.execute("PRAGMA journal_mode=WAL")  # stored in the file: once is enough
+                finally:
+                    con.close()
+                return
+            except sqlite3.OperationalError:
+                if attempt == PREPARE_ATTEMPTS - 1:
+                    raise
+                time.sleep(0.2 * (attempt + 1))
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -114,9 +147,8 @@ class SQLiteStore(DocumentStore):
         One connection per call is safe across the UI's threads and leaves no file handle open
         (Windows cannot move or back up a file that is still open).
         """
-        con = sqlite3.connect(self.path, timeout=30)
+        con = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_S)
         try:
-            con.execute("PRAGMA journal_mode=WAL")  # readers do not wait for a writer
             with con:  # one transaction
                 yield con
         finally:
