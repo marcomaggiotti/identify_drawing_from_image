@@ -28,6 +28,8 @@ STATUS_COLOURS = {  # BGR: confirmed / consensus green, weak orange, none grey
 }
 DIAGRAM_COLOUR = (200, 110, 30)  # BGR blue
 SELECTION_COLOUR = (0, 0, 230)  # BGR red
+GALLERY_COLUMNS = 4  # diagram previews per row in the Database tab
+GALLERY_HEIGHT = 300  # px: about two rows of previews before the gallery scrolls
 MAX_ERROR_CHARS = 120  # a failed tool's error, cut to keep the table readable
 PAGE_PX_PER_LINE_PX = 900  # pages are drawn with 1 px of line width per 900 px of page side
 STATUS_TEXT = {
@@ -293,8 +295,12 @@ def _zone_column(gr, ui: Components) -> None:
 def _diagram_column(gr, db: DrawingDB, ui: Components) -> None:
     """The chosen diagram: its crop, its interpretations, a VLM to ask and the person's own EGIF."""
     gr.Markdown("#### Diagram")
-    ui.diag_dd = gr.Dropdown([], label="Diagrams of this file")
-    ui.diag_img = gr.Image(label="Diagram", interactive=False, height=240)
+    # the gallery shows every diagram of the file as a preview; the hidden list holds the one picked
+    ui.diag_dd = gr.Dropdown([], label="Diagrams of this file", visible=False)
+    ui.diag_gallery = gr.Gallery(
+        label="Diagrams of this file (click one to see its text and interpretations)",
+        columns=GALLERY_COLUMNS, height=GALLERY_HEIGHT, object_fit="contain", allow_preview=True, interactive=False,
+    )
     ui.diag_md = gr.Markdown(diagram_markdown(db, None))
     with gr.Row():
         ui.vlm_dd = gr.Dropdown(vlm_choices(db), label="VLM", scale=2)
@@ -312,7 +318,7 @@ class _DatabaseActions:
     components that show one file; :meth:`views` returns their values in that order.
     """
 
-    VIEWS = ("page", "zones_dd", "zone_img", "zone_md", "diag_dd", "diag_img", "diag_md")
+    VIEWS = ("page", "zones_dd", "zone_img", "zone_md", "diag_dd", "diag_gallery", "diag_md")
 
     def __init__(self, gr, config_path: str | None, ui: Components):
         """Keep Gradio, the config to open the database with, and the tab's components."""
@@ -333,6 +339,8 @@ class _DatabaseActions:
         ui.save_corr.click(self.on_correct, [ui.file_id, ui.zone_id, ui.correction, ui.diag_dd], [*views, ui.correction])
         ui.delete_zone.click(self.on_delete_zone, [ui.file_id, ui.zone_id], [ui.zone_id, *views])
         ui.diag_dd.input(self.on_diagram, [ui.file_id, ui.diag_dd, ui.zone_id], views)
+        not_gallery = [v for v in views if v is not ui.diag_gallery]  # refilling the gallery would close its preview
+        ui.diag_gallery.select(self._gallery_handler(), [ui.file_id, ui.zone_id], not_gallery)
         ui.interpret.click(self._interpret_handler(), [ui.file_id, ui.diag_dd, ui.vlm_dd, ui.zone_id], views)
         ui.save_human.click(self.on_human, [ui.file_id, ui.diag_dd, ui.human, ui.zone_id], [*views, ui.human])
         ui.export.click(self.on_export, None, ui.export_file)
@@ -342,6 +350,14 @@ class _DatabaseActions:
         """``on_click`` with the click position: Gradio passes it to an argument annotated ``SelectData``."""
         def handler(fid, pts, did, evt):
             return self.on_click(fid, pts, did, (float(evt.index[0]), float(evt.index[1])))
+
+        handler.__annotations__["evt"] = self.gr.SelectData
+        return handler
+
+    def _gallery_handler(self):
+        """``on_gallery`` with the index of the clicked preview (from ``SelectData``)."""
+        def handler(fid, zid, evt):
+            return self.on_gallery(fid, zid, int(evt.index))
 
         handler.__annotations__["evt"] = self.gr.SelectData
         return handler
@@ -380,7 +396,7 @@ class _DatabaseActions:
             _crop(db, z),
             zone_markdown(z),
             self.gr.update(choices=[(x.label or x.id, x.id) for x in ds], value=d.id if d else None),
-            _crop(db, d),
+            _gallery(db, ds),
             diagram_markdown(db, d) if fid else diagram_markdown(db, None),
         )
 
@@ -475,6 +491,13 @@ class _DatabaseActions:
         """A diagram was picked: show its crop, text and interpretations (the zone shown stays)."""
         return self.views(fid, zid, did)
 
+    def on_gallery(self, fid, zid, index):
+        """A preview in the gallery was clicked: show that diagram, leaving the gallery as it is."""
+        shown = _with_crop(self._db().diagrams(fid) if fid else [])
+        did = shown[index].id if 0 <= index < len(shown) else None
+        views = self.views(fid, zid, did)
+        return tuple(v for name, v in zip(self.VIEWS, views) if name != "diag_gallery")
+
     def on_interpret(self, fid, did, vlm_name, zid, progress):
         """Ask the chosen VLM to interpret the diagram's crop and update the consensus."""
         from .vlm.registry import VLMRegistry
@@ -502,6 +525,23 @@ def _crop(db: DrawingDB, doc: TextZoneDoc | DiagramDoc | None) -> np.ndarray | N
     if doc is None or doc.crop is None:
         return None
     return db.blobs.get_image(doc.crop.blob)[:, :, ::-1]
+
+
+def _with_crop(diagrams: list[DiagramDoc]) -> list[DiagramDoc]:
+    """The diagrams that have a stored crop, in file order: the ones the gallery shows."""
+    return [d for d in diagrams if d.crop is not None]
+
+
+def _gallery(db: DrawingDB, diagrams: list[DiagramDoc]) -> list[tuple[np.ndarray, str]]:
+    """The gallery's previews: one (crop, caption) per diagram. Nothing is pre-selected, so the
+    gallery opens as a grid of previews; clicking one enlarges it and shows its details below."""
+    return [(_crop(db, d), _caption(d)) for d in _with_crop(diagrams)]
+
+
+def _caption(d: DiagramDoc) -> str:
+    """A preview's caption: the diagram's label and how far the tools agree on it."""
+    status = STATUS_TEXT.get(d.consensus.status, d.consensus.status) if d.consensus.status else ""
+    return f"{d.label or d.id}" + (f" · {status}" if status else "")
 
 
 def _reading_message(zone: TextZoneDoc) -> str:

@@ -73,9 +73,12 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
 
     profiles = list(base_cfg.vlms)
     choices = ["auto", "none"] + profiles + ["custom"]
+    # filepath + image_mode None: the uploaded file as it is (name, bytes, colour mode) for the database
+    image = gr.Image(type="filepath", image_mode=None, label="Drawing", sources=["upload", "clipboard"])  # no webcam
+    go = gr.Button("Analyse", variant="primary")  # right under the drawing, before the options
     c = _AnalyseControls(
-        # filepath + image_mode None: the uploaded file as it is (name, bytes, colour mode) for the database
-        image=gr.Image(type="filepath", image_mode=None, label="Drawing", sources=["upload", "clipboard"]),  # no webcam
+        image=image,
+        go=go,
         vlm=gr.Dropdown(choices, value=base_cfg.default_vlm if base_cfg.default_vlm in choices else "auto", label="VLM for all agents (auto = every available VLM reads the picture)"),
         custom=gr.Textbox(label="custom VLM spec", placeholder="ollama:qwen2.5vl:7b  |  openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1"),
     )
@@ -99,7 +102,6 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
         value=base_cfg.database.save_analyses,
         label="Save to the drawings database (file, diagrams, text zones; see the Database tab)",
     )
-    c.go = gr.Button("Analyse", variant="primary")
     with gr.Accordion("VLM availability", open=False):
         rows = [[r["name"], r["provider"], r["model"], r["available"], r["status"]] for r in VLMRegistry(base_cfg).describe()]
         gr.Dataframe(rows, headers=["profile", "provider", "model", "available", "status"], interactive=False)
