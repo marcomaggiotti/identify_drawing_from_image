@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from .config import load_config
+from .ui_components import Components
 
 AGENT_SLOTS = ["preprocess", "triage", "vlm_analyst", "text_reader", "verifier", "planner"]
 DEFAULT = "(default)"
@@ -54,22 +55,14 @@ def build_app(config_path: str | None = None):
     return app
 
 
-class _Components:
-    """A bag of Gradio components, reachable by name (``c.image``, ``c.go``...)."""
-
-    def __init__(self, **components):
-        """Keep the components under their names."""
-        self.__dict__.update(components)
-
-
-class _AnalyseControls(_Components):
+class _AnalyseControls(Components):
     """The Analyse tab's left column: the upload, the VLM and detector choices, the options."""
 
     SETTINGS = ("image", "vlm", "custom", "mode", "detector", "weights", "ocr", "verify", "cut_far", "reach", "crop_diagrams", "save_db")
 
     def settings(self) -> list:
         """The components whose values the analysis reads, in the handler's argument order."""
-        return [getattr(self, n) for n in self.SETTINGS]
+        return self.pick(*self.SETTINGS)
 
 
 def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
@@ -111,14 +104,14 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
     return c
 
 
-class _ResultViews(_Components):
+class _ResultViews(Components):
     """The Analyse tab's right column: one view per kind of result."""
 
     OUTPUTS = ("overlay", "desc", "js", "mm", "vlm_img", "vlm_md", "text_img", "text_md", "drawings_img", "steps", "diagrams_gal", "diagrams_md")
 
     def outputs(self) -> list:
         """The views in the order the analysis handler returns their values."""
-        return [getattr(self, n) for n in self.OUTPUTS]
+        return self.pick(*self.OUTPUTS)
 
 
 def _result_views(gr) -> _ResultViews:
