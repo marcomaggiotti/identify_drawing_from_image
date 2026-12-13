@@ -258,3 +258,29 @@ def test_push_reads_cosmos_settings_from_dotenv(tmp_path, monkeypatch):
     assert os.environ["COSMOS_KEY"] == "abc=="
     assert os.environ["OTHER"] == "already-set"
     assert load_dotenv(tmp_path / "missing.env") == []
+
+
+def test_sqlite_store_opened_from_many_threads_at_once(tmp_path):
+    """The Database tab opens the store from several threads at once when it loads: none may fail."""
+    import threading
+
+    from drawing_identifier.db.store import SQLiteStore
+
+    path = tmp_path / "fresh" / "drawings.sqlite"
+    errors: list[BaseException] = []
+
+    def worker(i: int) -> None:
+        try:
+            store = SQLiteStore(path)
+            store.upsert({"id": f"x{i}", "fileId": "f", "type": "file"})
+            store.query(pk="f")
+        except BaseException as e:  # noqa: BLE001 - collected for the assertion
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    assert len(SQLiteStore(path).query(pk="f")) == 16

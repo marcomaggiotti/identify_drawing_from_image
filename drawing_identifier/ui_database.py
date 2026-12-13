@@ -400,6 +400,15 @@ class _DatabaseActions:
             diagram_markdown(db, d) if fid else diagram_markdown(db, None),
         )
 
+    def _hint(self, message: str, n_outputs: int) -> tuple:
+        """Tell the user what to do (a pop-up warning) and leave the ``n_outputs`` views as they are.
+
+        Raising ``gr.Error`` instead would mark every output of the event with an "Error" badge,
+        which looks like the tab is broken when only a selection is missing.
+        """
+        self.gr.Warning(message)
+        return tuple(self.gr.update() for _ in range(n_outputs))
+
     def _db(self) -> DrawingDB:
         """The database, opened for this one call."""
         return open_db(self.config_path)
@@ -448,7 +457,9 @@ class _DatabaseActions:
     def on_process(self, fid, bx, eng, every, did, progress):
         """Store the selected zone and read it with the engines (local-first cascade)."""
         if not fid or not bx:
-            raise self.gr.Error("Select a zone first: click two opposite corners on the page.")
+            # a hint, not a failure: leave every view as it is instead of marking them all "Error"
+            hint = "Select a zone first: click two opposite corners on the page."
+            return (*self._hint(hint, 3 + len(self.VIEWS)), hint)
         db = self._db()
         zone = db.add_text_zone(fid, bx)
         progress(0.2, desc="Reading the zone")
@@ -466,17 +477,17 @@ class _DatabaseActions:
     def on_reread(self, fid, zid, eng, every, did):
         """Read the chosen zone again (e.g. after installing another engine)."""
         if not zid:
-            raise self.gr.Error("Pick a text zone first.")
+            return self._hint("Pick a text zone first.", len(self.VIEWS))
         try:
             self._db().process_text_zone(fid, zid, selection=eng or None, read_all=bool(every))
         except NoEngineAvailable as e:
-            raise self.gr.Error(str(e))
+            return self._hint(str(e), len(self.VIEWS))
         return self.views(fid, zid, did)
 
     def on_correct(self, fid, zid, text, did):
         """Save a person's reading: it confirms the zone's consensus."""
         if not zid or not text.strip():
-            raise self.gr.Error("Pick a zone and type what it says.")
+            return self._hint("Pick a zone and type what it says.", len(self.VIEWS) + 1)
         self._db().correct_text(fid, zid, text)
         return (*self.views(fid, zid, did), "")
 
@@ -503,11 +514,11 @@ class _DatabaseActions:
         from .vlm.registry import VLMRegistry
 
         if not did or not vlm_name:
-            raise self.gr.Error("Pick a diagram and a VLM.")
+            return self._hint("Pick a diagram and a VLM.", len(self.VIEWS))
         db = self._db()
         vlm = VLMRegistry(db.config).get(vlm_name)
         if vlm is None:
-            raise self.gr.Error(f"{vlm_name} is not available")
+            return self._hint(f"{vlm_name} is not available", len(self.VIEWS))
         progress(0.2, desc=f"Asking {vlm_name}")
         db.interpret_diagram_with_vlm(fid, did, vlm)
         return self.views(fid, zid, did)
@@ -515,7 +526,7 @@ class _DatabaseActions:
     def on_human(self, fid, did, egif, zid):
         """Save a person's interpretation of the diagram: it confirms the consensus."""
         if not did or not egif.strip():
-            raise self.gr.Error("Pick a diagram and type its interpretation in EGIF.")
+            return self._hint("Pick a diagram and type its interpretation in EGIF.", len(self.VIEWS) + 1)
         self._db().add_human_interpretation(fid, did, egif)
         return (*self.views(fid, zid, did), "")
 
