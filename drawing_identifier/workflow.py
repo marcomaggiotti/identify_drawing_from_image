@@ -52,6 +52,34 @@ CATEGORY = {
 }
 
 
+def _cycle_nodes(succ: dict[str, list[str]], stuck: set[str]) -> set[str]:
+    """The nodes of the cycle itself: peel off unordered nodes that only lead out of the loop."""
+    stuck = set(stuck)
+    changed = True
+    while changed:
+        changed = False
+        for i in list(stuck):
+            if not any(t in stuck for t in succ[i]):
+                stuck.discard(i)
+                changed = True
+    return stuck
+
+
+def _missing_inputs(order: list, catalog: dict[str, dict]) -> list[tuple[str, str]]:
+    """Enabled steps that need a result no earlier enabled step provides (they will be skipped)."""
+    problems: list[tuple[str, str]] = []
+    facts: set[str] = set()
+    for n in order:
+        spec = catalog.get(n.agent)
+        if spec is None or not n.enabled:
+            continue
+        missing = [r for r in spec["requires"] if r not in facts]
+        if missing:
+            problems.append(("warning", f"'{n.id}' needs {', '.join(missing)} from an earlier step: it will be skipped"))
+        facts |= set(spec["provides"])
+    return problems
+
+
 class WorkflowError(ValueError):
     pass
 
@@ -92,16 +120,18 @@ class Workflow(BaseModel):
         return self.model_dump_json(indent=indent)
 
     def save(self, path: str | Path) -> Path:
+        """Write the workflow as JSON; returns the path."""
         p = Path(path)
         p.write_text(self.to_json(), encoding="utf-8")
         return p
 
     # ---------------------------------------------------------------- order
     def node(self, nid: str) -> WorkflowNode | None:
+        """The node with this id, or ``None``."""
         return next((n for n in self.nodes if n.id == nid), None)
 
-    def order(self) -> list[WorkflowNode]:
-        """Topological order (every node after its predecessors); ties left to right, top to bottom."""
+    def _successors(self) -> tuple[dict[str, list[str]], dict[str, int]]:
+        """Each node's successors and number of predecessors (edges to missing nodes ignored)."""
         ids = {n.id for n in self.nodes}
         indeg = {n.id: 0 for n in self.nodes}
         succ: dict[str, list[str]] = {n.id: [] for n in self.nodes}
@@ -109,6 +139,11 @@ class Workflow(BaseModel):
             if e.source in ids and e.target in ids:
                 succ[e.source].append(e.target)
                 indeg[e.target] += 1
+        return succ, indeg
+
+    def order(self) -> list[WorkflowNode]:
+        """Topological order (every node after its predecessors); ties left to right, top to bottom."""
+        succ, indeg = self._successors()
         pos = {n.id: (n.x, n.y, n.id) for n in self.nodes}
         ready = sorted((i for i, d in indeg.items() if d == 0), key=pos.get)
         out: list[str] = []
@@ -121,23 +156,14 @@ class Workflow(BaseModel):
                     ready.append(t)
             ready.sort(key=pos.get)
         if len(out) != len(self.nodes):
-            # peel off nodes that only lead out of the loop: what remains is the cycle itself
-            stuck = {i for i, d in indeg.items() if d > 0}
-            changed = True
-            while changed:
-                changed = False
-                for i in list(stuck):
-                    if not any(t in stuck for t in succ[i]):
-                        stuck.discard(i)
-                        changed = True
+            stuck = _cycle_nodes(succ, {i for i, d in indeg.items() if d > 0})
             raise WorkflowError(f"the workflow has a cycle through: {', '.join(sorted(stuck, key=pos.get))}")
         by_id = {n.id: n for n in self.nodes}
         return [by_id[i] for i in out]
 
     # ---------------------------------------------------------------- checks
-    def validate(self, catalog: dict[str, dict] | None = None) -> list[tuple[str, str]]:
-        """[(severity, message)], severity = error | warning | info. Errors stop a run."""
-        catalog = catalog if catalog is not None else agent_catalog()
+    def _node_problems(self, catalog: dict[str, dict]) -> list[tuple[str, str]]:
+        """Duplicate ids, unknown agents, parameters an agent ignores and bad tool settings."""
         problems: list[tuple[str, str]] = []
         seen: set[str] = set()
         for n in self.nodes:
@@ -146,29 +172,34 @@ class Workflow(BaseModel):
             seen.add(n.id)
             if n.agent not in catalog:
                 problems.append(("error", f"node '{n.id}': unknown agent '{n.agent}'"))
-            else:
-                unknown = sorted(set(n.params) - set(AGENT_PARAMS.get(n.agent, {})) - {"settings"})
-                if unknown:
-                    problems.append(("warning", f"node '{n.id}': {n.agent} ignores parameter(s) {', '.join(unknown)}"))
-                problems += _check_settings(n)
+                continue
+            unknown = sorted(set(n.params) - set(AGENT_PARAMS.get(n.agent, {})) - {"settings"})
+            if unknown:
+                problems.append(("warning", f"node '{n.id}': {n.agent} ignores parameter(s) {', '.join(unknown)}"))
+            problems += _check_settings(n)
+        return problems
+
+    def _edge_problems(self) -> list[tuple[str, str]]:
+        """Edges to missing nodes and edges from a node to itself."""
+        ids = {n.id for n in self.nodes}
+        problems: list[tuple[str, str]] = []
         for e in self.edges:
-            if e.source not in seen or e.target not in seen:
+            if e.source not in ids or e.target not in ids:
                 problems.append(("error", f"edge {e.source} -> {e.target} refers to a missing node"))
             elif e.source == e.target:
                 problems.append(("error", f"edge {e.source} -> {e.target} points to itself"))
+        return problems
+
+
+    def validate(self, catalog: dict[str, dict] | None = None) -> list[tuple[str, str]]:
+        """[(severity, message)], severity = error | warning | info. Errors stop a run."""
+        catalog = catalog if catalog is not None else agent_catalog()
+        problems = self._node_problems(catalog) + self._edge_problems()
         try:
             order = self.order()
         except WorkflowError as ex:
             return problems + [("error", str(ex))]
-        facts: set[str] = set()
-        for n in order:
-            spec = catalog.get(n.agent)
-            if spec is None or not n.enabled:
-                continue
-            missing = [r for r in spec["requires"] if r not in facts]
-            if missing:
-                problems.append(("warning", f"'{n.id}' needs {', '.join(missing)} from an earlier step: it will be skipped"))
-            facts |= set(spec["provides"])
+        problems += _missing_inputs(order, catalog)
         off = [n.id for n in self.nodes if not n.enabled]
         if off:
             problems.append(("info", f"disabled: {', '.join(off)}"))
@@ -177,6 +208,7 @@ class Workflow(BaseModel):
         return problems
 
     def run_order_text(self) -> str:
+        """The run order as one line ("preprocess → triage → ..."), or why there is none."""
         try:
             return " → ".join(n.id + ("" if n.enabled else " (off)") for n in self.order())
         except WorkflowError as ex:

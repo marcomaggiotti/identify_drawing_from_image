@@ -41,6 +41,7 @@ def cer(reference: str, hypothesis: str) -> float:
 
 
 def wer(reference: str, hypothesis: str) -> float:
+    """Word error rate of the hypothesis against the reference (word edit distance / reference words)."""
     a, b = (reference or "").split(), (hypothesis or "").split()
     if not a:
         return 0.0 if not b else 1.0

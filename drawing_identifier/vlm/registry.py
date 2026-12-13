@@ -88,31 +88,39 @@ def parse_spec(spec: str) -> tuple[str, VLMProfile]:
     return f"{raw_provider}:{model}", profile
 
 
+def _is_compatible_server(profile: VLMProfile) -> bool:
+    """An ``openai`` profile pointing at another server than api.openai.com is an OpenAI-compatible one."""
+    return bool(profile.base_url and "api.openai.com" not in profile.base_url)
+
+
+_BACKEND_FACTORIES: dict[str, Callable[[VLMProfile, str | None, Callable | None], VLMBackend]] = {
+    "anthropic": lambda p, n, r: AnthropicBackend(p, n),
+    "openai": lambda p, n, r: OpenAIBackend(p, n, compatible=_is_compatible_server(p)),
+    "openai_compatible": lambda p, n, r: OpenAIBackend(p, n, compatible=True),
+    "gemini": lambda p, n, r: GeminiBackend(p, n),
+    "ollama": lambda p, n, r: OllamaBackend(p, n),
+    "hf": lambda p, n, r: HuggingFaceBackend(p, n),
+    "langchain": lambda p, n, r: LangChainBackend(p, n),
+    "mock": lambda p, n, r: MockBackend(p, n, responder=r),
+}
+
+
 def build_backend(profile: VLMProfile, name: str | None = None, responder: Callable | None = None) -> VLMBackend:
+    """The backend for a profile's provider (aliases such as ``claude`` or ``google`` accepted).
+
+    ``responder`` scripts the answers of the ``mock`` provider (tests and demos)."""
     provider = PROVIDER_ALIASES.get(profile.provider.lower(), profile.provider.lower())
-    if provider == "anthropic":
-        return AnthropicBackend(profile, name)
-    if provider == "openai":
-        return OpenAIBackend(profile, name, compatible=bool(profile.base_url and "api.openai.com" not in profile.base_url))
-    if provider == "openai_compatible":
-        return OpenAIBackend(profile, name, compatible=True)
-    if provider == "gemini":
-        return GeminiBackend(profile, name)
-    if provider == "ollama":
-        return OllamaBackend(profile, name)
-    if provider == "hf":
-        return HuggingFaceBackend(profile, name)
-    if provider == "langchain":
-        return LangChainBackend(profile, name)
-    if provider == "mock":
-        return MockBackend(profile, name, responder=responder)
-    raise ValueError(f"unknown provider {profile.provider!r}")
+    factory = _BACKEND_FACTORIES.get(provider)
+    if factory is None:
+        raise ValueError(f"unknown provider {profile.provider!r}")
+    return factory(profile, name, responder)
 
 
 class VLMRegistry:
     """Resolves which backend each agent should use and caches instances."""
 
     def __init__(self, config: AppConfig, overrides: dict[str, VLMBackend] | None = None):
+        """Choose backends from ``config``; ``overrides`` force some (agent name or "*" -> backend)."""
         self.config = config
         self._cache: dict[str, VLMBackend | None] = {}
         self._overrides = dict(overrides or {})  # agent name or "*" -> backend instance
@@ -155,6 +163,7 @@ class VLMRegistry:
         return list(self._available)
 
     def _resolve_auto(self) -> str | None:
+        """The profile ``auto`` stands for: the first available one, decided once."""
         if self._auto is not False:
             return self._auto  # type: ignore[return-value]
         avail = self.available_auto()
@@ -167,6 +176,7 @@ class VLMRegistry:
         return chosen
 
     def get(self, selector: str | None) -> VLMBackend | None:
+        """The backend for a profile name or a spec like ``ollama:qwen2.5vl:7b`` (one instance each)."""
         name = self.resolve_name(selector)
         if name is None:
             return None
@@ -181,6 +191,7 @@ class VLMRegistry:
         return backend
 
     def for_agent(self, agent: str) -> VLMBackend | None:
+        """The backend an agent uses: a forced one, else the one the config gives that agent."""
         if agent in self._overrides:
             return self._overrides[agent]
         if "*" in self._overrides:
@@ -188,6 +199,7 @@ class VLMRegistry:
         return self.get(self.config.vlm_for(agent))
 
     def describe(self) -> list[dict[str, str]]:
+        """One row per configured profile, with whether it can be used now and why not."""
         rows = []
         for name, prof in self.config.vlms.items():
             ok, why = build_backend(prof, name).is_available()

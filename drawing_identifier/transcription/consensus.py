@@ -44,6 +44,8 @@ def rank_engines(engines: list[Transcriber]) -> list[Transcriber]:
 
 @dataclass
 class Vote:
+    """One engine's reading of one segment, with what it costs and how much it counts."""
+
     engine_id: str
     label: str
     tier: int
@@ -59,15 +61,34 @@ class Vote:
 
     @property
     def family(self) -> str:
+        """The engine family (its modes count as one witness)."""
         return family_of(self.engine_id)
 
+    def to_dict(self) -> dict[str, Any]:
+        """The vote as plain JSON-ready data."""
+        return {
+            "engine": self.engine_id,
+            "tier": self.tier,
+            "local": self.local,
+            "weight": self.weight,
+            "variant": self.variant,
+            "text": self.text,
+            "confidence": self.confidence,
+            "agrees": self.agrees,
+            "seconds": self.seconds,
+            "error": self.error,
+        }
+
     def score(self) -> float:
+        """The vote's weight, scaled by the engine's confidence (0.7 when it gives none)."""
         c = 0.7 if self.confidence is None else self.confidence
         return self.weight * (0.5 + 0.5 * c)
 
 
 @dataclass
 class ConsensusResult:
+    """The decision on one segment, every vote behind it, and what the cascade spent."""
+
     text: str = ""
     status: str = "no_answer"  # consensus | best_effort | no_answer
     agreement: float = 0.0  # weighted share of the votes behind ``text``
@@ -80,6 +101,7 @@ class ConsensusResult:
 
     @property
     def calls(self) -> int:
+        """Engine calls made for this segment."""
         return len(self.votes)
 
     @property
@@ -89,9 +111,11 @@ class ConsensusResult:
 
     @property
     def remote_calls(self) -> int:
+        """Calls that left the computer."""
         return sum(1 for v in self.votes if not v.local)
 
     def summary(self) -> str:
+        """One line on the decision and its cost."""
         tiers = ", ".join(TIER_NAMES[t] for t in self.tiers_run) or "none"
         return (
             f"{self.status}: {self.text!r} (agreement {self.agreement:.0%}, {self.independent} independent engine(s) agree; "
@@ -99,6 +123,7 @@ class ConsensusResult:
         )
 
     def to_dict(self) -> dict[str, Any]:
+        """The result as plain JSON-ready data, one entry per vote."""
         return {
             "text": self.text,
             "status": self.status,
@@ -110,21 +135,7 @@ class ConsensusResult:
             "calls": self.calls,
             "remote_calls": self.remote_calls,
             "seconds": round(self.seconds, 3),
-            "votes": [
-                {
-                    "engine": v.engine_id,
-                    "tier": v.tier,
-                    "local": v.local,
-                    "weight": v.weight,
-                    "variant": v.variant,
-                    "text": v.text,
-                    "confidence": v.confidence,
-                    "agrees": v.agrees,
-                    "seconds": v.seconds,
-                    "error": v.error,
-                }
-                for v in self.votes
-            ],
+            "votes": [v.to_dict() for v in self.votes],
         }
 
 
@@ -189,33 +200,60 @@ def decide(votes: list[Vote], params: ConsensusConfig) -> tuple[str, str, float,
         return "", "no_answer", 0.0, [], False
     fam = _family_votes(valid, cs)
     fam.sort(key=lambda v: -v.score())
+    clusters = _clusters(fam, params)
+    total = sum(v.score() for v in fam)
+    best = max(clusters, key=lambda c: (_score(c), len(c)))
+    share = _score(best) / total if total else 0.0
+    text = _spelling(best)
+    best_fams = {v.family for v in best}
+    supporters = _supporters(valid, best_fams, text, params)
+    crossed = _crossed_out(valid, supporters)
+    status = "consensus" if (len(best_fams) >= params.min_agree and share >= params.agreement) else "best_effort"
+    return text, status, share, supporters, crossed
+
+
+def _clusters(votes: list[Vote], params: ConsensusConfig) -> list[list[Vote]]:
+    """Votes grouped by similar text; each vote joins the first cluster whose leader it resembles."""
     clusters: list[list[Vote]] = []
-    for v in fam:
+    for v in votes:
         for c in clusters:
-            if similarity(c[0].text, v.text, cs) >= params.similarity:
+            if similarity(c[0].text, v.text, params.case_sensitive) >= params.similarity:
                 c.append(v)
                 break
         else:
             clusters.append([v])
-    total = sum(v.score() for v in fam)
-    best = max(clusters, key=lambda c: (sum(v.score() for v in c), len(c)))
-    share = sum(v.score() for v in best) / total if total else 0.0
-    # final spelling: the strongest engine of the winning cluster, or a word-level vote
-    # when three or more independent engines back it (they correct each other's slips)
-    winner = max(best, key=lambda v: (v.weight, v.confidence or 0.0))
-    text = winner.text
-    if len(best) >= 3:
+    return clusters
+
+
+def _score(cluster: list[Vote]) -> float:
+    """The total score of a cluster's votes."""
+    return sum(v.score() for v in cluster)
+
+
+FUSE_MIN_ENGINES = 3  # this many agreeing engines correct each other's slips word by word
+
+
+def _spelling(best: list[Vote]) -> str:
+    """The winning cluster's final spelling: its strongest engine's, or a word-level vote of three or more."""
+    text = max(best, key=lambda v: (v.weight, v.confidence or 0.0)).text
+    if len(best) >= FUSE_MIN_ENGINES:
         text = fuse_words([(v.text, v.score()) for v in best]) or text
-    best_fams = {v.family for v in best}
+    return text
+
+
+def _supporters(valid: list[Vote], best_fams: set[str], text: str, params: ConsensusConfig) -> list[str]:
+    """Engines behind the answer: those of a winning family, or whose reading resembles it."""
     supporters: list[str] = []
     for v in valid:
-        if (v.family in best_fams or similarity(v.text, text, cs) >= params.similarity) and v.engine_id not in supporters:
+        if (v.family in best_fams or similarity(v.text, text, params.case_sensitive) >= params.similarity) and v.engine_id not in supporters:
             supporters.append(v.engine_id)
-    crossed = sum(v.weight for v in valid if v.crossed_out and v.engine_id in supporters) > 0.5 * sum(
-        v.weight for v in valid if v.engine_id in supporters
-    )
-    status = "consensus" if (len(best_fams) >= params.min_agree and share >= params.agreement) else "best_effort"
-    return text, status, share, supporters, crossed
+    return supporters
+
+
+def _crossed_out(valid: list[Vote], supporters: list[str]) -> bool:
+    """Crossed out when supporters holding more than half of their weight say so."""
+    backing = [v for v in valid if v.engine_id in supporters]
+    return sum(v.weight for v in backing if v.crossed_out) > 0.5 * sum(v.weight for v in backing)
 
 
 def plan(engines: list[Transcriber], params: ConsensusConfig) -> list[list[Transcriber]]:
@@ -233,59 +271,66 @@ def plan(engines: list[Transcriber], params: ConsensusConfig) -> list[list[Trans
 
 
 class ConsensusCascade:
+    """Runs the engines tier by tier, sending up only the segments the cheaper tiers disagree on."""
+
     def __init__(self, engines: list[Transcriber], params: ConsensusConfig | None = None, workers: int = 4):
+        """Plan the escalation steps for ``engines``; engines of one step run ``workers`` at a time."""
         self.engines = engines
         self.params = params or ConsensusConfig()
         self.workers = max(1, workers)
         self.steps = plan(engines, self.params)
 
     def describe(self) -> list[str]:
+        """One line per step: its tier and engines."""
         return [f"step {i + 1} [{TIER_NAMES[s[0].tier]}]: " + ", ".join(e.id for e in s) for i, s in enumerate(self.steps)]
 
     def run(self, image: np.ndarray) -> ConsensusResult:
+        """The decision on one segment."""
         return self.run_batch({"segment": image})["segment"]
 
     def run_batch(self, images: dict[str, np.ndarray]) -> dict[str, ConsensusResult]:
+        """Decisions on many segments; after each step, segments with a consensus stop escalating."""
         t0 = time.time()
         variants = {k: make_variants(v) for k, v in images.items()}
         results = {k: ConsensusResult() for k in images}
         pending = set(images)
         for step in self.steps:
-            if not pending:
-                for k in images:
-                    results[k].skipped.extend(e.id for e in step)
-                continue
-            ids = sorted(pending)
-
-            def run_engine(e: Transcriber) -> tuple[Transcriber, dict[str, Reading]]:
-                t0 = time.time()
-                progress.emit("engine_start", engine=e.label, crops=len(ids))
-                try:
-                    return e, e.read_batch({k: variants[k][e.preferred_variant] for k in ids})
-                finally:
-                    progress.emit("engine_end", engine=e.label, seconds=time.time() - t0)
-
-            with ThreadPoolExecutor(max_workers=min(self.workers, len(step))) as ex:
-                outs = list(ex.map(progress.in_context(run_engine), step))
-            for e, readings in outs:
-                for k in ids:
-                    r = readings.get(k) or Reading(error="no answer")
-                    results[k].votes.append(
-                        Vote(e.id, e.label, e.tier, e.local, e.weight, r.text, r.confidence, r.crossed_out, r.seconds, r.error, e.preferred_variant)
-                    )
             for k in images:
                 if k not in pending:
                     results[k].skipped.extend(e.id for e in step)
+            if not pending:
+                continue
+            ids = sorted(pending)
+            self._run_step(step, ids, variants, results)
             for k in ids:
-                res = results[k]
-                if step[0].tier not in res.tiers_run:
-                    res.tiers_run.append(step[0].tier)
-                text, status, share, sup, crossed = decide(res.votes, self.params)
-                if status == "consensus":
+                if step[0].tier not in results[k].tiers_run:
+                    results[k].tiers_run.append(step[0].tier)
+                if decide(results[k].votes, self.params)[1] == "consensus":
                     pending.discard(k)
-        for k, res in results.items():
+        for res in results.values():
             res.text, res.status, res.agreement, res.supporters, res.crossed_out = decide(res.votes, self.params)
             for v in res.votes:
                 v.agrees = v.engine_id in res.supporters
             res.seconds = time.time() - t0
         return results
+
+    def _run_step(self, step: list[Transcriber], ids: list[str], variants: dict, results: dict[str, ConsensusResult]) -> None:
+        """Run one step's engines in parallel on the pending segments and add their votes."""
+
+        def run_engine(e: Transcriber) -> tuple[Transcriber, dict[str, Reading]]:
+            """One engine on every pending segment, in the image variant it prefers."""
+            t0 = time.time()
+            progress.emit("engine_start", engine=e.label, crops=len(ids))
+            try:
+                return e, e.read_batch({k: variants[k][e.preferred_variant] for k in ids})
+            finally:
+                progress.emit("engine_end", engine=e.label, seconds=time.time() - t0)
+
+        with ThreadPoolExecutor(max_workers=min(self.workers, len(step))) as ex:
+            outs = list(ex.map(progress.in_context(run_engine), step))
+        for e, readings in outs:
+            for k in ids:
+                r = readings.get(k) or Reading(error="no answer")
+                results[k].votes.append(
+                    Vote(e.id, e.label, e.tier, e.local, e.weight, r.text, r.confidence, r.crossed_out, r.seconds, r.error, e.preferred_variant)
+                )

@@ -36,7 +36,11 @@ class VLMResponse:
     raw: Any = None
 
 
+JSON_REMINDER = "\n\nYour previous answer was not valid JSON. Reply with ONLY the JSON value, no prose."
+
+
 def to_pil(img: ImageLike) -> Image.Image:
+    """An RGB PIL image from a PIL image or a numpy array (grey, or BGR as OpenCV gives)."""
     if isinstance(img, Image.Image):
         return img.convert("RGB")
     arr = np.asarray(img)
@@ -185,6 +189,7 @@ class VLMBackend(ABC):
         return max(1, int(self.profile.max_images_per_call))
 
     def api_key(self, default_env: str | None = None) -> str | None:
+        """The profile's API key, or the one in its (or the provider's default) environment variable."""
         if self.profile.api_key:
             return self.profile.api_key
         env = self.profile.api_key_env or default_env
@@ -223,6 +228,7 @@ class VLMBackend(ABC):
         max_tokens: int | None = None,
         json_mode: bool = False,
     ) -> VLMResponse:
+        """Ask the model about the images; counts the call and reports progress while it waits."""
         pil = self.prepare_images(images)
         if len(pil) > self.max_images_per_call:
             raise VLMError(f"{self.name} accepts at most {self.max_images_per_call} images per call")
@@ -248,15 +254,11 @@ class VLMBackend(ABC):
         max_tokens: int | None = None,
         retries: int = 1,
     ) -> Any:
+        """Ask for JSON and parse it; an answer that is not JSON is asked for again ``retries`` times."""
         last_err: Exception | None = None
         text = ""
         for attempt in range(retries + 1):
-            p = prompt
-            if attempt > 0:
-                p = (
-                    prompt
-                    + "\n\nYour previous answer was not valid JSON. Reply with ONLY the JSON value, no prose."
-                )
+            p = prompt if attempt == 0 else prompt + JSON_REMINDER
             resp = self.generate(p, images, system=system, max_tokens=max_tokens, json_mode=True)
             text = resp.text
             try:

@@ -124,6 +124,17 @@ class OpenAIBackend(VLMBackend):
         return self._client
 
     def _generate(self, prompt, images, system, max_tokens, json_mode):
+        """One chat completion with the images attached; JSON mode when the server supports it."""
+        kwargs = self._request(prompt, images, system, max_tokens, json_mode)
+        resp = self._create(kwargs)
+        text = resp.choices[0].message.content or ""
+        usage = {}
+        if getattr(resp, "usage", None) is not None:
+            usage = {"input_tokens": resp.usage.prompt_tokens, "output_tokens": resp.usage.completion_tokens}
+        return VLMResponse(text=text, usage=usage, raw=resp)
+
+    def _request(self, prompt, images, system, max_tokens, json_mode) -> dict[str, Any]:
+        """The ``chat.completions.create`` arguments: messages, token limit, temperature, JSON mode."""
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
         for im in images:
             data, media = encode_image(im)
@@ -133,8 +144,7 @@ class OpenAIBackend(VLMBackend):
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": content})
         kwargs: dict[str, Any] = {"model": self.profile.model, "messages": messages}
-        reasoning = not self.compatible and self.profile.model.startswith(("gpt-5", "o1", "o3", "o4"))
-        if reasoning:
+        if self._is_reasoning_model():
             # hidden reasoning tokens count against max_completion_tokens: keep effort low and leave headroom
             kwargs["reasoning_effort"] = self.profile.extra.get("reasoning_effort", "minimal")
             max_tokens = max(max_tokens, int(self.profile.extra.get("min_completion_tokens", 4096)))
@@ -145,21 +155,22 @@ class OpenAIBackend(VLMBackend):
         if json_mode and self.profile.extra.get("json_mode", True) and not self._no_json_mode:
             kwargs["response_format"] = {"type": "json_object"}
         kwargs.update(self.profile.extra.get("request", {}))
+        return kwargs
+
+    def _is_reasoning_model(self) -> bool:
+        """OpenAI's reasoning models (gpt-5, o1, o3, o4), which spend hidden tokens thinking."""
+        return not self.compatible and self.profile.model.startswith(("gpt-5", "o1", "o3", "o4"))
+
+    def _create(self, kwargs: dict[str, Any]):
+        """Send the request; a server that rejects JSON mode is asked again without it (and remembered)."""
         try:
-            resp = self._get_client().chat.completions.create(**kwargs)
+            return self._get_client().chat.completions.create(**kwargs)
         except Exception as e:
-            # some compatible servers reject response_format=json_object: retry once without it
             if "response_format" in kwargs and "response_format" in str(e):
                 self._no_json_mode = True
                 kwargs.pop("response_format")
-                resp = self._get_client().chat.completions.create(**kwargs)
-            else:
-                raise
-        text = resp.choices[0].message.content or ""
-        usage = {}
-        if getattr(resp, "usage", None) is not None:
-            usage = {"input_tokens": resp.usage.prompt_tokens, "output_tokens": resp.usage.completion_tokens}
-        return VLMResponse(text=text, usage=usage, raw=resp)
+                return self._get_client().chat.completions.create(**kwargs)
+            raise
 
 
 # --------------------------------------------------------------------------- Gemini
@@ -171,6 +182,7 @@ class GeminiBackend(VLMBackend):
         self._client = None
 
     def _key(self) -> str | None:
+        """The Gemini API key ($GEMINI_API_KEY, or $GOOGLE_API_KEY)."""
         import os
 
         return self.api_key("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
@@ -322,12 +334,14 @@ class HuggingFaceBackend(VLMBackend):
         return {"disable_compile": True} if hasattr(GenerationConfig(), "disable_compile") else {}
 
     def _compiles(self) -> bool:
+        """Whether the model may be compiled: ``extra.compile`` when set, else only with Triton installed."""
         if getattr(self, "_eager", False):
             return False
         want = self.profile.extra.get("compile")
         return triton_available() if want is None else bool(want)
 
     def _load(self):
+        """Load the processor and the model once, with the profile's LoRA adapter when it names one."""
         if self._model is not None:
             return
         try:
@@ -344,13 +358,7 @@ class HuggingFaceBackend(VLMBackend):
             transformers, "AutoModelForVision2Seq"
         )
         log.info("loading %s (this can take a while)", self.profile.model)
-        if not self._compiles():
-            disable_torch_compile()  # any torch.compile on the way (a model's own code, a library) runs uncompiled
-        if not has_gpu():
-            log.warning(
-                "%s runs on the CPU: expect minutes per answer. Ollama (qwen2.5vl:3b) is much faster on a CPU.",
-                self.profile.model,
-            )
+        self._prepare_runtime()
         self._processor = AutoProcessor.from_pretrained(self.profile.model, trust_remote_code=trc)
         self._model = model_cls.from_pretrained(
             self.profile.model, torch_dtype=dtype, device_map=ex.get("device_map", "auto"), trust_remote_code=trc
@@ -361,7 +369,18 @@ class HuggingFaceBackend(VLMBackend):
             self._model = PeftModel.from_pretrained(self._model, ex["adapter_path"])
         self._model.eval()
 
+    def _prepare_runtime(self) -> None:
+        """Switch compilation off when it cannot work, and warn when the model will run on the CPU."""
+        if not self._compiles():
+            disable_torch_compile()  # any torch.compile on the way (a model's own code, a library) runs uncompiled
+        if not has_gpu():
+            log.warning(
+                "%s runs on the CPU: expect minutes per answer. Ollama (qwen2.5vl:3b) is much faster on a CPU.",
+                self.profile.model,
+            )
+
     def _generate(self, prompt, images, system, max_tokens, json_mode):
+        """Generate; when something still asks for the missing Triton compiler, run uncompiled and retry once."""
         try:
             return self._generate_once(prompt, images, system, max_tokens)
         except Exception as e:
@@ -375,6 +394,7 @@ class HuggingFaceBackend(VLMBackend):
             return self._generate_once(prompt, images, system, max_tokens)
 
     def _generate_once(self, prompt, images, system, max_tokens):
+        """One greedy generation from the chat template with the images; only the new tokens are decoded."""
         import torch
 
         self._load()
@@ -427,6 +447,7 @@ class LangChainBackend(VLMBackend):
         return True, "ok"
 
     def _get_chat(self):
+        """The LangChain chat model, built once from the profile."""
         if self._chat is None:
             from langchain.chat_models import init_chat_model
 

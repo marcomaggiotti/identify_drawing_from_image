@@ -41,6 +41,7 @@ def save_correction(dataset_dir: str | Path, crop_bgr: np.ndarray, text: str, me
 
 
 def load_manifest(dataset_dir: str | Path) -> list[dict]:
+    """The saved corrections of an OCR dataset (one JSON object per line); empty when there are none."""
     p = Path(dataset_dir) / "manifest.jsonl"
     if not p.exists():
         return []
@@ -48,6 +49,7 @@ def load_manifest(dataset_dir: str | Path) -> list[dict]:
 
 
 def write_manifest(dataset_dir: str | Path, rows: list[dict]) -> None:
+    """Write the corrections manifest, one JSON object per line."""
     p = Path(dataset_dir) / "manifest.jsonl"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
