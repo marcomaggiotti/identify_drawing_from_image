@@ -77,6 +77,7 @@ class TextConfig(BaseModel):
     regions: str = "morph"  # morph (ink grouping) | craft (CRAFT word detector, needs easyocr)
     near_scale: float = 2.5
     ocr: str = "vlm"  # vlm | consensus | tesseract | easyocr | trocr | <engine id> | none
+    scope: str = "diagrams"  # diagrams: read only the text in the diagrams (the VLM sees each diagram's crop) | page: the prose too
     batch_size: int = 6
     crop_pad: int = 6
     max_items: int = 150
@@ -115,6 +116,7 @@ class DiagramsConfig(ToggleConfig):
 
 class AnalystConfig(ToggleConfig):
     compare: str = "all"  # with default_vlm auto: also read the page with the other available VLMs (all | local | none)
+    max_diagrams: int = 12  # with text.scope diagrams: crops sent to each VLM at most (the largest diagrams first)
 
 
 class VerifierConfig(BaseModel):

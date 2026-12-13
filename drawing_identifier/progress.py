@@ -6,7 +6,8 @@ analyses running at once in the UI (two browser tabs) each see only their own ev
 Thread pools must start their jobs with :func:`in_context` to carry the listener along.
 
 Events: ``plan(total)``, ``agent_start(agent)``, ``agent_end(agent, seconds)``,
-``vlm_start(model)``, ``vlm_end(model, seconds, ok)``, ``engine_start(engine)``, ``engine_end(engine, seconds)``.
+``vlm_start(model)``, ``vlm_end(model, seconds, ok)``, ``engine_start(engine)``, ``engine_end(engine, seconds)``,
+``detail(text)`` (what the running agent is on, e.g. the diagram a VLM is reading).
 """
 
 from __future__ import annotations

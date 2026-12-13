@@ -256,7 +256,12 @@ def agent_catalog() -> dict[str, dict]:
 
 
 def default_workflow() -> Workflow:
-    """The built-in analysis, as a graph: the three perception steps fan out after triage."""
+    """The built-in analysis, as a graph: the three perception steps fan out after triage.
+
+    The diagrams are found right after the first topology, before anything reads handwriting: with
+    ``text.scope: diagrams`` the VLM analyst and the text reader read only what lies in them. The
+    list is refreshed once more at the end (the ids change when the graph is renumbered).
+    """
     col, row = 175, 95
     # two lanes, like the workflow figure: perception on top, reasoning and logic below
     spec = [
@@ -266,6 +271,7 @@ def default_workflow() -> Workflow:
         ("connections", "connections", 3, 1),
         ("text_layout", "text_layout", 4, 2),
         ("topology", "topology", 5, 1),
+        ("diagrams", "diagrams", 5, 2.45),
         ("vlm_analyst", "vlm_analyst", 0, 3.9),
         ("topology_2", "topology", 1, 3.9),
         ("text_reader", "text_reader", 2, 3.9),
@@ -273,7 +279,6 @@ def default_workflow() -> Workflow:
         ("verifier", "verifier", 4, 3.9),
         ("eg", "eg", 5, 3.9),
         ("text_blocks", "text_blocks", 5, 4.9),
-        ("diagrams", "diagrams", 4, 4.9),
     ]
     nodes = [WorkflowNode(id=i, agent=a, x=30 + c * col, y=30 + r * row) for i, a, c, r in spec]
     edges = [
@@ -282,13 +287,13 @@ def default_workflow() -> Workflow:
         ("shapes", "connections"),  # lines are traced after the outlines are erased
         ("connections", "text_layout"),  # text is the ink left over
         ("text_layout", "topology"),
-        ("topology", "vlm_analyst"),
+        ("topology", "diagrams"),  # the diagrams first: the readers stay on them (text.scope)
+        ("diagrams", "vlm_analyst"),
         ("vlm_analyst", "topology_2"),
         ("topology_2", "text_reader"),
         ("text_reader", "topology_3"),
         ("topology_3", "verifier"),
         ("verifier", "eg"),
         ("verifier", "text_blocks"),
-        ("verifier", "diagrams"),
     ]
     return Workflow(name="default", nodes=nodes, edges=[WorkflowEdge(source=s, target=t) for s, t in edges])

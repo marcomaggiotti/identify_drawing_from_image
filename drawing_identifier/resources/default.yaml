@@ -118,6 +118,9 @@ text:
   regions: morph          # morph | craft (CRAFT word detector via easyocr; better on joined cursive)
   near_scale: 2.5         # "near" distance in text heights
   ocr: vlm                # vlm | consensus | trocr | tesseract | easyocr | none
+  # diagrams: read only the text in the diagrams, and show the VLM each diagram's crop, not the page;
+  # page: read the prose around the diagrams too (slower). Without the diagrams step, the page is read.
+  scope: diagrams
   batch_size: 6           # crops per VLM call (sheet mode for single-image VLMs)
   crop_pad: 6
   max_items: 150          # cap on text regions read per image (shape labels first)
@@ -128,6 +131,7 @@ vlm_analyst:
   # for its reading of the whole picture (shown side by side; only the first one is merged).
   # all | local (skip cloud APIs) | none
   compare: all
+  max_diagrams: 12        # with text.scope: diagrams, crops sent to each VLM at most (largest first)
 
 verifier:
   enabled: true

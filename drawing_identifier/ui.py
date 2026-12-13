@@ -60,7 +60,7 @@ def build_app(config_path: str | None = None):
 class _AnalyseControls(Components):
     """The Analyse tab's left column: the upload, the VLM and detector choices, the options."""
 
-    SETTINGS = ("image", "vlm", "custom", "mode", "detector", "weights", "ocr", "verify", "cut_far", "reach", "crop_diagrams", "save_db")
+    SETTINGS = ("image", "vlm", "custom", "mode", "detector", "weights", "ocr", "read_page", "verify", "cut_far", "reach", "crop_diagrams", "save_db")
 
     def settings(self) -> list:
         """The components whose values the analysis reads, in the handler's argument order."""
@@ -88,6 +88,11 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
     c.detector = gr.Radio(["cv", "cv+spiral", "cv+yolo", "cv+yolo+spiral", "yolo"], value=base_cfg.shapes.detector, label="Shape detector")
     c.weights = gr.Textbox(value=base_cfg.shapes.weights or "", label="Local detector weights")
     c.ocr = gr.Radio(["vlm", "consensus", "tesseract", "easyocr", "trocr", "none"], value=base_cfg.text.ocr, label="Text reading (consensus = local-first cascade)")
+    # text.scope: by default only the text in the diagrams is read (and the VLM sees each diagram's crop)
+    c.read_page = gr.Checkbox(
+        value=base_cfg.text.scope == "page",
+        label="Read the text outside the diagrams too (the prose; slower. Off: only the diagrams' text is read)",
+    )
     c.verify = gr.Checkbox(value=base_cfg.verifier.enabled, label="VLM verification loop")
     c.cut_far = gr.Checkbox(
         value=base_cfg.preprocess.clean_prose,
@@ -140,9 +145,12 @@ def _result_views(gr) -> _ResultViews:
         )
     with gr.Tab("Steps"):
         v.steps = gr.HTML(steps_html([]), js_on_load=STEPS_ZOOM_JS)  # click a picture to zoom
-    with gr.Accordion("VLM interpretation of the whole picture", open=True):
+    with gr.Accordion("VLM interpretation", open=True):
         v.vlm_img = gr.Gallery(label="What each VLM sees", columns=3, height=320, object_fit="contain", visible=False)
-        v.vlm_md = gr.Markdown("Run an analysis to see how each available VLM reads the full drawing (VLM `auto` = every available model).")
+        v.vlm_md = gr.Markdown(
+            "Run an analysis to see how each available VLM reads the diagrams, each crop on its own "
+            "(the whole page with *Read the text outside the diagrams too*; VLM `auto` = every available model)."
+        )
     gr.Markdown("#### Detections")
     v.desc = gr.Markdown()
     with gr.Accordion("Raw result: JSON and Mermaid", open=False):  # long: folded until asked for
@@ -165,6 +173,7 @@ class _AnalyseChoices:
     detector: str
     weights: str
     ocr: str
+    read_page: bool
     verify: bool
     cut_far: bool
     reach: float
@@ -192,7 +201,7 @@ class _AnalyseChoices:
             "preprocess": {"clean_prose": bool(self.cut_far), "clean_reach": float(self.reach)},
             "diagrams": {"enabled": bool(self.crop_diagrams)},
             "shapes": {"detector": self.detector, "weights": self.weights or None},
-            "text": {"ocr": self.ocr},
+            "text": {"ocr": self.ocr, "scope": "page" if self.read_page else "diagrams"},
             "verifier": {"enabled": bool(self.verify)},
             "agent_vlms": {a: c for a, c in zip(AGENT_SLOTS, self.agent_choices) if c and c != DEFAULT},
         }

@@ -134,7 +134,7 @@ def test_auto_asks_every_available_vlm(simple_drawing):
     res = Orchestrator(load_config(overrides=base)).analyze(simple_drawing)
     readings = res.graph.vlm_readings
     assert [r["merged"] for r in readings] == [True, False] and len({r["model"] for r in readings}) == 2
-    assert "2 VLMs read the whole picture" in vlm_markdown(res.graph)
+    assert "2 VLMs read the diagrams" in vlm_markdown(res.graph)  # text.scope diagrams: each crop on its own
     # a model chosen, or compare: none -> only that one
     for over in ({"default_vlm": "m2"}, {"vlm_analyst": {"compare": "none"}}):
         res = Orchestrator(load_config(overrides={**base, **over})).analyze(simple_drawing)
