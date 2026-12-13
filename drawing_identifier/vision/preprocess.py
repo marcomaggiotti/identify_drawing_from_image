@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .geometry import stroke_width
-from .image_utils import (  # noqa: F401  (load_image, rotate, estimate_rotation stay importable from here)
+from .image_utils import (
     ROTATIONS,
     ImagePolisher,
     OrientationParams,
@@ -25,8 +25,18 @@ from .image_utils import (  # noqa: F401  (load_image, rotate, estimate_rotation
     text_direction_ratio,
 )
 
+# the image helpers stay importable from here, where they used to live
+__all__ = [
+    "Preprocessed", "preprocess", "ROTATIONS", "ImagePolisher", "OrientationParams", "PolishParams",
+    "estimate_rotation", "load_image", "rotate", "text_direction_ratio",
+]
+
+
 @dataclass
 class Preprocessed:
+    """The working page: upright image, grey and ink, the pen's widths, and how the page was turned,
+    cropped and scaled from the original scan."""
+
     image: np.ndarray  # BGR working image
     gray: np.ndarray  # background-flattened grey (ink dark)
     ink: np.ndarray  # bool ink mask, rules removed
@@ -42,6 +52,7 @@ class Preprocessed:
 
     @property
     def size(self) -> tuple[int, int]:
+        """(width, height) of the working image."""
         h, w = self.ink.shape
         return w, h
 
@@ -62,11 +73,7 @@ def preprocess(
     ``polish`` sets other :class:`PolishParams` fields, ``orientation`` the :class:`OrientationParams`.
     """
     oh, ow = bgr.shape[:2]
-    if polisher is None:
-        extra = dict(polish or {})
-        if "threshold_range" in extra:
-            extra["threshold_range"] = tuple(float(v) for v in extra["threshold_range"])
-        polisher = ImagePolisher(PolishParams(**{**extra, "max_side": max_side, "crop_page": crop_page, "remove_rules": remove_rules}))
+    polisher = polisher or _polisher(max_side, crop_page, remove_rules, polish)
     if isinstance(orientation, dict):
         orientation = OrientationParams(**orientation)
     pol = polisher.polish(bgr)
@@ -77,11 +84,7 @@ def preprocess(
         if rotation:
             notes.append(f"estimated rotation {rotation} deg (confidence {conf:.2f})")
     if rotation:
-        bgr = rotate(bgr, rotation)
-        gray = rotate(gray, rotation)
-        ink = rotate(ink.astype(np.uint8), rotation).astype(bool)
-        if rules is not None:
-            rules = rotate(rules.astype(np.uint8), rotation).astype(bool)
+        bgr, gray, ink, rules = _rotate_all(rotation, bgr, gray, ink, rules)
     ink = polisher.remove_specks(ink, max(polisher.params.speck_area, int(0.8 * sw * sw)))  # specks relative to the pen
     return Preprocessed(
         image=bgr,
@@ -96,3 +99,20 @@ def preprocess(
         rules=rules,
         notes=notes,
     )
+
+
+def _polisher(max_side: int, crop_page: bool, remove_rules: bool, polish: dict | None) -> ImagePolisher:
+    """A polisher with the three main settings plus any other :class:`PolishParams` fields."""
+    extra = dict(polish or {})
+    if "threshold_range" in extra:
+        extra["threshold_range"] = tuple(float(v) for v in extra["threshold_range"])
+    return ImagePolisher(PolishParams(**{**extra, "max_side": max_side, "crop_page": crop_page, "remove_rules": remove_rules}))
+
+
+def _rotate_all(rotation: int, bgr: np.ndarray, gray: np.ndarray, ink: np.ndarray, rules: np.ndarray | None):
+    """Turn the image, its grey version, the ink and the removed rules by the same quarter turns."""
+    ink = rotate(ink.astype(np.uint8), rotation).astype(bool)
+    if rules is not None:
+        rules = rotate(rules.astype(np.uint8), rotation).astype(bool)
+    return rotate(bgr, rotation), rotate(gray, rotation), ink, rules
+

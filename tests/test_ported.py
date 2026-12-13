@@ -23,7 +23,7 @@ def _page_with_ovals():
 
 # ------------------------------------------------------------------ oval ensemble
 def test_oval_ensemble_finds_drawn_ovals_with_cross_family_agreement():
-    from drawing_identifier.vision.oval_ensemble import AggPolicy, detect_ovals, reward
+    from drawing_identifier.vision.oval_ensemble import detect_ovals, reward
 
     res = detect_ovals(_page_with_ovals())
     strong = [d for d in res.detections if d.agreement >= 3 and len(d.families) == 2]

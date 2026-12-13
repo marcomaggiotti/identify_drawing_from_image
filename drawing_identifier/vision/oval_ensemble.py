@@ -304,6 +304,7 @@ class OvalDetection:
     bsupport: float = 0.0
 
     def polygon(self, n: int = 72, offset=(0.0, 0.0)) -> list[tuple[float, float]]:
+        """The ellipse as ``n`` outline points, shifted by ``offset``."""
         (cx, cy), (MA, ma) = self.center, self.axes
         th = math.radians(self.angle)
         ct, st = math.cos(th), math.sin(th)
@@ -316,6 +317,7 @@ class OvalDetection:
 
 
 def _raster(center, axes, angle, ox, oy, sc, grid):
+    """A filled ellipse on a ``grid`` x ``grid`` raster with origin (ox, oy) and scale ``sc``."""
     m = np.zeros((grid, grid), np.uint8)
     cv2.ellipse(m, (int((center[0] - ox) * sc), int((center[1] - oy) * sc)), (max(1, int(axes[0] / 2 * sc)), max(1, int(axes[1] / 2 * sc))), angle, 0, 360, 255, -1)
     return m > 0
@@ -334,6 +336,7 @@ def ellipse_iou(a, b, grid: int = 64) -> float:
 
 
 def _point_in_ellipse(p, det, scale: float = 1.0) -> bool:
+    """True when the point lies inside the ellipse scaled by ``scale``."""
     th = math.radians(det.angle)
     ct, st = math.cos(th), math.sin(th)
     dx, dy = p[0] - det.center[0], p[1] - det.center[1]
@@ -356,44 +359,69 @@ def boundary_support(center, axes, angle, ink_dil: np.ndarray, n: int = 180) -> 
 
 
 def aggregate(cands: list[Candidate], pol: AggPolicy, ink_dil: np.ndarray | None = None) -> list[OvalDetection]:
-    cands = sorted(cands, key=lambda c: -c.inlier)
+    """Vote: candidates that overlap are one oval; an oval is kept when enough traces agree on it with
+    a good fit, or when one trace fits it very well and the ink confirms its outline. Ovals inside a
+    larger one are marked as not external. Largest first."""
+    detections = [d for d in (_detection(cluster, pol, ink_dil) for cluster in _clusters(cands, pol.overlap_min)) if d is not None]
+    detections.sort(key=lambda d: -d.area)
+    _mark_nested(detections)
+    return detections
+
+
+def _clusters(cands: list[Candidate], overlap_min: float) -> list[list[Candidate]]:
+    """Greedy clustering, best fit first: each candidate joins the first cluster whose leader it overlaps."""
     clusters: list[list[Candidate]] = []
-    for c in cands:
-        for cl in clusters:
-            if ellipse_iou(c, cl[0]) >= pol.overlap_min:
-                cl.append(c)
+    for c in sorted(cands, key=lambda c: -c.inlier):
+        for cluster in clusters:
+            if ellipse_iou(c, cluster[0]) >= overlap_min:
+                cluster.append(c)
                 break
         else:
             clusters.append([c])
-    dets: list[OvalDetection] = []
-    for cl in clusters:
-        traces = sorted({m.trace for m in cl})
-        families = sorted({m.family for m in cl})
-        agree = len(traces)
-        mean_inl = float(np.mean([m.inlier for m in cl]))
-        conf = pol.w_agree * min(1.0, agree / max(pol.agree_sat, 1)) + pol.w_fit * mean_inl + (pol.family_bonus if len(families) > 1 else 0.0)
-        rep = max(cl, key=lambda m: m.inlier)
-        bs = 0.0
-        if ink_dil is not None:
-            # a bridged blob's contours run just outside / inside the stroke; the cluster's median
-            # axes sit on the stroke itself, so take the better of the two
-            med = (float(np.median([m.axes[0] for m in cl])), float(np.median([m.axes[1] for m in cl])))
-            bs = max(boundary_support(rep.center, rep.axes, rep.angle, ink_dil), boundary_support(rep.center, med, rep.angle, ink_dil))
-        consensus_ok = agree >= pol.min_agree and conf >= pol.conf_thr
-        solo_ok = rep.inlier >= pol.solo_inlier and bs >= pol.solo_bsupport
-        if not (consensus_ok or solo_ok):
-            continue
-        if ink_dil is not None and bs < pol.bsupport_min:
-            continue
-        dets.append(OvalDetection(rep.center, rep.axes, rep.angle, rep.area, round(min(conf, 1.0), 3), agree, families, traces, mean_inlier=round(mean_inl, 3), bsupport=round(bs, 3)))
-    dets.sort(key=lambda d: -d.area)
+    return clusters
+
+
+def _detection(cluster: list[Candidate], pol: AggPolicy, ink_dil: np.ndarray | None) -> OvalDetection | None:
+    """The oval a cluster stands for, or None when the vote and the ink do not support it."""
+    traces = sorted({m.trace for m in cluster})
+    families = sorted({m.family for m in cluster})
+    agree = len(traces)
+    mean_inlier = float(np.mean([m.inlier for m in cluster]))
+    confidence = pol.w_agree * min(1.0, agree / max(pol.agree_sat, 1)) + pol.w_fit * mean_inlier + (pol.family_bonus if len(families) > 1 else 0.0)
+    best = max(cluster, key=lambda m: m.inlier)
+    support = _outline_support(cluster, best, ink_dil)
+    by_consensus = agree >= pol.min_agree and confidence >= pol.conf_thr
+    by_one_trace = best.inlier >= pol.solo_inlier and support >= pol.solo_bsupport
+    if not (by_consensus or by_one_trace):
+        return None
+    if ink_dil is not None and support < pol.bsupport_min:
+        return None
+    return OvalDetection(
+        best.center, best.axes, best.angle, best.area, round(min(confidence, 1.0), 3), agree, families, traces,
+        mean_inlier=round(mean_inlier, 3), bsupport=round(support, 3),
+    )
+
+
+def _outline_support(cluster: list[Candidate], best: Candidate, ink_dil: np.ndarray | None) -> float:
+    """How much of the oval's outline lies on ink (0 without an ink mask).
+
+    A bridged blob's contours run just outside / inside the stroke; the cluster's median axes sit on
+    the stroke itself, so the better of the two is taken.
+    """
+    if ink_dil is None:
+        return 0.0
+    median_axes = (float(np.median([m.axes[0] for m in cluster])), float(np.median([m.axes[1] for m in cluster])))
+    return max(boundary_support(best.center, best.axes, best.angle, ink_dil), boundary_support(best.center, median_axes, best.angle, ink_dil))
+
+
+def _mark_nested(detections: list[OvalDetection]) -> None:
+    """Ovals whose centre lies well inside a larger one are not external (detections largest first)."""
     externals: list[OvalDetection] = []
-    for d in dets:
+    for d in detections:
         if any(_point_in_ellipse(d.center, e, scale=0.75) for e in externals):
             d.external = False
         else:
             externals.append(d)
-    return dets
 
 
 # ---------------------------------------------------------------- page level

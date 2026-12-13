@@ -2,7 +2,6 @@
 
 import types
 
-import numpy as np
 
 from drawing_identifier.agents.perception import _ask_vlm_orientation, _upright_choice
 from drawing_identifier.config import VLMProfile
