@@ -18,10 +18,10 @@ from typing import Any
 import numpy as np
 
 from .config import load_config
+from .ui_agent_edit import DEFAULT_VLM as DEFAULT  # one meaning of "(default)" for both tabs
 from .ui_components import Components
 
 AGENT_SLOTS = ["preprocess", "triage", "vlm_analyst", "text_reader", "verifier", "planner"]
-DEFAULT = "(default)"
 
 
 def build_app(config_path: str | None = None):
@@ -46,7 +46,7 @@ def build_app(config_path: str | None = None):
                     views = _result_views(gr)
         build_benchmark_tab(gr, config_path)
         workflow = build_workflow_tab(gr)
-        build_agents_tab(gr, config_path, workflow)
+        build_agents_tab(gr, config_path, workflow, dict(zip(AGENT_SLOTS, controls.agent_dd)))
         build_database_tab(gr, config_path)
         controls.go.click(
             _analysis_handler(gr, config_path),
