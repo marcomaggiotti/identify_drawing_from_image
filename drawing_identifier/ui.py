@@ -22,163 +22,256 @@ DEFAULT = "(default)"
 
 
 def build_app(config_path: str | None = None):
+    """The whole web UI: the Analyse tab, then the Benchmark, Workflow, Agents and Database tabs."""
     try:
         import gradio as gr
     except ImportError as e:  # pragma: no cover - optional dependency
         raise RuntimeError("the UI needs gradio: pip install 'drawing-identifier[ui]'") from e
-    from .agents import Orchestrator
-    from .export.formats import to_mermaid
-    from .vlm import VLMRegistry
+    from .ui_agents import build_agents_tab
+    from .ui_bench import build_benchmark_tab
+    from .ui_database import build_database_tab
+    from .ui_workflow import build_workflow_tab
 
     base_cfg = load_config(config_path)
-    profiles = list(base_cfg.vlms)
-    choices = ["auto", "none"] + profiles + ["custom"]
-
-    def availability():
-        rows = VLMRegistry(base_cfg).describe()
-        return [[r["name"], r["provider"], r["model"], r["available"], r["status"]] for r in rows]
-
-    def nothing(msg: str):
-        return None, msg, "{}", "", gr.update(visible=False), "", None, "", None, steps_html([]), [], DIAGRAMS_HINT
-
-    def run(image, vlm, custom, mode, detector, weights, ocr, verify, cut_far, reach, crop_diagrams, save_db, workflow, *agent_choices, progress=gr.Progress()):
-        if image is None:
-            return nothing("Upload an image first.")
-        try:
-            wf = workflow_for_run(workflow) if mode in ("pipeline", "langgraph") else None
-        except WorkflowError as e:
-            return nothing(f"**The workflow in the Workflow tab is invalid:** {e}")
-        sel = custom.strip() if vlm == "custom" else vlm
-        overrides: dict = {
-            "default_vlm": sel or "auto",
-            "orchestrator": {"mode": mode, "workflow": wf, "step_images": True},
-            "preprocess": {"clean_prose": bool(cut_far), "clean_reach": float(reach)},
-            "diagrams": {"enabled": bool(crop_diagrams)},
-            "shapes": {"detector": detector, "weights": weights or None},
-            "text": {"ocr": ocr},
-            "verifier": {"enabled": bool(verify)},
-            "agent_vlms": {a: c for a, c in zip(AGENT_SLOTS, agent_choices) if c and c != DEFAULT},
-        }
-        cfg = load_config(config_path, overrides)
-        # the uploaded file itself (original bytes and name), so the database keeps the real scan
-        bgr = load_image(image) if isinstance(image, str) else np.asarray(image)[:, :, ::-1].copy()
-        tracker = ProgressTracker(progress, "Analysing")
-        with tracker, listening(tracker):
-            res = Orchestrator(cfg).analyze(bgr, source=Path(image).name if isinstance(image, str) else "upload")
-        overlay = res.overlay()[:, :, ::-1]
-        md = (f"> {res.graph.summary}\n\n" if res.graph.summary else "") + res.description()
-        if save_db:
-            try:
-                from .db import DrawingDB
-
-                db = DrawingDB.open(cfg)
-                f = db.save_analysis(res, image if isinstance(image, str) else bgr)
-                md = f"💾 Saved to the database as **{f.name}** (`{f.id}`): {len(db.diagrams(f.id))} diagram(s), {len(db.zones(f.id))} text zone(s); open it in the **Database** tab.\n\n" + md
-            except Exception as e:  # the analysis result is still shown
-                md = f"⚠️ Not saved to the database: {e}\n\n" + md
-        md += "\n\n**Agent trace**\n\n" + "\n".join(f"{e.step}. `{e.agent}` ({e.seconds:.1f}s): {e.message}" for e in res.graph.trace)
-        vimgs = vlm_overlays(res.context.image[:, :, ::-1], res.graph)
-        text_img = res.text_only()[:, :, ::-1] if res.graph.text_blocks else None
-        return (
-            overlay,
-            md,
-            res.graph.to_json(include_trace=False),
-            to_mermaid(res.graph),
-            gr.update(value=vimgs, visible=bool(vimgs)),
-            vlm_markdown(res.graph),
-            text_img,
-            text_blocks_markdown(res.graph),
-            None if (drawings := res.drawings_only()) is None else drawings[:, :, ::-1],
-            steps_html(res.context.snapshots or [], "The page after every step"),
-            [(img[:, :, ::-1], diagram_caption(d)) for d, img in res.diagram_crops()],
-            diagrams_markdown(res.graph, bool(crop_diagrams)),
-        )
-
-    from .export.steps import ZOOM_JS as STEPS_ZOOM_JS
-    from .export.steps import steps_html
-    from .ui_agents import build_agents_tab
-    from .ui_database import build_database_tab
-    from .vision.image_utils import load_image
-    from .progress import listening
-    from .ui_bench import build_benchmark_tab
-    from .ui_progress import ProgressTracker
-    from .ui_vlm import DIAGRAMS_HINT, diagram_caption, diagrams_markdown, text_blocks_markdown, vlm_markdown, vlm_overlays
-    from .ui_workflow import build_workflow_tab, workflow_for_run
-    from .workflow import WorkflowError
-
     with gr.Blocks(title="Hand drawing identifier") as app:
         gr.Markdown("## Hand drawing identifier\nShapes, how they are nested and connected, and the text inside/near them.")
         with gr.Tab("Analyse"):
             with gr.Row():
                 with gr.Column(scale=1):
-                    # filepath + image_mode None: the uploaded file as it is (name, bytes, colour mode) for the database
-                    image = gr.Image(type="filepath", image_mode=None, label="Drawing", sources=["upload", "clipboard"])  # no webcam
-                    vlm = gr.Dropdown(choices, value=base_cfg.default_vlm if base_cfg.default_vlm in choices else "auto", label="VLM for all agents (auto = every available VLM reads the picture)")
-                    custom = gr.Textbox(label="custom VLM spec", placeholder="ollama:qwen2.5vl:7b  |  openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1")
-                    with gr.Accordion("Per-agent VLM", open=False):
-                        agent_dd = [gr.Dropdown([DEFAULT, "none"] + profiles, value=DEFAULT, label=a) for a in AGENT_SLOTS]
-                    mode = gr.Radio(["pipeline", "langgraph", "planner"], value=base_cfg.orchestrator.mode, label="Orchestration (pipeline / langgraph = the graph in the Workflow tab)")
-                    detector = gr.Radio(["cv", "cv+spiral", "cv+yolo", "cv+yolo+spiral", "yolo"], value=base_cfg.shapes.detector, label="Shape detector")
-                    weights = gr.Textbox(value=base_cfg.shapes.weights or "", label="Local detector weights")
-                    ocr = gr.Radio(["vlm", "consensus", "tesseract", "easyocr", "trocr", "none"], value=base_cfg.text.ocr, label="Text reading (consensus = local-first cascade)")
-                    verify = gr.Checkbox(value=base_cfg.verifier.enabled, label="VLM verification loop")
-                    cut_far = gr.Checkbox(
-                        value=base_cfg.preprocess.clean_prose,
-                        label="Cut out text far from the drawings (find shapes only in the drawings; the cut text is in 'Text only')",
-                    )
-                    crop_diagrams = gr.Checkbox(
-                        value=base_cfg.diagrams.enabled, label="Crop each diagram (shown one by one in the Diagrams tab)"
-                    )
-                    reach = gr.Slider(
-                        0.004, 0.04, value=base_cfg.preprocess.clean_reach, step=0.002,
-                        label="How close text must be to a drawing to stay (x page diagonal; larger keeps more words)",
-                    )
-                    save_db = gr.Checkbox(
-                        value=base_cfg.database.save_analyses,
-                        label="Save to the drawings database (file, diagrams, text zones; see the Database tab)",
-                    )
-                    go = gr.Button("Analyse", variant="primary")
-                    with gr.Accordion("VLM availability", open=False):
-                        gr.Dataframe(availability(), headers=["profile", "provider", "model", "available", "status"], interactive=False)
+                    controls = _analyse_controls(gr, base_cfg)
                 with gr.Column(scale=2):
-                    with gr.Tab("Detections"):
-                        overlay = gr.Image(label="Detections (all agents, fused)")
-                    with gr.Tab("Text only"):
-                        text_img = gr.Image(label="Only the parts of the page that are text, cut out (no drawings)", interactive=False)
-                        text_md = gr.Markdown("Run an analysis to see the text-only parts of the page.")
-                    with gr.Tab("Diagrams"):
-                        diagrams_gal = gr.Gallery(label="Each diagram on the page, cropped", columns=2, height="auto", object_fit="contain")
-                        diagrams_md = gr.Markdown(DIAGRAMS_HINT)
-                    with gr.Tab("Drawings only"):
-                        drawings_img = gr.Image(
-                            label="The page without the text far from the drawings (tick 'Cut out text far from the drawings')",
-                            interactive=False,
-                        )
-                    with gr.Tab("Steps"):
-                        steps = gr.HTML(steps_html([]), js_on_load=STEPS_ZOOM_JS)  # click a picture to zoom
-                    with gr.Accordion("VLM interpretation of the whole picture", open=True):
-                        vlm_img = gr.Gallery(label="What each VLM sees", columns=3, height=320, object_fit="contain", visible=False)
-                        vlm_md = gr.Markdown("Run an analysis to see how each available VLM reads the full drawing (VLM `auto` = every available model).")
-                    gr.Markdown("#### Detections")
-                    desc = gr.Markdown()
-                    with gr.Tab("JSON"):
-                        js = gr.Code(language="json")
-                    with gr.Tab("Mermaid"):
-                        mm = gr.Code()
+                    views = _result_views(gr)
         build_benchmark_tab(gr, config_path)
         workflow = build_workflow_tab(gr)
         build_agents_tab(gr, config_path, workflow)
         build_database_tab(gr, config_path)
-        go.click(
-            run,
-            [image, vlm, custom, mode, detector, weights, ocr, verify, cut_far, reach, crop_diagrams, save_db, workflow, *agent_dd],
-            [overlay, desc, js, mm, vlm_img, vlm_md, text_img, text_md, drawings_img, steps, diagrams_gal, diagrams_md],
-            show_progress_on=[overlay, text_img],
+        controls.go.click(
+            _analysis_handler(gr, config_path),
+            [*controls.settings(), workflow, *controls.agent_dd],
+            views.outputs(),
+            show_progress_on=[views.overlay, views.text_img],
         )
     return app
 
 
+class _Components:
+    """A bag of Gradio components, reachable by name (``c.image``, ``c.go``...)."""
+
+    def __init__(self, **components):
+        """Keep the components under their names."""
+        self.__dict__.update(components)
+
+
+class _AnalyseControls(_Components):
+    """The Analyse tab's left column: the upload, the VLM and detector choices, the options."""
+
+    SETTINGS = ("image", "vlm", "custom", "mode", "detector", "weights", "ocr", "verify", "cut_far", "reach", "crop_diagrams", "save_db")
+
+    def settings(self) -> list:
+        """The components whose values the analysis reads, in the handler's argument order."""
+        return [getattr(self, n) for n in self.SETTINGS]
+
+
+def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
+    """Lay out the Analyse tab's controls, set to the config's values."""
+    from .vlm import VLMRegistry
+
+    profiles = list(base_cfg.vlms)
+    choices = ["auto", "none"] + profiles + ["custom"]
+    c = _AnalyseControls(
+        # filepath + image_mode None: the uploaded file as it is (name, bytes, colour mode) for the database
+        image=gr.Image(type="filepath", image_mode=None, label="Drawing", sources=["upload", "clipboard"]),  # no webcam
+        vlm=gr.Dropdown(choices, value=base_cfg.default_vlm if base_cfg.default_vlm in choices else "auto", label="VLM for all agents (auto = every available VLM reads the picture)"),
+        custom=gr.Textbox(label="custom VLM spec", placeholder="ollama:qwen2.5vl:7b  |  openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1"),
+    )
+    with gr.Accordion("Per-agent VLM", open=False):
+        c.agent_dd = [gr.Dropdown([DEFAULT, "none"] + profiles, value=DEFAULT, label=a) for a in AGENT_SLOTS]
+    c.mode = gr.Radio(["pipeline", "langgraph", "planner"], value=base_cfg.orchestrator.mode, label="Orchestration (pipeline / langgraph = the graph in the Workflow tab)")
+    c.detector = gr.Radio(["cv", "cv+spiral", "cv+yolo", "cv+yolo+spiral", "yolo"], value=base_cfg.shapes.detector, label="Shape detector")
+    c.weights = gr.Textbox(value=base_cfg.shapes.weights or "", label="Local detector weights")
+    c.ocr = gr.Radio(["vlm", "consensus", "tesseract", "easyocr", "trocr", "none"], value=base_cfg.text.ocr, label="Text reading (consensus = local-first cascade)")
+    c.verify = gr.Checkbox(value=base_cfg.verifier.enabled, label="VLM verification loop")
+    c.cut_far = gr.Checkbox(
+        value=base_cfg.preprocess.clean_prose,
+        label="Cut out text far from the drawings (find shapes only in the drawings; the cut text is in 'Text only')",
+    )
+    c.crop_diagrams = gr.Checkbox(value=base_cfg.diagrams.enabled, label="Crop each diagram (shown one by one in the Diagrams tab)")
+    c.reach = gr.Slider(
+        0.004, 0.04, value=base_cfg.preprocess.clean_reach, step=0.002,
+        label="How close text must be to a drawing to stay (x page diagonal; larger keeps more words)",
+    )
+    c.save_db = gr.Checkbox(
+        value=base_cfg.database.save_analyses,
+        label="Save to the drawings database (file, diagrams, text zones; see the Database tab)",
+    )
+    c.go = gr.Button("Analyse", variant="primary")
+    with gr.Accordion("VLM availability", open=False):
+        rows = [[r["name"], r["provider"], r["model"], r["available"], r["status"]] for r in VLMRegistry(base_cfg).describe()]
+        gr.Dataframe(rows, headers=["profile", "provider", "model", "available", "status"], interactive=False)
+    return c
+
+
+class _ResultViews(_Components):
+    """The Analyse tab's right column: one view per kind of result."""
+
+    OUTPUTS = ("overlay", "desc", "js", "mm", "vlm_img", "vlm_md", "text_img", "text_md", "drawings_img", "steps", "diagrams_gal", "diagrams_md")
+
+    def outputs(self) -> list:
+        """The views in the order the analysis handler returns their values."""
+        return [getattr(self, n) for n in self.OUTPUTS]
+
+
+def _result_views(gr) -> _ResultViews:
+    """Lay out the result tabs (detections, text only, diagrams, drawings only, steps) and panels."""
+    from .export.steps import ZOOM_JS as STEPS_ZOOM_JS
+    from .export.steps import steps_html
+    from .ui_vlm import DIAGRAMS_HINT
+
+    v = _ResultViews()
+    with gr.Tab("Detections"):
+        v.overlay = gr.Image(label="Detections (all agents, fused)")
+    with gr.Tab("Text only"):
+        v.text_img = gr.Image(label="Only the parts of the page that are text, cut out (no drawings)", interactive=False)
+        v.text_md = gr.Markdown("Run an analysis to see the text-only parts of the page.")
+    with gr.Tab("Diagrams"):
+        v.diagrams_gal = gr.Gallery(label="Each diagram on the page, cropped", columns=2, height="auto", object_fit="contain")
+        v.diagrams_md = gr.Markdown(DIAGRAMS_HINT)
+    with gr.Tab("Drawings only"):
+        v.drawings_img = gr.Image(
+            label="The page without the text far from the drawings (tick 'Cut out text far from the drawings')",
+            interactive=False,
+        )
+    with gr.Tab("Steps"):
+        v.steps = gr.HTML(steps_html([]), js_on_load=STEPS_ZOOM_JS)  # click a picture to zoom
+    with gr.Accordion("VLM interpretation of the whole picture", open=True):
+        v.vlm_img = gr.Gallery(label="What each VLM sees", columns=3, height=320, object_fit="contain", visible=False)
+        v.vlm_md = gr.Markdown("Run an analysis to see how each available VLM reads the full drawing (VLM `auto` = every available model).")
+    gr.Markdown("#### Detections")
+    v.desc = gr.Markdown()
+    with gr.Tab("JSON"):
+        v.js = gr.Code(language="json")
+    with gr.Tab("Mermaid"):
+        v.mm = gr.Code()
+    return v
+
+
+def _analysis_handler(gr, config_path: str | None):
+    """The Analyse button's handler; Gradio passes the controls' values in ``_AnalyseControls`` order."""
+
+    def run(image, vlm, custom, mode, detector, weights, ocr, verify, cut_far, reach, crop_diagrams, save_db, workflow, *agent_choices, progress=gr.Progress()):
+        """Analyse the uploaded drawing with the chosen settings and fill every result view."""
+        if image is None:
+            return _empty_views(gr, "Upload an image first.")
+        options = dict(vlm=vlm, custom=custom, mode=mode, detector=detector, weights=weights, ocr=ocr, verify=verify,
+                       cut_far=cut_far, reach=reach, crop_diagrams=crop_diagrams, workflow=workflow, agent_choices=agent_choices)
+        try:
+            cfg = _analysis_config(config_path, **options)
+        except _InvalidWorkflow as e:
+            return _empty_views(gr, f"**The workflow in the Workflow tab is invalid:** {e}")
+        res = _analyse(cfg, image, progress)
+        md = (_save_to_database(cfg, res, image) if save_db else "") + _analysis_markdown(res)
+        return _views_of(gr, res, md, bool(crop_diagrams))
+
+    return run
+
+
+class _InvalidWorkflow(Exception):
+    """The workflow drawn in the Workflow tab cannot run."""
+
+
+def _analysis_config(config_path: str | None, vlm, custom, mode, detector, weights, ocr, verify, cut_far, reach, crop_diagrams, workflow, agent_choices):
+    """The config for one analysis: the file's settings with the Analyse tab's choices on top."""
+    from .ui_workflow import workflow_for_run
+    from .workflow import WorkflowError
+
+    try:
+        wf = workflow_for_run(workflow) if mode in ("pipeline", "langgraph") else None
+    except WorkflowError as e:
+        raise _InvalidWorkflow(str(e)) from e
+    sel = custom.strip() if vlm == "custom" else vlm
+    overrides: dict = {
+        "default_vlm": sel or "auto",
+        "orchestrator": {"mode": mode, "workflow": wf, "step_images": True},
+        "preprocess": {"clean_prose": bool(cut_far), "clean_reach": float(reach)},
+        "diagrams": {"enabled": bool(crop_diagrams)},
+        "shapes": {"detector": detector, "weights": weights or None},
+        "text": {"ocr": ocr},
+        "verifier": {"enabled": bool(verify)},
+        "agent_vlms": {a: c for a, c in zip(AGENT_SLOTS, agent_choices) if c and c != DEFAULT},
+    }
+    return load_config(config_path, overrides)
+
+
+def _analyse(cfg, image, progress):
+    """Run the analysis on the uploaded file, reporting each step and VLM wait to the progress bar."""
+    from .agents import Orchestrator
+    from .progress import listening
+    from .ui_progress import ProgressTracker
+
+    tracker = ProgressTracker(progress, "Analysing")
+    with tracker, listening(tracker):
+        return Orchestrator(cfg).analyze(_upload_bgr(image), source=Path(image).name if isinstance(image, str) else "upload")
+
+
+def _upload_bgr(image) -> np.ndarray:
+    """The upload as a BGR array: read from its file (the original scan), or flipped from RGB."""
+    from .vision.image_utils import load_image
+
+    return load_image(image) if isinstance(image, str) else np.asarray(image)[:, :, ::-1].copy()
+
+
+def _save_to_database(cfg, res, image) -> str:
+    """Save the analysis to the drawings database; returns a line saying where (or why not)."""
+    try:
+        from .db import DrawingDB
+
+        db = DrawingDB.open(cfg)
+        f = db.save_analysis(res, image if isinstance(image, str) else _upload_bgr(image))
+        return f"💾 Saved to the database as **{f.name}** (`{f.id}`): {len(db.diagrams(f.id))} diagram(s), {len(db.zones(f.id))} text zone(s); open it in the **Database** tab.\n\n"
+    except Exception as e:  # the analysis result is still shown
+        return f"⚠️ Not saved to the database: {e}\n\n"
+
+
+def _analysis_markdown(res) -> str:
+    """The summary, the description of what was found, and the agents' trace."""
+    md = (f"> {res.graph.summary}\n\n" if res.graph.summary else "") + res.description()
+    return md + "\n\n**Agent trace**\n\n" + "\n".join(f"{e.step}. `{e.agent}` ({e.seconds:.1f}s): {e.message}" for e in res.graph.trace)
+
+
+def _views_of(gr, res, md: str, crop_diagrams: bool) -> tuple:
+    """The value of every result view (``_ResultViews.OUTPUTS`` order); numpy images flipped to RGB."""
+    from .export.formats import to_mermaid
+    from .export.steps import steps_html
+    from .ui_vlm import diagram_caption, diagrams_markdown, text_blocks_markdown, vlm_markdown, vlm_overlays
+
+    vimgs = vlm_overlays(res.context.image[:, :, ::-1], res.graph)
+    drawings = res.drawings_only()
+    return (
+        res.overlay()[:, :, ::-1],
+        md,
+        res.graph.to_json(include_trace=False),
+        to_mermaid(res.graph),
+        gr.update(value=vimgs, visible=bool(vimgs)),
+        vlm_markdown(res.graph),
+        res.text_only()[:, :, ::-1] if res.graph.text_blocks else None,
+        text_blocks_markdown(res.graph),
+        None if drawings is None else drawings[:, :, ::-1],
+        steps_html(res.context.snapshots or [], "The page after every step"),
+        [(img[:, :, ::-1], diagram_caption(d)) for d, img in res.diagram_crops()],
+        diagrams_markdown(res.graph, crop_diagrams),
+    )
+
+
+def _empty_views(gr, msg: str) -> tuple:
+    """Every result view emptied, with ``msg`` where the description goes."""
+    from .export.steps import steps_html
+    from .ui_vlm import DIAGRAMS_HINT
+
+    return None, msg, "{}", "", gr.update(visible=False), "", None, "", None, steps_html([]), [], DIAGRAMS_HINT
+
+
 def launch(config_path: str | None = None, host: str = "127.0.0.1", port: int = 7860, share: bool = False, open_browser: bool = False) -> None:
+    """Start the web UI (optionally opening the browser, or with a public Gradio link)."""
     build_app(config_path).launch(server_name=host, server_port=port, share=share, inbrowser=open_browser)
 
 
