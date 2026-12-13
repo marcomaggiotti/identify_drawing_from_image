@@ -174,48 +174,53 @@ class ImagePolisher:
         strokes crossing a removed rule are re-joined so shapes drawn over ruled paper stay closed.
         Returns (ink without rules, removed rules).
         """
-        frac, page_span = self.params.rule_frac, self.params.rule_page_span
-        h, w = ink.shape
         u8 = ink.astype(np.uint8)
         out = ink.copy()
         rules = np.zeros_like(ink)
-        t = max(1, int(round(max_thickness)))
-        _, ink_lab, ink_st, _ = cv2.connectedComponentsWithStats(u8, connectivity=8)
+        thickness = max(1, int(round(max_thickness)))
+        _, ink_labels, ink_stats, _ = cv2.connectedComponentsWithStats(u8, connectivity=8)
         for horizontal in (True, False):
-            k = (max(10, int(w * frac)), 1) if horizontal else (1, max(10, int(h * frac)))
-            line = cv2.morphologyEx(u8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, k)) > 0
-            if not line.any():
-                continue
-            # thickness test: a thin rule disappears when opened across its width
-            across = (1, t + 1) if horizontal else (t + 1, 1)
-            thick = cv2.morphologyEx(u8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, across)) > 0
-            line &= ~thick
-            # keep only runs that look like page furniture
-            n, lab, st, _ = cv2.connectedComponentsWithStats(line.astype(np.uint8), connectivity=8)
-            keep = np.zeros(n, bool)
-            for i in range(1, n):
-                _, _, bw, bh, _ = st[i]
-                length = bw if horizontal else bh
-                span = length / float(w if horizontal else h)
-                if span >= page_span:
-                    keep[i] = True
-                    continue
-                ids = np.unique(ink_lab[lab == i])
-                ids = ids[ids > 0]
-                perp = max((ink_st[j, cv2.CC_STAT_HEIGHT] if horizontal else ink_st[j, cv2.CC_STAT_WIDTH]) for j in ids) if len(ids) else 0
-                keep[i] = perp <= 3 * t + 2  # nothing else hangs off it
-            keep[0] = False
-            line = keep[lab]
-            if not line.any():
+            line = self._rule_runs(u8, (ink_labels, ink_stats), horizontal, thickness)
+            if line is None:
                 continue
             line = cv2.dilate(line.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
             line &= ink
-            removed = out & ~line
-            bridge = (1, 2 * t + 5) if horizontal else (2 * t + 5, 1)
-            rejoin = cv2.morphologyEx(removed.astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, bridge)) > 0
-            out = removed | (rejoin & line)
+            out = _rejoin_across(out & ~line, line, horizontal, thickness)
             rules |= line & ~out
         return out, rules
+
+    def _rule_runs(self, u8: np.ndarray, ink_components, horizontal: bool, thickness: int) -> np.ndarray | None:
+        """Thin straight runs in one direction that look like page furniture; None when there are none."""
+        h, w = u8.shape
+        frac = self.params.rule_frac
+        k = (max(10, int(w * frac)), 1) if horizontal else (1, max(10, int(h * frac)))
+        line = cv2.morphologyEx(u8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, k)) > 0
+        if not line.any():
+            return None
+        # thickness test: a thin rule disappears when opened across its width
+        across = (1, thickness + 1) if horizontal else (thickness + 1, 1)
+        line &= ~(cv2.morphologyEx(u8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, across)) > 0)
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(line.astype(np.uint8), connectivity=8)
+        keep = np.zeros(n, bool)
+        for i in range(1, n):
+            keep[i] = self._is_rule(labels == i, stats[i], ink_components, horizontal, thickness)
+        keep[0] = False
+        line = keep[labels]
+        return line if line.any() else None
+
+    def _is_rule(self, run: np.ndarray, stats, ink_components, horizontal: bool, thickness: int) -> bool:
+        """A run is a rule when it spans most of the page, or when nothing else hangs off it."""
+        _, _, bw, bh, _ = stats
+        ink_labels, ink_stats = ink_components
+        h, w = ink_labels.shape
+        span = (bw if horizontal else bh) / float(w if horizontal else h)
+        if span >= self.params.rule_page_span:
+            return True
+        ids = np.unique(ink_labels[run])
+        ids = ids[ids > 0]
+        side = cv2.CC_STAT_HEIGHT if horizontal else cv2.CC_STAT_WIDTH
+        across = max(ink_stats[j, side] for j in ids) if len(ids) else 0
+        return bool(across <= 3 * thickness + 2)
 
     # ------------------------------------------------------------------ combined
     def ink(self, bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, bool]:
@@ -254,6 +259,13 @@ class ImagePolisher:
         gray = self.gray(crop_bgr)
         ink = self.binarize(self.flatten_background(gray))
         return self.enhance_contrast(gray), np.where(ink, 0, 255).astype(np.uint8)
+
+
+def _rejoin_across(removed: np.ndarray, line: np.ndarray, horizontal: bool, thickness: int) -> np.ndarray:
+    """Re-join strokes cut by a removed rule: close small gaps across it, adding back only rule pixels."""
+    bridge = (1, 2 * thickness + 5) if horizontal else (2 * thickness + 5, 1)
+    rejoin = cv2.morphologyEx(removed.astype(np.uint8), cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, bridge)) > 0
+    return removed | (rejoin & line)
 
 
 # --- loading and orientation -------------------------------------------------------------
