@@ -168,6 +168,9 @@ def _load_model(base_model: str, opts: VLMTrainingOptions):
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForImageTextToText, AutoProcessor
 
+    from ..vlm.backends import safe_hf_runtime
+
+    safe_hf_runtime()  # no Triton (Windows): no hub kernels, no compilation
     processor = AutoProcessor.from_pretrained(base_model)
     tok = getattr(processor, "tokenizer", None)
     if tok is not None:

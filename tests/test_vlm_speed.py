@@ -119,8 +119,27 @@ def test_hf_retries_uncompiled_when_triton_is_missing(monkeypatch):
     monkeypatch.setattr(backends, "triton_available", lambda: False)
     monkeypatch.setattr(backends, "disable_torch_compile", lambda: calls.append("disabled"))
     hf = backends.HuggingFaceBackend(VLMProfile(provider="hf", model="m", extra={"compile": True}), "hf-x")
+    monkeypatch.delenv("USE_HUB_KERNELS", raising=False)
     hf._model, hf._processor = FakeModel(), FakeProc()
+    loads = []
+    # the retry drops the model and loads it again without hub kernels: count the reloads
+    monkeypatch.setattr(hf, "_load", lambda: hf._model or (loads.append(1), setattr(hf, "_model", FakeModel())))
     monkeypatch.setattr(hf, "_compile_kwargs", lambda: {} if not getattr(hf, "_eager", False) else {"disable_compile": True})
     out = hf._generate("p", [], None, 10, False)
     assert out.text == "{}" and "disabled" in calls and calls[-1].get("disable_compile") is True
+    assert loads == [1] and __import__("os").environ["USE_HUB_KERNELS"] == "NO"
     assert backends.is_triton_error(RuntimeError("x")) is False
+
+
+def test_no_hub_kernels_without_triton(monkeypatch):
+    """transformers 5 swaps layers for Triton "hub kernels" on a GPU: without Triton they must stay off."""
+    import os
+
+    monkeypatch.setattr(backends, "disable_torch_compile", lambda: None)
+    monkeypatch.delenv("USE_HUB_KERNELS", raising=False)
+    monkeypatch.setattr(backends, "triton_available", lambda: True)
+    backends.safe_hf_runtime()
+    assert "USE_HUB_KERNELS" not in os.environ  # Triton installed: kernels stay allowed
+    monkeypatch.setattr(backends, "triton_available", lambda: False)
+    backends.safe_hf_runtime()
+    assert os.environ["USE_HUB_KERNELS"] == "NO"

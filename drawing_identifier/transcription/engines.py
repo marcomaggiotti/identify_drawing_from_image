@@ -545,6 +545,9 @@ class TrOCRTranscriber(_HFLocal):
         if self.model not in self._models:
             from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 
+            from ..vlm.backends import safe_hf_runtime
+
+            safe_hf_runtime()  # no Triton (Windows): no hub kernels, no compilation
             dev = "cuda" if torch.cuda.is_available() else "cpu"
             self._models[self.model] = (TrOCRProcessor.from_pretrained(self.model), VisionEncoderDecoderModel.from_pretrained(self.model).to(dev).eval(), dev)
         proc, model, dev = self._models[self.model]
@@ -584,6 +587,9 @@ class SmolVLMTranscriber(_HFLocal):
             import transformers
             from transformers import AutoProcessor
 
+            from ..vlm.backends import safe_hf_runtime
+
+            safe_hf_runtime()  # no Triton (Windows): no hub kernels, no compilation
             dev = "cuda" if torch.cuda.is_available() else "cpu"
             cls = getattr(transformers, "AutoModelForImageTextToText", None) or getattr(transformers, "AutoModelForVision2Seq")
             dtype = torch.bfloat16 if dev == "cuda" else torch.float32
