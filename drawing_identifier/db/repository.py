@@ -482,7 +482,6 @@ class DrawingDB:
         A crop shows the diagram large, which helps small local models read the words in it. The
         answer goes through the same parser, nesting and interpreter as every other tool.
         """
-        from ..agents.reasoning import _sent_size
         from ..prompts import SYSTEM_PROMPT, analysis_prompt, parse_vlm_graph
 
         d = self.get_diagram(file_id, diagram_id)
@@ -494,7 +493,7 @@ class DrawingDB:
         fmt = vlm.profile.bbox_format
         try:
             data = vlm.generate_json(analysis_prompt(fmt), [img], system=SYSTEM_PROMPT, max_tokens=vlm.profile.max_tokens)
-            vg = parse_vlm_graph(data, w, h, fmt, source="vlm", sent_size=_sent_size(vlm, img))
+            vg = parse_vlm_graph(data, w, h, fmt, source="vlm", sent_size=vlm.sent_size(img))
             file = self.get_file(file_id)
             sw = (file.analysis or {}).get("strokeWidth") if file else None
             self._topology(vg, float(sw or 2.0))

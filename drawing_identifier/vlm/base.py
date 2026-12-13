@@ -46,13 +46,18 @@ def to_pil(img: ImageLike) -> Image.Image:
     return Image.fromarray(arr[:, :, ::-1].astype(np.uint8), "RGB")
 
 
+def scaled_size(w: int, h: int, max_side: int | None) -> tuple[int, int]:
+    """(w, h) shrunk so the longer side is at most ``max_side`` (unchanged when it already fits)."""
+    if max_side and max(w, h) > max_side:
+        r = max_side / max(w, h)
+        return max(1, round(w * r)), max(1, round(h * r))
+    return w, h
+
+
 def resize_max_side(img: Image.Image, max_side: int) -> Image.Image:
-    w, h = img.size
-    s = max(w, h)
-    if max_side and s > max_side:
-        r = max_side / s
-        img = img.resize((max(1, round(w * r)), max(1, round(h * r))), Image.LANCZOS)
-    return img
+    """The image shrunk so its longer side is at most ``max_side``."""
+    size = scaled_size(*img.size, max_side)
+    return img if size == img.size else img.resize(size, Image.LANCZOS)
 
 
 def encode_image(img: Image.Image, fmt: str = "PNG") -> tuple[str, str]:
@@ -186,7 +191,14 @@ class VLMBackend(ABC):
         return os.environ.get(env) if env else None
 
     def prepare_images(self, images: Sequence[ImageLike]) -> list[Image.Image]:
+        """The images as sent: converted to PIL and shrunk to the profile's ``max_image_side``."""
         return [resize_max_side(to_pil(im), self.profile.max_image_side) for im in images]
+
+    def sent_size(self, image) -> tuple[int, int]:
+        """(width, height) of the copy of an image array this backend actually sends; answers given
+        in pixels refer to that size."""
+        h, w = image.shape[:2]
+        return scaled_size(w, h, self.profile.max_image_side)
 
     # -------------------------------------------------------------- abstract
     @abstractmethod

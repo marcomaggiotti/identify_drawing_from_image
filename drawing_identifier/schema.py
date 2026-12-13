@@ -255,6 +255,25 @@ class DiagramGraph(BaseModel):
             return f"{s.type.value} {s.id}"
         return ref
 
+    def drop_dangling_references(self) -> None:
+        """Forget references to shapes and texts that are not in the graph (parents, inside / near
+        shapes, connection ends), e.g. after elements were removed."""
+        shape_ids = {s.id for s in self.shapes}
+        text_ids = {t.id for t in self.texts}
+        for s in self.shapes:
+            if s.parent_id not in shape_ids:
+                s.parent_id = None
+        for t in self.texts:
+            if t.inside_shape_id not in shape_ids:
+                t.inside_shape_id = None
+            t.near_shape_ids = [x for x in t.near_shape_ids if x in shape_ids]
+        for c in self.connections:
+            for ep in c.endpoints:
+                if ep.shape_id and ep.shape_id not in shape_ids:
+                    ep.shape_id = None
+                if ep.text_id and ep.text_id not in text_ids:
+                    ep.text_id = None
+
     # --------------------------------------------------------------- id utils
     def next_id(self, prefix: str) -> str:
         """Fresh id, never reusing a number (ids of removed elements may still be referenced).

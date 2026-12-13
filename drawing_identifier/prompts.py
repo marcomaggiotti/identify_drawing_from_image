@@ -8,6 +8,7 @@ fine-tuned with ``drawid finetune-vlm`` answers exactly what the agent expects.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Any
 
 from .schema import (
@@ -166,7 +167,7 @@ def from_model_box(box: Any, w: int, h: int, fmt: str = "xyxy_1000", sent: tuple
     return b if b.w > 1 and b.h > 1 else None
 
 
-def _ref(v: Any) -> str | None:
+def ref_id(v: Any) -> str | None:
     """Element reference from a model answer (ids may come back as ints)."""
     if v is None or v is False or isinstance(v, (dict, list)):
         return None
@@ -174,7 +175,8 @@ def _ref(v: Any) -> str | None:
     return s or None
 
 
-def _as_bool(v: Any, default: bool | None = False) -> bool | None:
+def as_bool(v: Any, default: bool | None = False) -> bool | None:
+    """A yes/no from a model answer (true/false, yes/no, 1/0 in any form); ``default`` when absent."""
     if isinstance(v, bool):
         return v
     if v is None:
@@ -203,7 +205,8 @@ def bbox_polygon(b: BBox, shape_type: ShapeType, n: int = 48) -> list[tuple[floa
     return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 
 
-def _shape_type(value: Any) -> ShapeType:
+def parse_shape_type(value: Any) -> ShapeType:
+    """A shape type from a model answer, accepting common synonyms (oval, cut, box...)."""
     v = str(value or "unknown").lower().strip().replace(" ", "_").replace("-", "_")
     aliases = {
         "oval": "ellipse",
@@ -226,53 +229,72 @@ def _shape_type(value: Any) -> ShapeType:
 
 
 # ------------------------------------------------------------- graph <-> JSON
+MODEL_CONFIDENCE = 0.6  # confidence given to items a VLM reported
+
+
 def graph_to_vlm_target(g: DiagramGraph, w: int | None = None, h: int | None = None, max_path_points: int = 6) -> dict:
+    """The graph as the JSON a VLM is asked to answer with (boxes on a 0-1000 grid), e.g. as a
+    fine-tuning target or to show the verifier what the analysis found."""
     w = w or g.image.width
     h = h or g.image.height
-    shapes = [
-        {
-            "id": s.id,
-            "type": s.type.value,
-            "bbox": to_norm_box(s.bbox, w, h),
-            "parent": s.parent_id,
-            "crossed_out": s.crossed_out,
-        }
-        for s in g.shapes
-    ]
-    texts = [
-        {
-            "id": t.id,
-            "text": t.text or "",
-            "bbox": to_norm_box(t.bbox, w, h),
-            "inside": t.inside_shape_id,
-            "near": list(t.near_shape_ids),
-            "crossed_out": t.crossed_out,
-        }
-        for t in g.texts
-    ]
-    conns = []
-    for c in g.connections:
-        pts = c.path or [ep.point for ep in c.endpoints]
-        if len(pts) > max_path_points:
-            step = (len(pts) - 1) / (max_path_points - 1)
-            pts = [pts[round(i * step)] for i in range(max_path_points)]
-        ends = [ep.text_id or ep.shape_id for ep in c.endpoints]
-        conns.append(
-            {
-                "id": c.id,
-                "type": c.type.value,
-                "heavy": c.heavy,
-                "ends": ends,
-                "path": [[int(round(1000 * x / w)), int(round(1000 * y / h))] for x, y in pts],
-            }
-        )
     return {
         "is_drawing": True if g.is_drawing is None else g.is_drawing,
-        "shapes": shapes,
-        "texts": texts,
-        "connections": conns,
+        "shapes": [_shape_target(s, w, h) for s in g.shapes],
+        "texts": [_text_target(t, w, h) for t in g.texts],
+        "connections": [_connection_target(c, w, h, max_path_points) for c in g.connections],
         "summary": g.summary or "",
     }
+
+
+def _shape_target(s: Shape, w: int, h: int) -> dict:
+    """One shape in the answer format."""
+    return {"id": s.id, "type": s.type.value, "bbox": to_norm_box(s.bbox, w, h), "parent": s.parent_id, "crossed_out": s.crossed_out}
+
+
+def _text_target(t: TextItem, w: int, h: int) -> dict:
+    """One text item in the answer format."""
+    return {
+        "id": t.id,
+        "text": t.text or "",
+        "bbox": to_norm_box(t.bbox, w, h),
+        "inside": t.inside_shape_id,
+        "near": list(t.near_shape_ids),
+        "crossed_out": t.crossed_out,
+    }
+
+
+def _connection_target(c: Connection, w: int, h: int, max_path_points: int) -> dict:
+    """One connection in the answer format, its path thinned to at most ``max_path_points`` points."""
+    pts = c.path or [ep.point for ep in c.endpoints]
+    if len(pts) > max_path_points:
+        step = (len(pts) - 1) / (max_path_points - 1)
+        pts = [pts[round(i * step)] for i in range(max_path_points)]
+    return {
+        "id": c.id,
+        "type": c.type.value,
+        "heavy": c.heavy,
+        "ends": [ep.text_id or ep.shape_id for ep in c.endpoints],
+        "path": [[int(round(1000 * x / w)), int(round(1000 * y / h))] for x, y in pts],
+    }
+
+
+@dataclass(frozen=True)
+class ModelFrame:
+    """How the model's coordinates map to the page: page size, box format, and the size of the
+    image the model actually saw (needed for pixel formats)."""
+
+    w: int
+    h: int
+    bbox_format: str
+    sent_size: tuple[int, int] | None
+
+    def box(self, raw: Any) -> BBox | None:
+        """A model box in page pixels (None when it cannot be read)."""
+        return from_model_box(raw, self.w, self.h, self.bbox_format, self.sent_size)
+
+    def point(self, raw: Any) -> tuple[float, float] | None:
+        """A model point in page pixels (None when it cannot be read)."""
+        return from_model_point(raw, self.w, self.h, self.bbox_format, self.sent_size)
 
 
 def parse_vlm_graph(
@@ -286,103 +308,104 @@ def parse_vlm_graph(
     """Turn the model's JSON (see ANALYSIS_PROMPT) into a DiagramGraph in pixel coordinates.
 
     ``sent_size`` is the size of the image the model actually saw (needed for pixel bbox formats).
+    Items the model reported badly (not an object, no readable box) are skipped, and references to
+    shapes that do not exist are dropped.
     """
     g = DiagramGraph()
     g.image.width, g.image.height = w, h
     if not isinstance(data, dict):
         return g
-    g.is_drawing = _as_bool(data.get("is_drawing"), None)
+    frame = ModelFrame(w, h, bbox_format, sent_size)
+    g.is_drawing = as_bool(data.get("is_drawing"), None)
     g.summary = data.get("summary") or None
-    ids: set[str] = set()
-    for i, raw in enumerate(data.get("shapes") or [], 1):
-        if not isinstance(raw, dict):
-            continue
-        b = from_model_box(raw.get("bbox"), w, h, bbox_format, sent_size)
-        if b is None:
-            continue
-        st = _shape_type(raw.get("type"))
-        sid = str(raw.get("id") or f"S{i}")
-        ids.add(sid)
-        g.shapes.append(
-            Shape(
-                id=sid,
-                type=st,
-                bbox=b,
-                polygon=bbox_polygon(b, st),
-                confidence=0.6,
-                parent_id=_ref(raw.get("parent")),
-                crossed_out=bool(_as_bool(raw.get("crossed_out"), False)),
-                source=[source],
-            )
-        )
-    for i, raw in enumerate(data.get("texts") or [], 1):
-        if not isinstance(raw, dict):
-            continue
-        b = from_model_box(raw.get("bbox"), w, h, bbox_format, sent_size)
-        if b is None:
-            continue
-        inside = _ref(raw.get("inside"))
-        near_raw = raw.get("near") or []
-        near = [r for r in (_ref(x) for x in (near_raw if isinstance(near_raw, list) else [near_raw])) if r]
-        placement = TextPlacement.INSIDE if inside else (TextPlacement.NEAR if near else TextPlacement.FREE)
-        tid = str(raw.get("id") or f"T{i}")
-        ids.add(tid)
-        g.texts.append(
-            TextItem(
-                id=tid,
-                text=str(raw.get("text") or "") or None,
-                bbox=b,
-                placement=placement,
-                inside_shape_id=inside,
-                near_shape_ids=near,
-                crossed_out=bool(_as_bool(raw.get("crossed_out"), False)),
-                confidence=0.6,
-                source=[source],
-            )
-        )
+    g.shapes = _parsed(data.get("shapes"), lambda i, raw: _parse_shape(i, raw, frame, source))
+    g.texts = _parsed(data.get("texts"), lambda i, raw: _parse_text(i, raw, frame, source))
     shape_ids = {s.id for s in g.shapes}
     text_ids = {t.id for t in g.texts}
-    for i, raw in enumerate(data.get("connections") or [], 1):
-        if not isinstance(raw, dict):
-            continue
-        path = []
-        for p in raw.get("path") or []:
-            q = from_model_point(p, w, h, bbox_format, sent_size)
-            if q is not None:
-                path.append(q)
-        ends_raw = raw.get("ends") or []
-        ends = list(ends_raw) if isinstance(ends_raw, list) else []
-        eps = []
-        for j, ref in enumerate(ends):
-            pt = path[0] if (j == 0 and path) else (path[-1] if path else (0.0, 0.0))
-            ref = _ref(ref)
-            eps.append(
-                Endpoint(
-                    point=pt,
-                    shape_id=ref if ref in shape_ids else None,
-                    text_id=ref if ref in text_ids else None,
-                    attachment="text" if ref in text_ids else ("boundary" if ref in shape_ids else "free"),
-                    is_head=(str(raw.get("type")) == "arrow" and j == len(ends) - 1),
-                )
-            )
-        ctype = ConnectionType.ARROW if str(raw.get("type", "line")).lower() == "arrow" else ConnectionType.LINE
-        g.connections.append(
-            Connection(
-                id=str(raw.get("id") or f"C{i}"),
-                type=ctype,
-                path=path,
-                endpoints=eps,
-                heavy=bool(_as_bool(raw.get("heavy"), False)),
-                confidence=0.6,
-                source=[source],
-            )
-        )
-    # drop dangling parent references
-    for s in g.shapes:
-        if s.parent_id not in shape_ids:
-            s.parent_id = None
-    for t in g.texts:
-        if t.inside_shape_id not in shape_ids:
-            t.inside_shape_id = None
-        t.near_shape_ids = [x for x in t.near_shape_ids if x in shape_ids]
+    g.connections = _parsed(data.get("connections"), lambda i, raw: _parse_connection(i, raw, frame, source, (shape_ids, text_ids)))
+    g.drop_dangling_references()
     return g
+
+
+def _parsed(items: Any, parse) -> list:
+    """``parse(number, item)`` for each dict in the list (numbered from 1), keeping what parses."""
+    found = []
+    for i, raw in enumerate(items or [], 1):
+        if isinstance(raw, dict):
+            item = parse(i, raw)
+            if item is not None:
+                found.append(item)
+    return found
+
+
+def _parse_shape(i: int, raw: dict, frame: ModelFrame, source: str) -> Shape | None:
+    """One shape of the answer (its polygon drawn from the box and the type)."""
+    b = frame.box(raw.get("bbox"))
+    if b is None:
+        return None
+    shape_type = parse_shape_type(raw.get("type"))
+    return Shape(
+        id=str(raw.get("id") or f"S{i}"),
+        type=shape_type,
+        bbox=b,
+        polygon=bbox_polygon(b, shape_type),
+        confidence=MODEL_CONFIDENCE,
+        parent_id=ref_id(raw.get("parent")),
+        crossed_out=bool(as_bool(raw.get("crossed_out"), False)),
+        source=[source],
+    )
+
+
+def _parse_text(i: int, raw: dict, frame: ModelFrame, source: str) -> TextItem | None:
+    """One text item of the answer, placed inside / near the shapes the model named."""
+    b = frame.box(raw.get("bbox"))
+    if b is None:
+        return None
+    inside = ref_id(raw.get("inside"))
+    near_raw = raw.get("near") or []
+    near = [r for r in (ref_id(x) for x in (near_raw if isinstance(near_raw, list) else [near_raw])) if r]
+    placement = TextPlacement.INSIDE if inside else (TextPlacement.NEAR if near else TextPlacement.FREE)
+    return TextItem(
+        id=str(raw.get("id") or f"T{i}"),
+        text=str(raw.get("text") or "") or None,
+        bbox=b,
+        placement=placement,
+        inside_shape_id=inside,
+        near_shape_ids=near,
+        crossed_out=bool(as_bool(raw.get("crossed_out"), False)),
+        confidence=MODEL_CONFIDENCE,
+        source=[source],
+    )
+
+
+def _parse_connection(i: int, raw: dict, frame: ModelFrame, source: str, known_ids: tuple[set, set]) -> Connection:
+    """One connection of the answer; its first end sits at the start of the path, the others at its end."""
+    path = [q for q in (frame.point(p) for p in raw.get("path") or []) if q is not None]
+    ends_raw = raw.get("ends") or []
+    ends = list(ends_raw) if isinstance(ends_raw, list) else []
+    is_arrow = str(raw.get("type")) == "arrow"
+    endpoints = [_endpoint(j, ref, path, known_ids, is_arrow and j == len(ends) - 1) for j, ref in enumerate(ends)]
+    connection_type = ConnectionType.ARROW if str(raw.get("type", "line")).lower() == "arrow" else ConnectionType.LINE
+    return Connection(
+        id=str(raw.get("id") or f"C{i}"),
+        type=connection_type,
+        path=path,
+        endpoints=endpoints,
+        heavy=bool(as_bool(raw.get("heavy"), False)),
+        confidence=MODEL_CONFIDENCE,
+        source=[source],
+    )
+
+
+def _endpoint(j: int, ref: Any, path: list, known_ids: tuple[set, set], is_head: bool) -> Endpoint:
+    """End ``j`` of a connection, attached to the shape or text it names (if it exists)."""
+    shape_ids, text_ids = known_ids
+    point = path[0] if (j == 0 and path) else (path[-1] if path else (0.0, 0.0))
+    ref = ref_id(ref)
+    return Endpoint(
+        point=point,
+        shape_id=ref if ref in shape_ids else None,
+        text_id=ref if ref in text_ids else None,
+        attachment="text" if ref in text_ids else ("boundary" if ref in shape_ids else "free"),
+        is_head=is_head,
+    )
