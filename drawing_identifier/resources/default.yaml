@@ -140,6 +140,8 @@ diagrams:                 # crop each separate diagram on the page (Analyse tab:
   min_area_lines2: 16     # smallest enclosed area of a figure, in squared text-line heights
   grow_lines: 1.5         # how far round a figure its labels and lines are taken in
   pad_lines: 0.4          # margin round each crop
+  whole_drawing: true     # take in the whole drawing: lines leaving a figure, outlines round it (never cut)
+  frame_lines: 1.5        # how far round a figure an outline drawn round it (also dashed) is looked for
 
 eg:
   enabled: auto           # auto = when the page has at least one closed curve; true | false

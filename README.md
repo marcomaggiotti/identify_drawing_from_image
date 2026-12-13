@@ -264,9 +264,16 @@ The [`freehand/`](freehand/) folder runs a [FreeHand](https://github.com/microso
 
 The `diagrams` step finds each separate diagram on the page and crops it; the Analyse tab's **Diagrams** tab shows them one by one (tick or untick **Crop each diagram**), and each crop is saved as `<name>_diagram_D1.png`, `_D2`, ... The list is in the JSON as `diagrams`, with the shapes, texts and lines inside each.
 
-A diagram starts from a closed outline (an oval, a box, a cut) clearly bigger than a line of text, then takes in the labels and lines round it. Outlines are found directly in the ink, also in fainter pencil, so a thin or low-resolution oval the shape detector misses still counts; shapes the detector did find are used too. Sizes are measured in text-line heights, so the settings (`diagrams:` in the config) work at any resolution.
+A diagram starts from a closed outline (an oval, a box, a cut) clearly bigger than a line of text, or an outline left open (cut by the page edge), then takes in the labels and lines round it. Outlines are found directly in the ink, also in fainter pencil, so a thin or low-resolution oval the shape detector misses still counts; shapes the detector did find are used too. Sizes are measured in text-line heights, so the settings (`diagrams:` in the config) work at any resolution.
 
-Example: on `examples/images/two_diagrams_rotated.png`, a low-resolution page turned 90°, the two "man / wounded" ovals come out as D1 and D2, upright, with their labels and without the prose around them. Known limits: an oval whose outline is broken in the scan is missed (`oval_with_sentence.png`), and ruled boxes or heavily overwritten prose can come out as small extra diagrams.
+**A crop never cuts the drawing** (`diagrams.whole_drawing`, on by default). Each diagram takes in:
+- everything drawn connected to its outline: a line of identity leaving the cut and the word written at its end, a second box joined by a heavy line;
+- every outline drawn round it, so a nested figure comes with all its outer cuts and frames. A dashed or broken frame counts when its strokes run along at least three sides (within `frame_lines` of the figure) and is followed past the corners; a single stroke running the whole height of one side counts too;
+- every line the line step found that starts inside it, or a heavy line that crosses it.
+
+Prose next to a diagram is not taken in: its words are short and never run along a vertical side. The page's straight rules (a margin rule, the scan's border, strokes longer than 60% of the page) do not join a figure to the rest of the page, though a figure drawn across the margin rule stays whole. Diagrams whose crops then overlap by half become one.
+
+Example: on `examples/images/two_diagrams_rotated.png`, a low-resolution page turned 90°, the two "man / wounded" ovals come out as D1 and D2, upright, with their labels and without the prose around them. On `examples/images/rotated_nested_rectangles.jpg` the four figures come out whole, the big one with all four of its frames, two of them drawn as broken strokes. Known limits: an oval whose outline is broken in the scan is missed (`oval_with_sentence.png`); ruled boxes or heavily overwritten prose can come out as small extra diagrams; and a line too faint to survive binarisation, which the line step also misses, cannot hold two parts of a figure together (the "rejects" oval next to D4 on `logic_universal_color.webp`).
 
 ## The page after every step
 
