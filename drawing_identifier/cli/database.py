@@ -29,16 +29,23 @@ def cmd_add(args) -> int:
     """Add files; with ``--analyse`` run the analysis first and store its diagrams and text zones."""
     db = _db(args)
     for path in args.images:
-        if args.analyse:
-            from ..agents import Orchestrator
-
-            res = Orchestrator(db.config).analyze(path)
-            f = db.save_analysis(res, path)
-            print(f"{f.id}  {f.name}: analysed, {len(db.diagrams(f.id))} diagram(s), {len(db.zones(f.id))} text zone(s)")
-        else:
-            f = db.add_file(path)
-            print(f"{f.id}  {f.name}: added")
+        print(_add_analysed(db, path) if args.analyse else _add_file(db, path))
     return 0
+
+
+def _add_analysed(db, path: str) -> str:
+    """Analyse a page, store it with its diagrams and text zones; returns the line to print."""
+    from ..agents import Orchestrator
+
+    res = Orchestrator(db.config).analyze(path)
+    f = db.save_analysis(res, path)
+    return f"{f.id}  {f.name}: analysed, {len(db.diagrams(f.id))} diagram(s), {len(db.zones(f.id))} text zone(s)"
+
+
+def _add_file(db, path: str) -> str:
+    """Store a page as it is; returns the line to print."""
+    f = db.add_file(path)
+    return f"{f.id}  {f.name}: added"
 
 
 def cmd_list(args) -> int:
@@ -62,8 +69,9 @@ def cmd_zone(args) -> int:
 
     db = _db(args)
     zone = db.add_text_zone(args.file_id, args.box)
+    engines = args.engines.split(",") if args.engines else None
     try:
-        zone = db.process_text_zone(args.file_id, zone.id, selection=args.engines.split(",") if args.engines else None, read_all=args.all)
+        zone = db.process_text_zone(args.file_id, zone.id, selection=engines, read_all=args.all)
     except NoEngineAvailable as e:
         print(f"zone {zone.id} stored, not read: {e}")
         return 1
@@ -99,17 +107,22 @@ def load_dotenv(path: str | Path = ".env") -> list[str]:
     if not p.is_file():
         return []
     names = []
-    for line in p.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip().removeprefix("export ").strip()
-        value = value.strip().strip('"').strip("'")
-        if key and value and key not in os.environ:
+    for key, value in filter(None, map(_env_entry, p.read_text(encoding="utf-8").splitlines())):
+        if key not in os.environ:
             os.environ[key] = value
             names.append(key)
     return names
+
+
+def _env_entry(line: str) -> tuple[str, str] | None:
+    """``(key, value)`` of one ``.env`` line (``export`` prefix and quotes removed); None for comments and blanks."""
+    line = line.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        return None
+    key, value = line.split("=", 1)
+    key = key.strip().removeprefix("export ").strip()
+    value = value.strip().strip('"').strip("'")
+    return (key, value) if key and value else None
 
 
 def cmd_push(args) -> int:
@@ -140,27 +153,53 @@ def cmd_delete(args) -> int:
 def register(sub) -> None:
     """Add ``drawid db <action>`` and its actions to the command line."""
     p = sub.add_parser("db", help="the drawings database (files, diagrams, text zones, consensus)")
-    acts = p.add_subparsers(dest="db_cmd", required=True)
+    actions = p.add_subparsers(dest="db_cmd", required=True)
+    for add in (_add_add, _add_list, _add_export, _add_push, _add_show, _add_zone, _add_correct, _add_delete):
+        add(actions)
 
-    a = acts.add_parser("add", help="add page images (optionally analysed)")
+
+def _add_add(actions) -> None:
+    """``drawid db add IMAGES... [--analyse]``."""
+    a = actions.add_parser("add", help="add page images (optionally analysed)")
     a.add_argument("images", nargs="+")
     a.add_argument("--analyse", action="store_true", help="run the analysis and store diagrams and text zones")
     add_common(a)
     a.set_defaults(func=cmd_add)
 
-    for name, fn, help_ in (("list", cmd_list, "list the files"), ("export", cmd_export, "export every document as JSONL"), ("push", cmd_push, "copy the database to Azure Cosmos DB")):
-        q = acts.add_parser(name, help=help_)
-        q.add_argument("--config")
-        if name == "export":
-            q.add_argument("out")
-        q.set_defaults(func=fn)
 
-    s = acts.add_parser("show", help="a file with its diagrams and text zones")
+def _add_list(actions) -> None:
+    """``drawid db list``."""
+    q = actions.add_parser("list", help="list the files")
+    q.add_argument("--config")
+    q.set_defaults(func=cmd_list)
+
+
+def _add_export(actions) -> None:
+    """``drawid db export OUT``."""
+    q = actions.add_parser("export", help="export every document as JSONL")
+    q.add_argument("--config")
+    q.add_argument("out")
+    q.set_defaults(func=cmd_export)
+
+
+def _add_push(actions) -> None:
+    """``drawid db push``."""
+    q = actions.add_parser("push", help="copy the database to Azure Cosmos DB")
+    q.add_argument("--config")
+    q.set_defaults(func=cmd_push)
+
+
+def _add_show(actions) -> None:
+    """``drawid db show FILE_ID``."""
+    s = actions.add_parser("show", help="a file with its diagrams and text zones")
     s.add_argument("file_id")
     s.add_argument("--config")
     s.set_defaults(func=cmd_show)
 
-    z = acts.add_parser("zone", help="select a text zone (page pixels x0 y0 x1 y1) and read it")
+
+def _add_zone(actions) -> None:
+    """``drawid db zone FILE_ID X0 Y0 X1 Y1``."""
+    z = actions.add_parser("zone", help="select a text zone (page pixels x0 y0 x1 y1) and read it")
     z.add_argument("file_id")
     z.add_argument("box", nargs=4, type=float)
     z.add_argument("--engines", help="comma-separated engine ids (default: consensus.engines)")
@@ -168,14 +207,20 @@ def register(sub) -> None:
     z.add_argument("--config")
     z.set_defaults(func=cmd_zone)
 
-    c = acts.add_parser("correct", help="a person's reading of a text zone")
+
+def _add_correct(actions) -> None:
+    """``drawid db correct FILE_ID ZONE_ID TEXT``."""
+    c = actions.add_parser("correct", help="a person's reading of a text zone")
     c.add_argument("file_id")
     c.add_argument("zone_id")
     c.add_argument("text")
     c.add_argument("--config")
     c.set_defaults(func=cmd_correct)
 
-    d = acts.add_parser("delete", help="delete a file and its documents")
+
+def _add_delete(actions) -> None:
+    """``drawid db delete FILE_ID``."""
+    d = actions.add_parser("delete", help="delete a file and its documents")
     d.add_argument("file_id")
     d.add_argument("--config")
     d.set_defaults(func=cmd_delete)

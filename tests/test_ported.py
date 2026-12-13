@@ -123,14 +123,14 @@ def test_corrections_and_ocr_dataset(tmp_path):
 
 @pytest.mark.skipif(not (shutil.which("lstmtraining") and os.environ.get("DRAWID_TESSDATA_BEST")), reason="needs tesseract training tools and DRAWID_TESSDATA_BEST=<float eng.traineddata>")
 def test_finetune_tesseract_end_to_end(tmp_path):
-    from drawing_identifier.training.finetune_tesseract import finetune_tesseract
+    from drawing_identifier.training.finetune_tesseract import TesseractTraining, finetune_tesseract
     from drawing_identifier.transcription.corrections import save_correction
 
     for i, word in enumerate(["loves", "rejects", "gives", "obeys", "hears", "calls", "fills"] * 2):
         img = np.full((48, 200, 3), 255, np.uint8)
         cv2.putText(img, word, (6, 34), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2)
         save_correction(tmp_path / "ds", cv2.copyMakeBorder(img, i % 3, 0, 0, 0, cv2.BORDER_CONSTANT, value=(255, 255, 255)), word)
-    model = finetune_tesseract(tmp_path / "ds", os.environ["DRAWID_TESSDATA_BEST"], tmp_path / "out", "eg", iterations=30, progress=False)
+    model = finetune_tesseract(tmp_path / "ds", os.environ["DRAWID_TESSDATA_BEST"], tmp_path / "out", TesseractTraining("eg", iterations=30, progress=False))
     assert model.exists() and model.name == "eg.traineddata"
 
 
