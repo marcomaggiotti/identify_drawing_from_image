@@ -94,7 +94,7 @@ class AnalysisResult:
             prep = self.context.prep
             if prep is None:
                 return np.full_like(self.context.image, 255)
-            ink = prep.ink_full if prep.ink_full is not None else prep.ink
+            ink = prep.page_ink
             mask = find_text_only(prep.image, ink, prep.stroke_width, self.graph).mask
         return text_only_view(self.context.image, mask, self.graph.text_blocks, frame=frame)
 
@@ -310,7 +310,7 @@ class Orchestrator:
         self._run_pipeline(ctx)
 
     # ---------------------------------------------------------------- helpers
-    def _run(self, ctx: AnalysisContext, name: str, settings: dict[str, Any] | None = None, **params: Any) -> AgentReport:
+    def run_step(self, ctx: AnalysisContext, name: str, settings: dict[str, Any] | None = None, **params: Any) -> AgentReport:
         """Run one agent. ``settings`` ({"preprocess.max_side": 1200, ...}) change the config for this run only:
         a workflow node keeps its own tool settings (Workflow tab -> Tools)."""
         ctx.step += 1
@@ -337,48 +337,63 @@ class Orchestrator:
             if node.agent == "verifier":
                 self._verification_loop(ctx, node.params.get("max_rounds"), node.params.get("settings"))
                 continue
-            agent = self.agents[node.agent]
-            if not agent.ready(ctx):
-                continue
-            if not agent.can_run():
-                ctx.log(node.agent, "skipped: no VLM configured" if agent.needs_vlm or agent.uses_vlm else "skipped")
-                continue
-            self._run(ctx, node.agent, **node.params)
+            self.run_node(ctx, node)
 
-    def _again(self, ctx: AnalysisContext, name: str, **params: Any) -> AgentReport:
+    def run_node(self, ctx: AnalysisContext, node) -> bool:
+        """Run one workflow step when its inputs are ready; logs a skip when it cannot run (no VLM).
+
+        Returns whether the step ran."""
+        agent = self.agents[node.agent]
+        if not agent.ready(ctx):
+            return False
+        if not agent.can_run():
+            ctx.log(node.agent, "skipped: no VLM configured" if agent.needs_vlm or agent.uses_vlm else "skipped")
+            return False
+        self.run_step(ctx, node.agent, **node.params)
+        return True
+
+    def verifier_config(self, settings: dict | None):
+        """The verifier's config, with a workflow step's own settings applied."""
+        return config_with(self.config, settings).verifier if settings else self.config.verifier
+
+    def run_requests(self, ctx: AnalysisContext) -> None:
+        """Run, once, every re-run the verifier asked for."""
+        requests, ctx.requests = ctx.requests, []
+        for r in requests:
+            self.handle_request(ctx, r)
+
+    def rerun(self, ctx: AnalysisContext, name: str, **params: Any) -> AgentReport:
         """Re-run an agent with the tool settings its workflow step last used."""
-        return self._run(ctx, name, settings=self._settings_used.get(name), **params)
+        return self.run_step(ctx, name, settings=self._settings_used.get(name), **params)
 
     def _verification_loop(self, ctx: AnalysisContext, max_rounds: int | None = None, settings: dict | None = None) -> None:
         """Verify, recompute the topology, and run what the verifier asked for, until it is satisfied
         or the rounds run out."""
         verifier = self.agents["verifier"]
-        cfg = config_with(self.config, settings).verifier if settings else self.config.verifier
+        cfg = self.verifier_config(settings)
         if "stop" in ctx.facts or not verifier.can_run() or not cfg.enabled:
             return
         rounds = cfg.max_rounds if max_rounds is None else int(max_rounds)
         for _ in range(max(0, rounds)):
             if not verifier.ready(ctx):
                 return
-            self._run(ctx, "verifier", settings=settings)
-            self._again(ctx, "topology")
+            self.run_step(ctx, "verifier", settings=settings)
+            self.rerun(ctx, "topology")
             if "verified" in ctx.facts:
                 return
-            requests, ctx.requests = ctx.requests, []
-            for r in requests:
-                self._handle_request(ctx, r)
+            self.run_requests(ctx)
 
-    def _handle_request(self, ctx: AnalysisContext, r: str) -> None:
+    def handle_request(self, ctx: AnalysisContext, r: str) -> None:
         """Run what the verifier asked for again (shapes merged and relaxed, connections with the
         text layout, a forced re-read), then the topology."""
         if r == "shapes":
-            self._again(ctx, "shapes", mode="merge", relax=True)
+            self.rerun(ctx, "shapes", mode="merge", relax=True)
         elif r == "connections":
-            self._again(ctx, "connections")
-            self._again(ctx, "text_layout")  # connectors and text share the leftover ink
+            self.rerun(ctx, "connections")
+            self.rerun(ctx, "text_layout")  # connectors and text share the leftover ink
         elif r == "text_reader" and self.agents["text_reader"].can_run():
-            self._again(ctx, "text_reader", force=True)
-        self._again(ctx, "topology")
+            self.rerun(ctx, "text_reader", force=True)
+        self.rerun(ctx, "topology")
 
     # ---------------------------------------------------------------- planner
     def _default_next(self, ctx: AnalysisContext) -> str | None:
@@ -424,7 +439,7 @@ class Orchestrator:
             params = _allowed_params(action, params)
             if reason:
                 ctx.log("planner", f"-> {action} {params or ''}: {reason}")
-            rep = self._run(ctx, action, **params)
+            rep = self.run_step(ctx, action, **params)
             history.append(f"{action}: {rep.summary}")
             last.append(action)
             if action in ctx.requests:
@@ -463,7 +478,7 @@ class Orchestrator:
         """Final topology, compact ids, then redo the steps whose results refer to ids; note the VLMs used."""
         g = ctx.graph
         if "stop" not in ctx.facts and "shapes" in ctx.facts and self.agents["topology"].ready(ctx):
-            self._again(ctx, "topology")
+            self.rerun(ctx, "topology")
         g.renumber()
         self._redo_id_dependent_steps(ctx)
         if not g.summary and (g.shapes or g.texts):
@@ -475,11 +490,11 @@ class Orchestrator:
         which renumbering changed (and the reading may predate the verifier)."""
         g = ctx.graph
         if g.eg is not None:
-            self._again(ctx, "eg", force=True)
+            self.rerun(ctx, "eg", force=True)
         if "text_blocks" in ctx.facts or g.text_blocks:
-            self._again(ctx, "text_blocks")
+            self.rerun(ctx, "text_blocks")
         if "diagrams" in ctx.facts or g.diagrams:
-            self._again(ctx, "diagrams")
+            self.rerun(ctx, "diagrams")
 
     def _vlms_used(self) -> list[str]:
         """The names of the VLMs the agents (and the planner, in planner mode) use."""

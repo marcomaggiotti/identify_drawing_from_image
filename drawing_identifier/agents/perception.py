@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from typing import Any
 
 import cv2
@@ -32,56 +33,50 @@ class PreprocessAgent(Agent):
     invalidates = ("triaged", "shapes", "connections", "text_regions", "topology", "vlm_analysis", "text_read", "verified", "eg", "text_blocks", "diagrams")
 
     def run(self, ctx: AnalysisContext, rotation: int | None = None, **_: Any) -> AgentReport:
-        cfg = self.config.preprocess
-        # a new working image invalidates every coordinate on the blackboard
-        g = ctx.graph
-        g.shapes, g.connections, g.texts, g.relations = [], [], [], []
-        ctx.artifacts.clear()
-        ctx.text_height = None
-        fixed: int | None = rotation
-        if fixed is None and str(cfg.orientation).lower() not in ("auto",):
-            fixed = 0 if str(cfg.orientation).lower() == "none" else int(cfg.orientation)
-        prep = preprocess(ctx.original, cfg.max_side, cfg.crop_page, fixed, cfg.remove_rules, polish=cfg.polish, orientation=cfg.orientation_params)
-        how = "fixed" if fixed is not None else "classical"
-        if fixed is None and self.vlm is not None and _ask_vlm_orientation(cfg.orientation_use_vlm, prep):
-            choice = self._ask_orientation(prep.image)
-            if choice is not None and choice != 0:
-                new_rot = (prep.rotation + choice) % 360
-                prep = preprocess(ctx.original, cfg.max_side, cfg.crop_page, new_rot, cfg.remove_rules, polish=cfg.polish, orientation=cfg.orientation_params)
-                how = "vlm"
-            elif choice == 0:
-                how = "classical+vlm"
-        if cfg.clean_prose:
-            from ..vision.clean import CleanParams, keep_mask
+        """Make the working image: crop, turn upright, binarise; optionally cut out far text.
 
-            keep, _ = keep_mask(prep.ink, prep.image, prep.stroke_width, CleanParams(reach_frac=cfg.clean_reach))
-            removed = 1.0 - keep.sum() / max(1, prep.ink.sum())
-            # keep the full ink: the text-only step and the UI still need the text that was cut out
-            prep.ink_full = prep.ink
-            ctx.artifacts["far_text_mask"] = prep.ink & ~keep
-            prep.ink = prep.ink & keep
-            prep.notes.append(f"text far from the drawings cut out: {removed:.0%} of the ink")
+        Steps, in order: empty the blackboard (a new working image invalidates every
+        coordinate), preprocess with a fixed or estimated rotation, let the VLM settle
+        upright vs upside down when unsure, cut out text far from the drawings when
+        ``clean_prose`` is on, and record the image facts on the graph.
+        """
+        _reset_blackboard(ctx)
+        fixed = rotation if rotation is not None else _configured_rotation(self.config.preprocess.orientation)
+        prep = self._preprocess(ctx, fixed)
+        how = "fixed" if fixed is not None else "classical"
+        if fixed is None:
+            prep, how = self._orient_with_vlm(ctx, prep, how)
+        if self.config.preprocess.clean_prose:
+            _cut_far_text(ctx, prep, self.config.preprocess.clean_reach)
         ctx.prep = prep
-        h, w = prep.ink.shape
-        ow, oh = prep.original_size
-        crop = BBox(x=prep.crop[0], y=prep.crop[1], w=prep.crop[2], h=prep.crop[3]) if prep.crop else None
-        ctx.graph.image = ImageInfo(
-            path=ctx.source,
-            original_width=ow,
-            original_height=oh,
-            width=w,
-            height=h,
-            rotation=prep.rotation,
-            crop=crop,
-            scale=round(prep.scale, 5),
-            stroke_width=round(prep.stroke_width, 2),
-        )
+        ctx.graph.image = _image_info(ctx.source, prep)
         ctx.graph.notes.extend(prep.notes)
+        w, h = ctx.graph.image.width, ctx.graph.image.height
         return AgentReport(
             self.name,
             f"working image {w}x{h}, rotation {prep.rotation} ({how}), stroke width {prep.stroke_width:.1f}px",
             {"rotation": prep.rotation, "orientation_method": how, "stroke_width": prep.stroke_width},
         )
+
+    def _preprocess(self, ctx: AnalysisContext, rotation: int | None):
+        """Run the image preprocessing with this step's settings; ``None`` estimates the rotation."""
+        cfg = self.config.preprocess
+        return preprocess(ctx.original, cfg.max_side, cfg.crop_page, rotation, cfg.remove_rules, polish=cfg.polish, orientation=cfg.orientation_params)
+
+    def _orient_with_vlm(self, ctx: AnalysisContext, prep, how: str):
+        """Ask the VLM whether the page is upside down, when the settings say it is worth a call.
+
+        Returns the (possibly re-made) preprocessing and how the rotation was decided:
+        ``vlm`` when the VLM turned the page, ``classical+vlm`` when it confirmed it.
+        """
+        if self.vlm is None or not _ask_vlm_orientation(self.config.preprocess.orientation_use_vlm, prep):
+            return prep, how
+        choice = self._ask_orientation(prep.image)
+        if choice == 0:
+            return prep, "classical+vlm"
+        if choice is None:
+            return prep, how
+        return self._preprocess(ctx, (prep.rotation + choice) % 360), "vlm"
 
     def _ask_orientation(self, img: np.ndarray) -> int | None:
         """Show the page as-is and upside-down side by side; returns extra rotation (0 or 180)."""
@@ -104,6 +99,56 @@ class PreprocessAgent(Agent):
         except Exception as e:  # VLM trouble must never break the pipeline
             log.warning("orientation VLM call failed: %s", e)
             return None
+
+
+def _reset_blackboard(ctx: AnalysisContext) -> None:
+    """Forget everything found on the previous working image: its coordinates no longer hold."""
+    g = ctx.graph
+    g.shapes, g.connections, g.texts, g.relations = [], [], [], []
+    ctx.artifacts.clear()
+    ctx.text_height = None
+
+
+def _configured_rotation(orientation: Any) -> int | None:
+    """The rotation fixed in the config: ``auto`` -> ``None`` (estimate it), ``none`` -> 0, else degrees."""
+    mode = str(orientation).lower()
+    if mode == "auto":
+        return None
+    return 0 if mode == "none" else int(orientation)
+
+
+def _cut_far_text(ctx: AnalysisContext, prep, reach: float) -> None:
+    """Remove ink that is not attached to a drawing, so the shape search sees only the diagrams.
+
+    The full ink is kept on ``prep.ink_full`` because the text-only step and the UI still
+    need the text that was cut out; the cut-out ink is kept as the ``far_text_mask`` artifact.
+    """
+    from ..vision.clean import CleanParams, keep_mask
+
+    keep, _ = keep_mask(prep.ink, prep.image, prep.stroke_width, CleanParams(reach_frac=reach))
+    removed = 1.0 - keep.sum() / max(1, prep.ink.sum())
+    prep.ink_full = prep.ink
+    ctx.artifacts["far_text_mask"] = prep.ink & ~keep
+    prep.ink = prep.ink & keep
+    prep.notes.append(f"text far from the drawings cut out: {removed:.0%} of the ink")
+
+
+def _image_info(source: str | None, prep) -> ImageInfo:
+    """The image facts the graph keeps: original and working size, rotation, crop, scale, pen width."""
+    h, w = prep.ink.shape
+    ow, oh = prep.original_size
+    crop = BBox(x=prep.crop[0], y=prep.crop[1], w=prep.crop[2], h=prep.crop[3]) if prep.crop else None
+    return ImageInfo(
+        path=source,
+        original_width=ow,
+        original_height=oh,
+        width=w,
+        height=h,
+        rotation=prep.rotation,
+        crop=crop,
+        scale=round(prep.scale, 5),
+        stroke_width=round(prep.stroke_width, 2),
+    )
 
 
 def _ask_vlm_orientation(mode: bool | str, prep) -> bool:
@@ -153,14 +198,9 @@ class TriageAgent(Agent):
     uses_vlm = True
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
-        prep = ctx.prep
-        survey = self._classical(prep)
-        if self.vlm is not None:
-            try:
-                ans = self.vlm.generate_json(PAGE_SURVEY_PROMPT, [prep.image], system=SYSTEM_PROMPT, max_tokens=400)
-                survey.update(_vlm_survey(ans))
-            except Exception as e:
-                log.warning("page survey VLM call failed: %s", e)
+        """Measure the page's mix of writing and diagrams; a VLM, when available, refines the shares."""
+        survey = self._classical(ctx.prep)
+        survey.update(self._ask_vlm(ctx.prep.image))
         g = ctx.graph
         g.page = survey
         if survey.get("description") and not g.summary:
@@ -172,12 +212,23 @@ class TriageAgent(Agent):
             {"contents": survey["contents"], "n_diagram_regions": len(survey["diagram_regions"]), "ink_fraction": survey["ink_fraction"]},
         )
 
+    def _ask_vlm(self, image: np.ndarray) -> dict[str, Any]:
+        """The VLM's page survey, or nothing when there is no VLM or its answer is unusable."""
+        if self.vlm is None:
+            return {}
+        try:
+            ans = self.vlm.generate_json(PAGE_SURVEY_PROMPT, [image], system=SYSTEM_PROMPT, max_tokens=400)
+        except Exception as e:  # VLM trouble must never break the pipeline
+            log.warning("page survey VLM call failed: %s", e)
+            return {}
+        return _vlm_survey(ans)
+
     @staticmethod
     def _classical(prep) -> dict[str, Any]:
         """Diagram ink = ink reachable from enclosed shapes / heavy lines (vision.clean); the rest is writing."""
         from ..vision.clean import keep_mask
 
-        ink = (prep.ink_full if prep.ink_full is not None else prep.ink).astype(bool)  # the whole page, even when text was cut out
+        ink = prep.page_ink.astype(bool)
         total = int(ink.sum())
         keep, dbg = keep_mask(ink, prep.image, prep.stroke_width)
         diagram = float((keep & ink).sum()) / total if total else 0.0
@@ -191,30 +242,45 @@ class TriageAgent(Agent):
         }
 
 
+MAX_DIAGRAM_KINDS = 8
+MAX_DESCRIPTION_CHARS = 400
+
+
 def _vlm_survey(ans: Any) -> dict[str, Any]:
     """The usable part of a VLM survey answer (shares renormalised to sum to 1)."""
-    out: dict[str, Any] = {}
     if not isinstance(ans, dict):
-        return out
-    raw = ans.get("contents") if isinstance(ans.get("contents"), dict) else {}
-    shares = {}
-    for k in CONTENT_KINDS:
-        try:
-            shares[k] = max(0.0, float(raw.get(k, 0) or 0))
-        except (TypeError, ValueError):
-            shares[k] = 0.0
-    if sum(shares.values()) > 0:
-        tot = sum(shares.values())
-        out["contents"] = {k: round(v / tot, 3) for k, v in shares.items()}
+        return {}
+    out: dict[str, Any] = {}
+    shares = _content_shares(ans.get("contents"))
+    if shares:
+        out["contents"] = shares
         out["method"] = "vlm"
     kinds = ans.get("diagram_kinds")
     if isinstance(kinds, list):
-        out["diagram_kinds"] = [str(k) for k in kinds if k][:8]
+        out["diagram_kinds"] = [str(k) for k in kinds if k][:MAX_DIAGRAM_KINDS]
     if isinstance(ans.get("n_diagrams"), (int, float)):
         out["n_diagrams"] = int(ans["n_diagrams"])
     if ans.get("description"):
-        out["description"] = str(ans["description"])[:400]
+        out["description"] = str(ans["description"])[:MAX_DESCRIPTION_CHARS]
     return out
+
+
+def _content_shares(raw: Any) -> dict[str, float]:
+    """Prose / diagram / formula / drawing shares scaled to sum to 1; empty when none is positive."""
+    raw = raw if isinstance(raw, dict) else {}
+    shares = {k: _non_negative(raw.get(k, 0)) for k in CONTENT_KINDS}
+    total = sum(shares.values())
+    if total <= 0:
+        return {}
+    return {k: round(v / total, 3) for k, v in shares.items()}
+
+
+def _non_negative(value: Any) -> float:
+    """A share from a model answer: a number clipped at 0; anything unreadable counts as 0."""
+    try:
+        return max(0.0, float(value or 0))
+    except (TypeError, ValueError):
+        return 0.0
 
 
 # --------------------------------------------------------------------------- text-only parts
@@ -229,10 +295,11 @@ class TextBlocksAgent(Agent):
     provides = ("text_blocks",)
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
+        """Cut out the ink that is only writing and group it into blocks (shown in the Text only view)."""
         from ..vision.text_blocks import find_text_only
 
         g, prep = ctx.graph, ctx.prep
-        ink = prep.ink_full if prep.ink_full is not None else prep.ink
+        ink = prep.page_ink
         res = find_text_only(prep.image, ink, prep.stroke_width, g)
         ctx.artifacts["text_only_mask"] = res.mask
         g.text_blocks = [b.to_dict() for b in res.blocks]
@@ -255,6 +322,7 @@ class DiagramsAgent(Agent):
     provides = ("diagrams",)
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
+        """Find each separate diagram's box (for the Diagrams view and the database)."""
         from ..vision.diagrams import DiagramParams, find_diagrams
         from ..vision.text_blocks import line_height
 
@@ -263,7 +331,7 @@ class DiagramsAgent(Agent):
         if not cfg.enabled:
             g.diagrams = []
             return AgentReport(self.name, "skipped: diagrams.enabled is false", skipped=True)
-        ink = prep.ink_full if prep.ink_full is not None else prep.ink
+        ink = prep.page_ink
         lh = line_height(None, ink, prep.stroke_width)  # from the ink: text items can be whole lines
         p = DiagramParams(
             faint_gray=cfg.faint_gray, min_area_lines2=cfg.min_area_lines2, grow_lines=cfg.grow_lines, pad_lines=cfg.pad_lines
@@ -276,6 +344,7 @@ class DiagramsAgent(Agent):
 
 # --------------------------------------------------------------------------- shapes
 def _iou_xyxy(a, b) -> float:
+    """Intersection over union of two ``(x0, y0, x1, y1)`` boxes."""
     ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
     iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
     inter = ix * iy
@@ -295,6 +364,7 @@ class ShapeDetectionAgent(Agent):
         self._local = None
 
     def _local_detector(self):
+        """The trained shape detector when the config asks for it, loaded once; else ``None``."""
         cfg = self.config.shapes
         if "yolo" not in cfg.detector or not cfg.weights:
             return None
@@ -308,47 +378,25 @@ class ShapeDetectionAgent(Agent):
         """Second, independent witness: the ensemble oval detector (many diverse traces + consensus).
 
         A strongly agreed ellipse confirms (retypes) an irregular region it matches, or is added
-        when the main detector missed that outline entirely (open / gappy cuts)."""
+        when the main detector missed that outline entirely (open / gappy cuts). Returns how
+        many shapes were added or retyped."""
         from ..vision.oval_ensemble import AggPolicy, detect_ovals
 
         cfg = self.config.shapes
         pol = AggPolicy.load(cfg.spiral_policy) if cfg.spiral_policy else AggPolicy()
-        res = detect_ovals(prep.image, pol, cfg.spiral_families)
-        n = 0
-        for d in res.detections:
+        changed = 0
+        for d in detect_ovals(prep.image, pol, cfg.spiral_families).detections:
             strong = d.agreement >= cfg.spiral_min_agree and (len(d.families) > 1 or cfg.spiral_families != "both")
-            best, best_iou = None, 0.0
-            for s in shapes:
-                iou = _ellipse_shape_iou(d, s, prep.ink.shape)
-                if iou > best_iou:
-                    best, best_iou = s, iou
-            if best is not None and best_iou >= 0.6:
-                if "spiral" not in best.source:
-                    best.source.append("spiral")
-                best.attributes["spiral_agreement"] = d.agreement
-                if best.type == ShapeType.REGION and strong:
-                    best.attributes["cv_type"] = best.type.value
-                    best.type = ShapeType.ELLIPSE if min(d.axes) / max(d.axes) < 0.85 else ShapeType.CIRCLE
-                    n += 1
-                best.confidence = round(min(1.0, best.confidence + 0.1), 3)
-            elif strong and best_iou < 0.3:
-                poly = d.polygon(72)
-                st = ShapeType.ELLIPSE if min(d.axes) / max(d.axes) < 0.85 else ShapeType.CIRCLE
-                shapes.append(
-                    Shape(
-                        id="",
-                        type=st,
-                        bbox=BBox.from_points(poly).round(),
-                        polygon=poly,
-                        confidence=round(float(d.confidence), 3),
-                        source=["spiral"],
-                        attributes={"spiral_agreement": d.agreement, "families": d.families, "boundary_support": d.bsupport},
-                    )
-                )
-                n += 1
-        return n
+            best, best_iou = _best_ellipse_match(d, shapes, prep.ink.shape)
+            if best is not None and best_iou >= SPIRAL_CONFIRM_IOU:
+                changed += _confirm_with_spiral(best, d, strong)
+            elif strong and best_iou < SPIRAL_NEW_MAX_IOU:
+                shapes.append(_spiral_shape(d))
+                changed += 1
+        return changed
 
     def _params(self, prep, relax: bool, overrides: dict[str, Any]) -> ShapeDetectorParams:
+        """Detector settings from the config, the planner's overrides (clamped) and, if asked, relaxed."""
         cfg = self.config.shapes
         params = ShapeDetectorParams(
             stroke_width=prep.stroke_width,
@@ -368,6 +416,7 @@ class ShapeDetectionAgent(Agent):
 
     @staticmethod
     def _detect_cv(prep, params: ShapeDetectorParams) -> list[Shape]:
+        """Shapes found by the classical detector, as graph shapes with simplified outlines."""
         out = []
         for c in detect_shapes(prep.ink, params):
             out.append(
@@ -384,66 +433,145 @@ class ShapeDetectionAgent(Agent):
         return out
 
     def _fuse_local(self, prep, shapes: list[Shape]) -> int:
-        """Detections of the trained detector confirm / retype a matching shape or are added."""
+        """Detections of the trained detector confirm / retype a matching shape or are added.
+
+        Returns how many shape detections the trained detector made."""
         det = self._local_detector()
         if det is None:
             return 0
         local = [d for d in det.detect(prep.image) if d["class"] in {t.value for t in ShapeType}]
         for d in local:
-            box = d["bbox"]
-            match = max(shapes, key=lambda s: _iou_xyxy(s.bbox.xyxy, box), default=None)
-            if match is not None and _iou_xyxy(match.bbox.xyxy, box) >= 0.5:
-                if "yolo" not in match.source:
-                    match.source.append("yolo")
-                if match.type in (ShapeType.REGION, ShapeType.POLYGON, ShapeType.UNKNOWN) or d["conf"] > match.confidence:
-                    match.attributes["cv_type"] = match.type.value
-                    match.type = ShapeType(d["class"])
-                match.confidence = round(max(match.confidence, d["conf"]), 3)
-                continue
-            poly = d.get("polygon") or []
-            b = BBox.from_xyxy(*box)
-            if len(poly) < 3:
-                from ..prompts import bbox_polygon
-
-                poly = bbox_polygon(b, ShapeType(d["class"]))
-            shapes.append(Shape(id="", type=ShapeType(d["class"]), bbox=b.round(), polygon=[tuple(p) for p in poly], confidence=round(d["conf"], 3), source=["yolo"]))
+            match = max(shapes, key=lambda s: _iou_xyxy(s.bbox.xyxy, d["bbox"]), default=None)
+            if match is not None and _iou_xyxy(match.bbox.xyxy, d["bbox"]) >= LOCAL_MATCH_IOU:
+                _confirm_with_local(match, d)
+            else:
+                shapes.append(_local_shape(d))
         return len(local)
 
     @staticmethod
     def _store(g, shapes: list[Shape], mode: str, relax: bool) -> str:
-        """Put the new shapes in the graph: ``merge`` adds only new outlines, ``replace`` swaps detector output."""
+        """Put the new shapes in the graph: ``merge`` adds only new outlines, ``replace`` swaps detector output.
+
+        Returns the summary line for the step's report."""
         if mode == "merge":
             added = 0
-            for s in shapes:
-                if all(_iou_xyxy(s.bbox.xyxy, o.bbox.xyxy) < 0.5 for o in g.shapes):
-                    s.id = g.next_id("S")
-                    g.shapes.append(s)
+            for s in shapes:  # checked one by one: a shape added here also blocks its own duplicates
+                if all(_iou_xyxy(s.bbox.xyxy, o.bbox.xyxy) < MERGE_DUPLICATE_IOU for o in g.shapes):
+                    _add_with_ids(g, [s])
                     added += 1
             return f"re-scan ({'relaxed' if relax else 'default'}) added {added} shape(s)"
         g.shapes = [s for s in g.shapes if "cv" not in s.source and "yolo" not in s.source]
-        for s in shapes:
-            s.id = g.next_id("S")
-            g.shapes.append(s)
-        return f"{len(shapes)} shape(s): " + ", ".join(f"{n} {t}" for t, n in sorted(_count(s.type.value for s in shapes).items()))
+        _add_with_ids(g, shapes)
+        return f"{len(shapes)} shape(s): " + ", ".join(f"{n} {t}" for t, n in sorted(Counter(s.type.value for s in shapes).items()))
 
     def run(self, ctx: AnalysisContext, mode: str = "replace", relax: bool = False, **overrides: Any) -> AgentReport:
+        """Detect the shapes with the configured detectors and store them on the graph.
+
+        ``mode="merge"`` (a re-scan asked by the verifier) only adds outlines not found yet;
+        ``relax`` loosens the thresholds for faint drawings; ``overrides`` are the planner's
+        numeric settings (``min_shape_scale``, ``gap_close_scale``, ``fit_threshold``).
+        """
         prep = ctx.prep
         relax = _flag(relax)
-        tokens = set(self.config.shapes.detector.split("+"))
+        detectors = set(self.config.shapes.detector.split("+"))
         shapes: list[Shape] = []
-        if "cv" in tokens or (self._local_detector() is None and "spiral" not in tokens):
+        if "cv" in detectors or (self._local_detector() is None and "spiral" not in detectors):
             shapes = self._detect_cv(prep, self._params(prep, relax, overrides))
         n_local = self._fuse_local(prep, shapes)
-        n_spiral = self._fuse_spiral(prep, shapes) if "spiral" in tokens else 0
+        n_spiral = self._fuse_spiral(prep, shapes) if "spiral" in detectors else 0
         summary = self._store(ctx.graph, shapes, mode, relax)
         if n_local:
             summary += f" (local detector: {n_local} detections)"
-        if "spiral" in tokens:
+        if "spiral" in detectors:
             summary += f" (oval ensemble: {n_spiral} added/confirmed)"
         data: dict[str, Any] = {"n_shapes": len(ctx.graph.shapes)}
         if mode == "merge":
             data["invalidates"] = ["topology", "verified"]  # existing connections/texts stay valid
         return AgentReport(self.name, summary, data)
+
+
+LOCAL_MATCH_IOU = 0.5  # a trained-detector box this close to a shape describes that shape
+MERGE_DUPLICATE_IOU = 0.5  # a re-scanned shape this close to a stored one is not new
+VAGUE_SHAPE_TYPES = (ShapeType.REGION, ShapeType.POLYGON, ShapeType.UNKNOWN)
+
+
+def _add_with_ids(g, shapes: list[Shape]) -> None:
+    """Give each shape the next free ``S`` id and add it to the graph."""
+    for s in shapes:
+        s.id = g.next_id("S")
+        g.shapes.append(s)
+
+
+def _confirm_with_local(shape: Shape, det: dict) -> None:
+    """Record the trained detector's vote; it retypes a vague shape or one it is surer about."""
+    if "yolo" not in shape.source:
+        shape.source.append("yolo")
+    if shape.type in VAGUE_SHAPE_TYPES or det["conf"] > shape.confidence:
+        shape.attributes["cv_type"] = shape.type.value
+        shape.type = ShapeType(det["class"])
+    shape.confidence = round(max(shape.confidence, det["conf"]), 3)
+
+
+def _local_shape(det: dict) -> Shape:
+    """A new shape for a trained-detector box no other detector found (box outline when it has no polygon)."""
+    poly = det.get("polygon") or []
+    box = BBox.from_xyxy(*det["bbox"])
+    if len(poly) < 3:
+        from ..prompts import bbox_polygon
+
+        poly = bbox_polygon(box, ShapeType(det["class"]))
+    return Shape(id="", type=ShapeType(det["class"]), bbox=box.round(), polygon=[tuple(p) for p in poly], confidence=round(det["conf"], 3), source=["yolo"])
+
+
+SPIRAL_CONFIRM_IOU = 0.6  # an ensemble ellipse this close to a shape is the same outline
+SPIRAL_NEW_MAX_IOU = 0.3  # ...and one this far from every shape is an outline the detector missed
+SPIRAL_CONFIRMATION_BOOST = 0.1
+CIRCLE_AXIS_RATIO = 0.85  # minor/major axis above this reads as a circle
+
+
+def _best_ellipse_match(det, shapes: list[Shape], shape_hw) -> tuple[Shape | None, float]:
+    """The shape whose outline overlaps the ensemble ellipse most, and that overlap (mask IoU)."""
+    best, best_iou = None, 0.0
+    for s in shapes:
+        iou = _ellipse_shape_iou(det, s, shape_hw)
+        if iou > best_iou:
+            best, best_iou = s, iou
+    return best, best_iou
+
+
+def _confirm_with_spiral(shape: Shape, det, strong: bool) -> int:
+    """Record the ensemble's vote on a matching shape; a strong vote retypes an irregular region.
+
+    Returns 1 when the shape was retyped, 0 when it was only confirmed."""
+    if "spiral" not in shape.source:
+        shape.source.append("spiral")
+    shape.attributes["spiral_agreement"] = det.agreement
+    retyped = 0
+    if shape.type == ShapeType.REGION and strong:
+        shape.attributes["cv_type"] = shape.type.value
+        shape.type = _ellipse_type(det)
+        retyped = 1
+    shape.confidence = round(min(1.0, shape.confidence + SPIRAL_CONFIRMATION_BOOST), 3)
+    return retyped
+
+
+def _spiral_shape(det) -> Shape:
+    """A new shape for an ellipse only the ensemble found."""
+    poly = det.polygon(72)
+    return Shape(
+        id="",
+        type=_ellipse_type(det),
+        bbox=BBox.from_points(poly).round(),
+        polygon=poly,
+        confidence=round(float(det.confidence), 3),
+        source=["spiral"],
+        attributes={"spiral_agreement": det.agreement, "families": det.families, "boundary_support": det.bsupport},
+    )
+
+
+def _ellipse_type(det) -> ShapeType:
+    """Ellipse or circle, from the ratio of the detection's axes."""
+    return ShapeType.ELLIPSE if min(det.axes) / max(det.axes) < CIRCLE_AXIS_RATIO else ShapeType.CIRCLE
 
 
 def _ellipse_shape_iou(det, s: Shape, shape_hw) -> float:
@@ -472,16 +600,10 @@ def _num(v: Any, default: float, lo: float, hi: float) -> float:
 
 
 def _flag(v: Any) -> bool:
+    """A yes/no setting that a planner VLM may send as text (``"true"``, ``"yes"``, ``"1"``)."""
     if isinstance(v, str):
         return v.strip().lower() in ("true", "yes", "1", "y")
     return bool(v)
-
-
-def _count(items) -> dict:
-    out: dict = {}
-    for i in items:
-        out[i] = out.get(i, 0) + 1
-    return out
 
 
 # --------------------------------------------------------------------------- connections
@@ -493,42 +615,52 @@ class ConnectionAgent(Agent):
     invalidates = ("text_regions", "topology", "verified", "eg", "text_blocks", "diagrams")
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
+        """Trace the connectors once the shape outlines are erased, and replace the detected ones on the graph."""
+        lines = self._trace(ctx)
+        g = ctx.graph
+        g.connections = [c for c in g.connections if "cv" not in c.source]
+        for ln in lines:
+            g.connections.append(_connection(g.next_id("C"), ln))
+        n_heavy = sum(1 for ln in lines if ln.heavy)
+        n_arrow = sum(1 for ln in lines if ln.heads)
+        return AgentReport(self.name, f"{len(lines)} connector(s): {n_heavy} heavy, {n_arrow} arrow(s)", {"n_connections": len(lines)})
+
+    def _trace(self, ctx: AnalysisContext) -> list:
+        """The lines left once the shape outlines are erased; keeps the masks later steps use as artifacts."""
         prep = ctx.prep
         cfg = self.config.connections
         contours = [np.asarray(s.polygon) for s in ctx.graph.shapes if len(s.polygon) >= 3]
         ring = shape_ring_mask(prep.ink.shape, contours, prep.stroke_width)
-        th = estimate_text_height(prep.ink & ~ring, prep.stroke_width)
-        lines, text_mask, conn_mask = extract_lines(
-            prep.ink,
-            ring,
-            LineParams(
-                stroke_width=prep.stroke_width,
-                heavy_ratio=cfg.heavy_ratio,
-                min_line_scale=cfg.min_line_scale,
-                min_length_px=2.5 * th,
-            ),
+        text_height = estimate_text_height(prep.ink & ~ring, prep.stroke_width)
+        params = LineParams(
+            stroke_width=prep.stroke_width,
+            heavy_ratio=cfg.heavy_ratio,
+            min_line_scale=cfg.min_line_scale,
+            min_length_px=MIN_LINE_TEXT_HEIGHTS * text_height,
         )
+        lines, text_mask, conn_mask = extract_lines(prep.ink, ring, params)
         ctx.artifacts.update({"ring": ring, "text_mask": text_mask, "connector_mask": conn_mask})
-        g = ctx.graph
-        g.connections = [c for c in g.connections if "cv" not in c.source]
-        for ln in lines:
-            heads = set(ln.heads)
-            eps = [Endpoint(point=(round(p[0], 1), round(p[1], 1)), is_head=p in heads) for p in ln.endpoints]
-            g.connections.append(
-                Connection(
-                    id=g.next_id("C"),
-                    type=ConnectionType.ARROW if heads else ConnectionType.LINE,
-                    path=[(round(x, 1), round(y, 1)) for x, y in ln.path],
-                    endpoints=eps,
-                    heavy=ln.heavy,
-                    confidence=0.8 if ln.pieces == 1 else 0.7,
-                    source=["cv"],
-                    attributes={"length_px": round(ln.length, 1), "width_px": round(ln.width, 2), "pieces": ln.pieces},
-                )
-            )
-        n_heavy = sum(1 for ln in lines if ln.heavy)
-        n_arrow = sum(1 for ln in lines if ln.heads)
-        return AgentReport(self.name, f"{len(lines)} connector(s): {n_heavy} heavy, {n_arrow} arrow(s)", {"n_connections": len(lines)})
+        return lines
+
+
+MIN_LINE_TEXT_HEIGHTS = 2.5  # a connector is at least this many text heights long
+SINGLE_PIECE_CONFIDENCE = 0.8
+JOINED_PIECES_CONFIDENCE = 0.7  # a line re-joined across an outline is less certain
+
+
+def _connection(cid: str, ln) -> Connection:
+    """The graph connection for a traced line: an arrow when it has heads, else a plain line."""
+    heads = set(ln.heads)
+    return Connection(
+        id=cid,
+        type=ConnectionType.ARROW if heads else ConnectionType.LINE,
+        path=[(round(x, 1), round(y, 1)) for x, y in ln.path],
+        endpoints=[Endpoint(point=(round(p[0], 1), round(p[1], 1)), is_head=p in heads) for p in ln.endpoints],
+        heavy=ln.heavy,
+        confidence=SINGLE_PIECE_CONFIDENCE if ln.pieces == 1 else JOINED_PIECES_CONFIDENCE,
+        source=["cv"],
+        attributes={"length_px": round(ln.length, 1), "width_px": round(ln.width, 2), "pieces": ln.pieces},
+    )
 
 
 # --------------------------------------------------------------------------- text layout
@@ -540,6 +672,7 @@ class TextLayoutAgent(Agent):
     invalidates = ("text_read", "topology", "verified", "eg", "text_blocks", "diagrams")
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
+        """Locate the words left after shapes and connectors are removed, keeping earlier readings."""
         text_mask = ctx.artifacts.get("text_mask")
         if text_mask is None:
             text_mask = ctx.prep.ink
@@ -547,31 +680,45 @@ class TextLayoutAgent(Agent):
         ctx.text_height = th
         method = "ink grouping"
         if self.config.text.regions == "craft":
-            from ..vision.text_layout import TextBlob, craft_regions
-
-            try:
-                boxes = craft_regions(ctx.prep.image)
-                blobs = [TextBlob(b, int(text_mask[b[1] : b[3], b[0] : b[2]].sum()), 1) for b in boxes]
-                blobs = [b for b in blobs if b.ink_pixels > 0]  # boxes over erased outlines / connectors only
-                method = "CRAFT"
-            except Exception as e:  # missing easyocr / weights: keep the morphological regions
-                ctx.graph.notes.append(f"CRAFT text regions unavailable ({e.__class__.__name__}); used ink grouping")
-        g = ctx.graph
-        previous = [t for t in g.texts if "cv" in t.source]
-        g.texts = [t for t in g.texts if "cv" not in t.source]
-        for b in blobs:
-            x0, y0, x1, y1 = b.bbox
-            box = BBox.from_xyxy(x0, y0, x1, y1)
-            # an existing (VLM) text at the same spot keeps its transcription
-            if any(t.bbox.iou(box) > 0.5 for t in g.texts):
-                continue
-            item = TextItem(id=g.next_id("T"), bbox=box, confidence=0.5, source=["cv"])
-            # on a re-run, keep what was already read for the same region
-            old = max(previous, key=lambda t: t.bbox.iou(box), default=None)
-            if old is not None and old.text and old.bbox.iou(box) > 0.6:
-                item.text, item.confidence, item.crossed_out, item.source = old.text, old.confidence, old.crossed_out, list(old.source)
-            g.texts.append(item)
+            blobs, method = _craft_blobs(ctx, text_mask, blobs)
+        _store_text_regions(ctx.graph, blobs)
         return AgentReport(self.name, f"{len(blobs)} text region(s) by {method}, text height ~{th:.0f}px", {"n_texts": len(blobs), "text_height": th})
+
+
+TEXT_DUPLICATE_IOU = 0.5  # an existing (VLM) text this close is the same word
+SAME_REGION_IOU = 0.6  # a region this close to one read before keeps that reading
+NEW_REGION_CONFIDENCE = 0.5
+
+
+def _craft_blobs(ctx: AnalysisContext, text_mask: np.ndarray, blobs: list) -> tuple[list, str]:
+    """Text regions from the CRAFT detector; falls back to the ink grouping when it is not installed."""
+    from ..vision.text_layout import TextBlob, craft_regions
+
+    try:
+        boxes = craft_regions(ctx.prep.image)
+    except Exception as e:  # missing easyocr / weights: keep the morphological regions
+        ctx.graph.notes.append(f"CRAFT text regions unavailable ({e.__class__.__name__}); used ink grouping")
+        return blobs, "ink grouping"
+    found = [TextBlob(b, int(text_mask[b[1] : b[3], b[0] : b[2]].sum()), 1) for b in boxes]
+    return [b for b in found if b.ink_pixels > 0], "CRAFT"  # drop boxes over erased outlines / connectors only
+
+
+def _store_text_regions(g, blobs: list) -> None:
+    """Replace the detected text regions on the graph.
+
+    A region where a VLM already put a text is skipped (that text keeps its transcription);
+    on a re-run, a region matching one read before keeps what was read."""
+    previous = [t for t in g.texts if "cv" in t.source]
+    g.texts = [t for t in g.texts if "cv" not in t.source]
+    for b in blobs:
+        box = BBox.from_xyxy(*b.bbox)
+        if any(t.bbox.iou(box) > TEXT_DUPLICATE_IOU for t in g.texts):
+            continue
+        item = TextItem(id=g.next_id("T"), bbox=box, confidence=NEW_REGION_CONFIDENCE, source=["cv"])
+        old = max(previous, key=lambda t: t.bbox.iou(box), default=None)
+        if old is not None and old.text and old.bbox.iou(box) > SAME_REGION_IOU:
+            item.text, item.confidence, item.crossed_out, item.source = old.text, old.confidence, old.crossed_out, list(old.source)
+        g.texts.append(item)
 
 
 # --------------------------------------------------------------------------- topology
@@ -583,6 +730,7 @@ class TopologyAgent(Agent):
     invalidates = ("eg", "text_blocks", "diagrams")  # the existential-graph reading is built on the topology
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
+        """Recompute every relation between shapes, texts and line ends."""
         update_topology(
             ctx.graph,
             ctx.sw,

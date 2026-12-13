@@ -111,8 +111,8 @@ def test_rerun_upstream_agent_invalidates_downstream_facts(simple_drawing, cv_co
     orc = Orchestrator(cv_config)
     res = orc.analyze(simple_drawing)
     ctx = res.context
-    orc._run(ctx, "shapes")
+    orc.run_step(ctx, "shapes")
     assert "connections" not in ctx.facts and "topology" not in ctx.facts
-    orc._run(ctx, "preprocess")
+    orc.run_step(ctx, "preprocess")
     assert ctx.facts == {"preprocessed"}
     assert not ctx.graph.shapes

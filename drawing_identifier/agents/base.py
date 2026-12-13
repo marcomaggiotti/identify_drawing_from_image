@@ -61,6 +61,7 @@ class AnalysisContext:
         self.graph.trace.append(TraceEvent(step=self.step, agent=agent, message=message, data=data, seconds=round(seconds, 3)))
 
     def state_summary(self) -> str:
+        """A few lines on what the analysis has found so far, for the planner VLM's prompt."""
         g = self.graph
         st = g.stats()
         lines = [

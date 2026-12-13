@@ -43,6 +43,7 @@ class StepState(TypedDict, total=False):
 
 
 def available() -> tuple[bool, str]:
+    """Whether LangGraph is installed, and how to install it when it is not."""
     try:
         import langgraph  # noqa: F401
     except ImportError:
@@ -52,77 +53,99 @@ def available() -> tuple[bool, str]:
 
 def build_graph(orc: "Orchestrator", ctx: "AnalysisContext", workflow: "Workflow"):
     """Compile ``workflow`` into a LangGraph ``StateGraph`` acting on ``ctx``."""
-    from langgraph.graph import END, START, StateGraph
+    return _GraphBuilder(orc, ctx).build([n for n in workflow.order() if n.enabled])
 
-    from ..config import config_with
 
-    order = [n for n in workflow.order() if n.enabled]
-    sg = StateGraph(StepState)
+class _GraphBuilder:
+    """Turns the enabled workflow steps, in run order, into LangGraph nodes and edges.
 
-    def step(node):
+    Every step becomes one node and runs after the previous one. A verifier step becomes two
+    nodes: the check, and a repair node that runs what the verifier asked for and loops back.
+    """
+
+    def __init__(self, orc: "Orchestrator", ctx: "AnalysisContext"):
+        """Build nodes that run ``orc``'s agents on the blackboard ``ctx``."""
+        from langgraph.graph import StateGraph
+
+        self.orc, self.ctx = orc, ctx
+        self.sg = StateGraph(StepState)
+
+    def build(self, order: list):
+        """Add a node per step, chain them start to end, and compile the graph."""
+        from langgraph.graph import END, START
+
+        if not order:
+            self.sg.add_node("nothing", lambda s: {})
+            self.sg.add_edge(START, "nothing")
+            self.sg.add_edge("nothing", END)
+            return self.sg.compile()
+        for node in order:
+            self._add_node(node)
+        self.sg.add_edge(START, order[0].id)
+        for i, node in enumerate(order):
+            self._add_edges(node, order[i + 1].id if i + 1 < len(order) else END)
+        return self.sg.compile()
+
+    def _add_node(self, node) -> None:
+        """One node for a step; a verifier gets a second node for its repairs."""
+        if node.agent == "verifier":
+            self.sg.add_node(node.id, self._verify(node))
+            self.sg.add_node(f"{node.id}_repair", self._repair)
+        else:
+            self.sg.add_node(node.id, self._step(node))
+
+    def _add_edges(self, node, nxt: str) -> None:
+        """Edge to the next step; a verifier instead loops repair -> verify until it is satisfied."""
+        if node.agent == "verifier":
+            self.sg.add_conditional_edges(node.id, _after_verify, {"repair": f"{node.id}_repair", "next": nxt})
+            self.sg.add_edge(f"{node.id}_repair", node.id)
+        else:
+            self.sg.add_edge(node.id, nxt)
+
+    def _step(self, node):
+        """The node function of an ordinary step: run its agent when it can, count the step."""
+
         def run(state: StepState) -> StepState:
-            if "stop" in ctx.facts:
+            """Run the step unless the analysis was stopped or the step cannot run."""
+            if "stop" in self.ctx.facts or not self.orc.run_node(self.ctx, node):
                 return {}
-            agent = orc.agents[node.agent]
-            if not agent.ready(ctx):
-                return {}
-            if not agent.can_run():
-                ctx.log(node.agent, "skipped: no VLM configured" if agent.needs_vlm or agent.uses_vlm else "skipped")
-                return {}
-            orc._run(ctx, node.agent, **node.params)
             return {"steps": state.get("steps", 0) + 1}
 
         return run
 
-    def verify(node):
+    def _verify(self, node):
+        """The node function of a verifier step: one verification round, then the topology again."""
         settings = node.params.get("settings")
-        cfg = config_with(orc.config, settings).verifier if settings else orc.config.verifier
+        cfg = self.orc.verifier_config(settings)
         max_rounds = cfg.max_rounds if node.params.get("max_rounds") is None else int(node.params["max_rounds"])
 
         def run(state: StepState) -> StepState:
-            v = orc.agents["verifier"]
+            """Verify once; ``verified`` ends the loop when satisfied or out of rounds."""
+            ctx, verifier = self.ctx, self.orc.agents["verifier"]
             rounds = state.get("rounds", 0)
-            if "stop" in ctx.facts or not v.can_run() or not cfg.enabled or not v.ready(ctx) or rounds >= max_rounds:
+            if "stop" in ctx.facts or not verifier.can_run() or not cfg.enabled or not verifier.ready(ctx) or rounds >= max_rounds:
                 return {"verified": True, "rounds": 0}
-            orc._run(ctx, "verifier", settings=settings)
-            orc._again(ctx, "topology")
+            self.orc.run_step(ctx, "verifier", settings=settings)
+            self.orc.rerun(ctx, "topology")
             rounds += 1
             done = "verified" in ctx.facts or rounds >= max_rounds
             return {"verified": done, "rounds": 0 if done else rounds, "steps": state.get("steps", 0) + 1}
 
         return run
 
-    def repair(state: StepState) -> StepState:
-        requests, ctx.requests = ctx.requests, []
-        for r in requests:
-            orc._handle_request(ctx, r)
+    def _repair(self, state: StepState) -> StepState:
+        """Run what the verifier asked for, then hand back to the verifier."""
+        self.orc.run_requests(self.ctx)
         return {"verified": False}
 
-    if not order:
-        sg.add_node("nothing", lambda s: {})
-        sg.add_edge(START, "nothing")
-        sg.add_edge("nothing", END)
-        return sg.compile()
 
-    for node in order:
-        if node.agent == "verifier":
-            sg.add_node(node.id, verify(node))
-            sg.add_node(f"{node.id}_repair", repair)
-        else:
-            sg.add_node(node.id, step(node))
-    sg.add_edge(START, order[0].id)
-    for i, node in enumerate(order):
-        nxt = order[i + 1].id if i + 1 < len(order) else END
-        if node.agent == "verifier":
-            # the verification loop: not satisfied yet -> repair what it asked for -> verify again
-            sg.add_conditional_edges(node.id, lambda s: "next" if s.get("verified") else "repair", {"repair": f"{node.id}_repair", "next": nxt})
-            sg.add_edge(f"{node.id}_repair", node.id)
-        else:
-            sg.add_edge(node.id, nxt)
-    return sg.compile()
+def _after_verify(state: StepState) -> str:
+    """Where a verifier node goes next: on to the next step, or to its repairs."""
+    return "next" if state.get("verified") else "repair"
 
 
 def run(orc: "Orchestrator", ctx: "AnalysisContext", workflow: "Workflow") -> dict[str, Any]:
+    """Run the workflow through LangGraph, streaming each node's update; returns the final state."""
     graph = build_graph(orc, ctx, workflow)
     rounds = max(1, orc.config.verifier.max_rounds)
     limit = 10 + len(workflow.nodes) * (3 * rounds + 2)

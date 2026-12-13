@@ -56,6 +56,11 @@ class Preprocessed:
         h, w = self.ink.shape
         return w, h
 
+    @property
+    def page_ink(self) -> np.ndarray:
+        """All the ink on the page, including text cut out of ``ink`` as far from the drawings."""
+        return self.ink_full if self.ink_full is not None else self.ink
+
 
 def preprocess(
     bgr: np.ndarray,
