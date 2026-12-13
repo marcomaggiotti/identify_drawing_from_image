@@ -119,7 +119,17 @@ class VLMRegistry:
         self._auto: str | None | bool = False  # False = not resolved yet
         self._available: list[str] | None = None
 
+    def add_overrides(self, overrides: dict[str, VLMBackend]) -> None:
+        """Force backends for some agents (agent name, or "*" for every agent)."""
+        self._overrides.update(overrides)
+
+    @property
+    def has_overrides(self) -> bool:
+        """True when some backend was forced instead of chosen from the config."""
+        return bool(self._overrides)
+
     def resolve_name(self, selector: str | None) -> str | None:
+        """The profile name a selector stands for: None for no VLM, the first available for ``auto``."""
         sel = (selector or "").strip()
         if sel.lower() in NO_VLM:
             return None
