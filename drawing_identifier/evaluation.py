@@ -30,49 +30,60 @@ TYPE_FAMILY = {
 def map_to_original(g: DiagramGraph) -> DiagramGraph:
     """Map a prediction from working-image pixels back to the original file's pixels."""
     info = g.image
-    rot = int(info.rotation or 0) % 360
-    w, h = info.width, info.height
-    W0, H0 = (h, w) if rot in (90, 270) else (w, h)  # size before rotation
-    s = info.scale or 1.0
-    ox, oy = (info.crop.x, info.crop.y) if info.crop else (0.0, 0.0)
-
-    def f(p):
-        x, y = p
-        if rot == 90:
-            x, y = y, H0 - 1 - x
-        elif rot == 180:
-            x, y = W0 - 1 - x, H0 - 1 - y
-        elif rot == 270:
-            x, y = W0 - 1 - y, x
-        return (round(x / s + ox, 1), round(y / s + oy, 1))
-
+    to_original = _ToOriginal(info)
     out = g.model_copy(deep=True)
-    from .schema import BBox
-
-    def fb(b):
-        x0, y0, x1, y1 = b.xyxy
-        return BBox.from_points([f((x0, y0)), f((x1, y1)), f((x0, y1)), f((x1, y0))])
-
     for sh in out.shapes:
-        sh.polygon = [f(p) for p in sh.polygon]
-        sh.bbox = fb(sh.bbox)
+        sh.polygon = [to_original.point(p) for p in sh.polygon]
+        sh.bbox = to_original.box(sh.bbox)
     for t in out.texts:
-        t.bbox = fb(t.bbox)
+        t.bbox = to_original.box(t.bbox)
     for c in out.connections:
-        c.path = [f(p) for p in c.path]
+        c.path = [to_original.point(p) for p in c.path]
         for ep in c.endpoints:
-            ep.point = f(ep.point)
-    out.image.width, out.image.height = info.original_width or w, info.original_height or h
+            ep.point = to_original.point(ep.point)
+    out.image.width, out.image.height = info.original_width or info.width, info.original_height or info.height
     out.image.rotation, out.image.scale, out.image.crop = 0, 1.0, None
     return out
 
 
+class _ToOriginal:
+    """Undoes the preprocessing of one image: the quarter turn, then the scaling, then the crop."""
+
+    def __init__(self, info):
+        """Read the turn, scale and crop the working image was made with."""
+        self.rot = int(info.rotation or 0) % 360
+        w, h = info.width, info.height
+        self.W0, self.H0 = (h, w) if self.rot in (90, 270) else (w, h)  # size before rotation
+        self.s = info.scale or 1.0
+        self.ox, self.oy = (info.crop.x, info.crop.y) if info.crop else (0.0, 0.0)
+
+    def point(self, p) -> tuple[float, float]:
+        """A working-image point in original pixels, rounded to 0.1."""
+        x, y = p
+        if self.rot == 90:
+            x, y = y, self.H0 - 1 - x
+        elif self.rot == 180:
+            x, y = self.W0 - 1 - x, self.H0 - 1 - y
+        elif self.rot == 270:
+            x, y = self.W0 - 1 - y, x
+        return (round(x / self.s + self.ox, 1), round(y / self.s + self.oy, 1))
+
+    def box(self, b):
+        """A working-image box in original pixels (the box round its four mapped corners)."""
+        from .schema import BBox
+
+        x0, y0, x1, y1 = b.xyxy
+        return BBox.from_points([self.point((x0, y0)), self.point((x1, y1)), self.point((x0, y1)), self.point((x1, y0))])
+
+
 # ------------------------------------------------------------ matching
 def _shape_masks(g: DiagramGraph, shapes, scale: float, shp) -> list[np.ndarray]:
+    """Each shape filled on a small raster (its box when it has no polygon)."""
     return [rasterize_polygon(s.polygon, shp, scale=scale) if len(s.polygon) >= 3 else _box_mask(s.bbox, shp, scale) for s in shapes]
 
 
 def _box_mask(b, shp, scale):
+    """A box filled on a small raster."""
     m = np.zeros(shp, bool)
     x0, y0, x1, y1 = (int(round(v * scale)) for v in b.xyxy)
     m[max(0, y0) : y1, max(0, x0) : x1] = True
@@ -80,6 +91,7 @@ def _box_mask(b, shp, scale):
 
 
 def _iou_matrix(ma: list[np.ndarray], mb: list[np.ndarray]) -> np.ndarray:
+    """Mask IoU of every pair (rows: ``ma``, columns: ``mb``)."""
     M = np.zeros((len(ma), len(mb)))
     if not ma or not mb:
         return M
@@ -91,6 +103,7 @@ def _iou_matrix(ma: list[np.ndarray], mb: list[np.ndarray]) -> np.ndarray:
 
 
 def _match(iou: np.ndarray, thr: float) -> list[tuple[int, int, float]]:
+    """The best one-to-one matching (Hungarian), keeping pairs with IoU of at least ``thr``."""
     if iou.size == 0:
         return []
     r, c = linear_sum_assignment(-iou)
@@ -110,6 +123,7 @@ def _box_iou_matrix(a, b) -> np.ndarray:
 
 
 def cer(a: str, b: str) -> float:
+    """Character error rate of ``b`` against the reference ``a`` (edit distance / reference length)."""
     a, b = a.strip(), b.strip()
     if not a:
         return 0.0 if not b else 1.0
@@ -124,16 +138,20 @@ def cer(a: str, b: str) -> float:
 
 @dataclass
 class Counts:
+    """True positives, false positives and false negatives of one kind of item."""
+
     tp: int = 0
     fp: int = 0
     fn: int = 0
 
     def add(self, tp, fp, fn):
+        """Add one image's counts."""
         self.tp += tp
         self.fp += fp
         self.fn += fn
 
     def prf(self) -> dict[str, float]:
+        """Precision, recall and F1, rounded to 4 places."""
         p = self.tp / (self.tp + self.fp) if self.tp + self.fp else 0.0
         r = self.tp / (self.tp + self.fn) if self.tp + self.fn else 0.0
         f = 2 * p * r / (p + r) if p + r else 0.0
@@ -142,6 +160,8 @@ class Counts:
 
 @dataclass
 class Evaluation:
+    """Running totals of how well predictions match the ground truth, image after image."""
+
     shapes: Counts = field(default_factory=Counts)
     containment: Counts = field(default_factory=Counts)
     texts: Counts = field(default_factory=Counts)
@@ -158,61 +178,61 @@ class Evaluation:
     seconds: float = 0.0
 
     def add_image(self, pred: DiagramGraph, gt: DiagramGraph, shape_iou: float = 0.5, text_iou: float = 0.3) -> None:
+        """Score one prediction: shapes, nesting, texts and connections, matched by overlap."""
         self.images += 1
+        shape_map = self._score_shapes(pred, gt, shape_iou)  # pred id -> gt id
+        text_map = self._score_texts(pred, gt, text_iou, shape_map)
+        gp = _connected_pairs(gt, None)
+        pp = _connected_pairs(pred, {**shape_map, **text_map})
+        self.connections.add(len(gp & pp), len(pp - gp), len(gp - pp))
+
+    def _score_shapes(self, pred: DiagramGraph, gt: DiagramGraph, shape_iou: float) -> dict[str, str]:
+        """Match shapes by mask overlap; count matches, right types and right parents.
+
+        Returns the matched predicted shape ids mapped to ground-truth ids."""
         W, H = max(1, gt.image.width), max(1, gt.image.height)
-        scale = min(1.0, 600.0 / max(W, H))
+        scale = min(1.0, EVAL_RASTER_SIDE / max(W, H))
         shp = (int(H * scale) + 2, int(W * scale) + 2)
         gs = [s for s in gt.shapes if s.type not in IGNORED_SHAPES]
         ps = [s for s in pred.shapes if s.type not in IGNORED_SHAPES]
         m = _match(_iou_matrix(_shape_masks(gt, gs, scale, shp), _shape_masks(pred, ps, scale, shp)), shape_iou)
         self.shapes.add(len(m), len(ps) - len(m), len(gs) - len(m))
-        smap = {ps[j].id: gs[i].id for i, j, _ in m}  # pred id -> gt id
+        smap = {ps[j].id: gs[i].id for i, j, _ in m}
         for i, j, _ in m:
             self.matched_shapes += 1
-            if gs[i].type == ps[j].type:
-                self.type_correct += 1
-            if TYPE_FAMILY.get(gs[i].type.value) == TYPE_FAMILY.get(ps[j].type.value):
-                self.family_correct += 1
-        # containment among matched shapes (direct parent pairs)
+            self.type_correct += int(gs[i].type == ps[j].type)
+            self.family_correct += int(TYPE_FAMILY.get(gs[i].type.value) == TYPE_FAMILY.get(ps[j].type.value))
+        self._score_containment(gs, ps, smap)
+        return smap
+
+    def _score_containment(self, gs: list, ps: list, smap: dict[str, str]) -> None:
+        """Direct parent-child pairs among matched shapes, compared in ground-truth ids."""
         matched_gt = set(smap.values())
         gt_pairs = {(s.id, s.parent_id) for s in gs if s.parent_id and s.id in matched_gt and s.parent_id in matched_gt}
         pr_pairs = {(smap[s.id], smap[s.parent_id]) for s in ps if s.parent_id in smap and s.id in smap}
         self.containment.add(len(gt_pairs & pr_pairs), len(pr_pairs - gt_pairs), len(gt_pairs - pr_pairs))
-        # texts
+
+    def _score_texts(self, pred: DiagramGraph, gt: DiagramGraph, text_iou: float, smap: dict[str, str]) -> dict[str, str]:
+        """Match texts by box overlap; score their reading (CER) and the shape they sit in.
+
+        Returns the matched predicted text ids mapped to ground-truth ids."""
         tm = _match(_box_iou_matrix(gt.texts, pred.texts), text_iou)
         self.texts.add(len(tm), len(pred.texts) - len(tm), len(gt.texts) - len(tm))
-        tmap = {pred.texts[j].id: gt.texts[i].id for i, j, _ in tm}
+        matched_gt = set(smap.values())
         for i, j, _ in tm:
             gtt, prt = gt.texts[i], pred.texts[j]
             if gtt.text and prt.text:
-                c = cer(gtt.text, prt.text)
-                self.cer_sum += c
+                self.cer_sum += cer(gtt.text, prt.text)
                 self.cer_n += 1
                 self.exact_text += int(gtt.text.strip().lower() == prt.text.strip().lower())
             if gtt.inside_shape_id and gtt.inside_shape_id in matched_gt:
                 self.placement_total += 1
                 if prt.inside_shape_id and smap.get(prt.inside_shape_id) == gtt.inside_shape_id:
                     self.placement_correct += 1
-        # connections: unordered pairs of attached elements, in gt ids
-        idmap = {**smap, **tmap}
-
-        def pairs(g: DiagramGraph, mapping: dict | None) -> set[frozenset]:
-            out = set()
-            for c in g.connections:
-                ids = c.attached_ids()
-                if mapping is not None:
-                    ids = [mapping[x] for x in ids if x in mapping]
-                for a in range(len(ids)):
-                    for b in range(a + 1, len(ids)):
-                        if ids[a] != ids[b]:
-                            out.add(frozenset((ids[a], ids[b])))
-            return out
-
-        gp = pairs(gt, None)
-        pp = pairs(pred, idmap)
-        self.connections.add(len(gp & pp), len(pp - gp), len(gp - pp))
+        return {pred.texts[j].id: gt.texts[i].id for i, j, _ in tm}
 
     def report(self) -> dict[str, Any]:
+        """The scores so far; an accuracy with nothing to measure is ``None``."""
         return {
             "images": self.images,
             "shapes": self.shapes.prf(),
@@ -226,6 +246,23 @@ class Evaluation:
             "connections": self.connections.prf(),
             "seconds_per_image": round(self.seconds / self.images, 2) if self.images else None,
         }
+
+
+EVAL_RASTER_SIDE = 600.0  # shapes are compared on a raster this big
+
+
+def _connected_pairs(g: DiagramGraph, mapping: dict | None) -> set[frozenset]:
+    """Unordered pairs of items joined by a connection, ids translated by ``mapping`` (dropped if unmatched)."""
+    out = set()
+    for c in g.connections:
+        ids = c.attached_ids()
+        if mapping is not None:
+            ids = [mapping[x] for x in ids if x in mapping]
+        for a in range(len(ids)):
+            for b in range(a + 1, len(ids)):
+                if ids[a] != ids[b]:
+                    out.add(frozenset((ids[a], ids[b])))
+    return out
 
 
 def evaluate_dataset(data_dir: str | Path, orchestrator, split: str = "val", limit: int | None = None, save_dir: str | Path | None = None, progress: bool = True) -> dict[str, Any]:
@@ -251,6 +288,7 @@ def evaluate_dataset(data_dir: str | Path, orchestrator, split: str = "val", lim
 
 
 def report_markdown(rows: Iterable[tuple[str, dict]]) -> str:
+    """A Markdown table with one row of scores per system."""
     head = "| system | shapes P/R/F1 | type acc | family acc | containment F1 | texts F1 | text CER | inside acc | connections F1 | s/img |\n|---|---|---|---|---|---|---|---|---|---|"
     lines = [head]
     for name, r in rows:
@@ -263,8 +301,10 @@ def report_markdown(rows: Iterable[tuple[str, dict]]) -> str:
 
 
 def _f(v) -> str:
+    """A score with two decimals, ``-`` when missing."""
     return "-" if v is None else f"{v:.2f}"
 
 
 def save_report(path: str | Path, rows: list[tuple[str, dict]]) -> None:
+    """The scores of every system as JSON."""
     Path(path).write_text(json.dumps({name: r for name, r in rows}, indent=2), encoding="utf-8")
