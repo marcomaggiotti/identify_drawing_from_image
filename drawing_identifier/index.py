@@ -38,6 +38,8 @@ class HashNgramEmbedder(Embedder):
     dim = 384
 
     def embed(self, text: str) -> np.ndarray:
+        """Unit vector of hashed character trigrams of the lower-cased text; each trigram adds to two buckets to
+        soften hash collisions."""
         v = np.zeros(self.dim, np.float32)
         t = re.sub(r"\s+", " ", (text or "").lower()).strip()
         if t:
@@ -55,6 +57,7 @@ class LocalStore:
     """Dependency-free store: payloads in points.jsonl, vectors in vectors.npy."""
 
     def __init__(self, folder: str | Path, dim: int):
+        """Open (or create) the index folder and load the saved points and their vectors, if any."""
         self.dir = Path(folder)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.dim = dim
@@ -76,11 +79,13 @@ class LocalStore:
         self.vectors[pid] = np.asarray(vec, np.float32)
 
     def flush(self) -> None:
+        """Write all points to ``points.jsonl`` and their vectors, in the same order, to ``vectors.npy``."""
         ids = list(self.points)
         (self.dir / "points.jsonl").write_text("".join(json.dumps({"id": i, "payload": self.points[i]}, ensure_ascii=False) + "\n" for i in ids), encoding="utf-8")
         np.save(self.dir / "vectors.npy", np.stack([self.vectors[i] for i in ids]) if ids else np.zeros((0, self.dim), np.float32))
 
     def query(self, vec: np.ndarray, limit: int, where: Callable[[dict], bool] | None = None) -> list[tuple[str, float, dict]]:
+        """Cosine-similarity search over the points accepted by ``where``; returns (id, score, payload), best first."""
         ids = [i for i in self.points if where is None or where(self.points[i])]
         if not ids:
             return []
@@ -97,6 +102,8 @@ class QdrantStore:
     COLLECTION = "drawings"
 
     def __init__(self, dim: int, url: str | None = None, path: str | None = None):
+        """Connect to a Qdrant server (``url``) or a local Qdrant folder (``path``) and create the collection on
+        first use."""
         from qdrant_client import QdrantClient, models
 
         self.models = models
@@ -115,12 +122,14 @@ class QdrantStore:
         pass
 
     def query(self, vec: np.ndarray, limit: int, where: Callable[[dict], bool] | None = None) -> list[tuple[str, float, dict]]:
-        # structural filters are applied client-side so both backends accept the same predicates
+        """Vector search in Qdrant; the structural filter runs here on the client, over a larger candidate set,
+        so both stores accept the same predicates."""
         hits = self.client.query_points(self.COLLECTION, query=np.asarray(vec).tolist(), limit=limit * 10 if where else limit, with_payload=True).points
         out = [(str(h.id), float(h.score), h.payload) for h in hits if where is None or where(h.payload)]
         return out[:limit]
 
     def scroll(self, where: Callable[[dict], bool] | None = None) -> list[tuple[str, dict]]:
+        """Every point accepted by ``where``, read page by page from Qdrant."""
         pts, out, nxt = None, [], None
         while True:
             pts, nxt = self.client.scroll(self.COLLECTION, limit=256, offset=nxt, with_payload=True)
@@ -182,6 +191,8 @@ def shape_documents(g: DiagramGraph, page: str, overlay_file: str | None = None)
 
 
 def index_graph(store, emb: Embedder, g: DiagramGraph, page: str, overlay_file: str | None = None) -> int:
+    """Add or update one index entry per shape of an analysed page and return how many were written. Text a
+    person corrected by hand is kept; only the geometry is refreshed."""
     n = 0
     for pid, summary, payload in shape_documents(g, page, overlay_file):
         old = store.retrieve(pid)
@@ -209,6 +220,8 @@ def correct(store, emb: Embedder, pid: str, text: str) -> dict:
 
 
 def make_filter(shape_type: str | None = None, min_depth: int | None = None, min_children: int | None = None, page: str | None = None, corrected: bool | None = None) -> Callable[[dict], bool] | None:
+    """Build one predicate from the structural search options (shape type, minimum depth or children, page,
+    corrected or not). Returns None when no option is set, so the store skips filtering."""
     conds: list[Callable[[dict], bool]] = []
     if shape_type:
         conds.append(lambda p: p.get("type") == shape_type)
@@ -226,6 +239,9 @@ def make_filter(shape_type: str | None = None, min_depth: int | None = None, min
 
 
 def search(store, emb: Embedder, text: str | None = None, limit: int = 10, **filters: Any) -> list[tuple[str, float, dict]]:
+    """Find shapes by text and/or structure. Without text, return the filtered entries as they are. With text,
+    take a wide vector recall, add a bonus for exact word matches (trigram vectors are weak on one-letter
+    labels), drop hits with nothing in common and return the best ``limit``."""
     where = make_filter(**filters)
     if not text:
         return [(i, 1.0, p) for i, p in store.scroll(where)][:limit]

@@ -11,12 +11,14 @@ from ..schema import DiagramGraph, ShapeType
 
 
 def _color(i: int) -> tuple[int, int, int]:
+    """Distinct BGR colour for item ``i``: golden-ratio steps around the hue circle keep neighbouring ids apart."""
     h = (i * 0.618033988749895) % 1.0
     r, g, b = colorsys.hsv_to_rgb(h, 0.85, 0.85)
     return int(b * 255), int(g * 255), int(r * 255)
 
 
 def _label(img, text, org, color, scale=0.5):
+    """Write ``text`` on a white box at ``org``, moved inside the image so labels near the border stay readable."""
     x, y = int(org[0]), int(org[1])
     (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
     x = max(0, min(img.shape[1] - tw - 2, x))

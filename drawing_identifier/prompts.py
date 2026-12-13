@@ -119,6 +119,7 @@ Return ONLY JSON: {{"action": "<agent name or finish>", "params": {{}}, "reason"
 
 # ----------------------------------------------------------------- coordinates
 def to_norm_box(b: BBox, w: int, h: int) -> list[int]:
+    """Convert a pixel box to the 0-1000 coordinates the prompts use, independent of the image size."""
     x0, y0, x1, y1 = b.xyxy
     return [
         int(round(1000 * x0 / max(w, 1))),
@@ -138,6 +139,8 @@ def _scale_for(fmt: str, w: int, h: int, sent: tuple[int, int] | None) -> tuple[
 
 
 def from_model_point(p: Any, w: int, h: int, fmt: str = "xyxy_1000", sent: tuple[int, int] | None = None) -> tuple[float, float] | None:
+    """Convert a point from a model answer to pixels, following the model's coordinate format; None when the
+    value is not a point."""
     try:
         a, b = float(p[0]), float(p[1])
     except Exception:
@@ -148,6 +151,8 @@ def from_model_point(p: Any, w: int, h: int, fmt: str = "xyxy_1000", sent: tuple
 
 
 def from_model_box(box: Any, w: int, h: int, fmt: str = "xyxy_1000", sent: tuple[int, int] | None = None) -> BBox | None:
+    """Convert a box from a model answer to a pixel BBox. Handles the 0-1000, 0-1, (y, x) and pixel formats
+    models answer in, and returns None when the value is not four numbers or the box is empty."""
     try:
         vals = [float(v) for v in box][:4]
     except Exception:

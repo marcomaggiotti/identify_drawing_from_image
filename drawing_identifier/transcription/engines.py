@@ -297,6 +297,8 @@ class VLMTranscriber(Transcriber):
         return self._batch({"S": image}).get("S") or Reading(error="no answer")
 
     def read_batch(self, images: dict[str, np.ndarray]) -> dict[str, Reading]:
+        """Read several crops in one VLM call. A failed call marks every crop with the error instead of raising;
+        the time is shared out over the crops."""
         t0 = time.time()
         try:
             if self.serialize:
@@ -413,6 +415,8 @@ class TesseractTranscriber(Transcriber):
         self.tessdata_dir = tessdata_dir
 
     def available(self) -> tuple[bool, str]:
+        """Ready when pytesseract is installed and the tesseract program can be found; otherwise says how to
+        install it."""
         try:
             import pytesseract  # noqa: F401
         except ImportError:
@@ -422,6 +426,8 @@ class TesseractTranscriber(Transcriber):
         return True, "ok"
 
     def _read(self, image: np.ndarray) -> Reading:
+        """Read a crop with Tesseract: words joined in reading order, confidence the mean of the word confidences
+        (0-1)."""
         import os
 
         import pytesseract
@@ -451,6 +457,7 @@ class EasyOCRTranscriber(Transcriber):
         self.lang = lang
 
     def available(self) -> tuple[bool, str]:
+        """Ready when the easyocr package is installed; its models download on first use."""
         try:
             import easyocr  # noqa: F401
         except ImportError:
@@ -473,6 +480,7 @@ class EasyOCRTranscriber(Transcriber):
             return self._readers[self.lang]
 
     def _read(self, image: np.ndarray) -> Reading:
+        """Read a crop with EasyOCR, joining the pieces top-to-bottom then left-to-right; confidence is their mean."""
         res = self._reader().readtext(image[:, :, ::-1])
         if not res:
             return Reading(text="", confidence=None)
@@ -495,6 +503,7 @@ class _HFLocal(Transcriber):
     _models: dict[str, Any] = {}
 
     def available(self) -> tuple[bool, str]:
+        """Ready when torch and transformers are installed; says whether the model still has to be downloaded."""
         try:
             import torch  # noqa: F401
             import transformers  # noqa: F401
@@ -506,6 +515,7 @@ class _HFLocal(Transcriber):
 
     @property
     def needs_download(self) -> bool:  # type: ignore[override]
+        """True when the model is not in the local Hugging Face cache yet."""
         from ..vlm.backends import hf_cached
 
         return not hf_cached(self.model)
@@ -522,11 +532,14 @@ class TrOCRTranscriber(_HFLocal):
     }
 
     def __init__(self, variant: str = "base-handwritten"):
+        """Pick the TrOCR checkpoint for ``variant`` (a known name or a model id) and its size."""
         model, size = self.MODELS.get(variant, (variant, 0.33))
         super().__init__(f"trocr:{variant}", f"TrOCR {variant}", True, size, 0.0)
         self.model = model
 
     def _read(self, image: np.ndarray) -> Reading:
+        """Read a crop with TrOCR. The model is loaded once (on the GPU when there is one); the confidence comes
+        from the generated tokens' probabilities."""
         import torch
 
         if self.model not in self._models:
@@ -552,6 +565,7 @@ class SmolVLMTranscriber(_HFLocal):
     MODELS = {"256m": "HuggingFaceTB/SmolVLM-256M-Instruct", "500m": "HuggingFaceTB/SmolVLM-500M-Instruct", "2.2b": "HuggingFaceTB/SmolVLM-Instruct"}
 
     def __init__(self, variant: str = "500m"):
+        """Pick the SmolVLM checkpoint for ``variant`` (256m, 500m, 2.2b or a model id) and its size."""
         model = self.MODELS.get(variant.lower(), variant)
 
         size = {"256m": 0.256, "500m": 0.5, "2.2b": 2.2}.get(variant.lower()) or model_size_b(model) or 0.5
@@ -559,6 +573,8 @@ class SmolVLMTranscriber(_HFLocal):
         self.model = model
 
     def _read(self, image: np.ndarray) -> Reading:
+        """Read a crop with SmolVLM: the model is loaded once, asked to transcribe the image, and its answer is
+        stripped of the chat prompt."""
         import re as _re
 
         import torch
@@ -587,12 +603,14 @@ class CallableTranscriber(Transcriber):
     """Wrap any ``fn(image) -> str | (str, confidence)``: custom engines, tests, demos."""
 
     def __init__(self, id: str, fn, kind: str = "vlm", local: bool = True, params_b: float = 1.0, cost_rank: float = 0.0, weight: float | None = None, label: str | None = None):
+        """Wrap a plain function as an engine, with the id, kind and cost it should be ranked by."""
         self.kind = kind
         super().__init__(id, label or id, local, params_b, cost_rank, weight)
         self.fn = fn
         self.serialize = False
 
     def _read(self, image: np.ndarray) -> Reading:
+        """Call the function and accept a Reading, a (text, confidence) pair or plain text."""
         out = self.fn(image)
         if isinstance(out, Reading):
             return out

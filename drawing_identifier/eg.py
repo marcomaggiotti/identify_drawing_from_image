@@ -93,6 +93,7 @@ class ExistentialGraph:
     fol: str = ""
 
     def to_dict(self) -> dict[str, Any]:
+        """Plain-dict form of the reading (EGIF, logic formula, areas, spots, lines, issues) for the JSON output."""
         return {
             "egif": self.egif,
             "fol": self.fol,
@@ -107,6 +108,7 @@ class ExistentialGraph:
         return egif_file(self.egif, self.fol)
 
     def summary(self) -> str:
+        """One-line count of cuts, spots and lines of identity, plus the number of errors when there are any."""
         cuts = len(self.areas) - 1
         errs = sum(1 for i in self.issues if i.severity == "error")
         return f"{cuts} cut(s), {len(self.spots)} spot(s), {len(self.lines)} line(s) of identity" + (f", {errs} error(s)" if errs else "")
@@ -117,11 +119,14 @@ class _Cuts:
     """Point -> innermost cut containing it."""
 
     def __init__(self, g: DiagramGraph, cut_ids: list[str]):
+        """Index the cut shapes and order them innermost first, so the first cut containing a point is the
+        deepest area it lies in."""
         self.by_id = {s.id: s for s in g.shapes}
         self.ids = sorted(cut_ids, key=lambda i: -self.by_id[i].depth)  # innermost first
         self.contours = {i: as_contour(self.by_id[i].polygon) for i in cut_ids}
 
     def area_of(self, p) -> str:
+        """Id of the innermost cut that contains point ``p``, or the sheet of assertion when no cut does."""
         for i in self.ids:
             if cv2.pointPolygonTest(self.contours[i], (float(p[0]), float(p[1])), False) > 0:
                 return i

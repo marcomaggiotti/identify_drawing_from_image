@@ -496,6 +496,38 @@ What the measurements say (in this container):
 * Without a VLM, text is located but only read by local OCR (Tesseract, EasyOCR, TrOCR). These engines read printed or neat handwriting well, but they can't read 19th-century cursive. On the example scans the consensus cascade correctly reports `best_effort`: that is the signal to escalate to VLMs.
 * The VLM fine-tuning script is written for Qwen2.5-VL-style processors and needs a GPU. It was not run end to end in this repository's CI environment (no model download access).
 
+## Code style (Clean Code)
+
+The code follows the rules of Robert C. Martin's *Clean Code*:
+
+* **Small functions that do one thing.** Long functions are split into named steps. For example, the shape detector has one method per step, and each Gradio tab is built by layout functions plus one handler class.
+* **Names instead of comments and magic numbers.** Thresholds are named constants or fields of a parameter object (`PolishParams`, `OrientationParams`, `CleanParams`…), and every function has a docstring that says what it does and why.
+* **Few arguments.** Long argument lists became objects:
+  * training options: `VLMTrainingOptions`, `OCRTraining`, `DetectorTraining`, `TesseractTraining`;
+  * the Benchmark tab's inputs: `_Form`;
+  * the Analyse tab's choices: `_AnalyseChoices`.
+* **No duplication.** Shared helpers are written once (for example `drop_dangling_references` and `ui_components.Components`).
+
+| Measure | Before | After |
+|---|---|---|
+| Functions longer than 40 lines | 50 | 1 |
+| Functions longer than 25 lines | 113 | 50 |
+| Functions with more than 6 arguments | 25 | 10 |
+| Functions (over 3 lines) without a docstring | 365 | 0 |
+| Average cyclomatic complexity (radon) | B (5.1) | A (3.7) |
+| Functions graded D, E or F | 27 | 0 |
+
+**What stayed the same:** the refactor did not change behaviour. This was checked against the code before the refactor:
+* the full analysis output of every example page, with every option;
+* synthetic pages and datasets, byte for byte;
+* the output of every `drawid` command;
+* the training calls, made against stand-in libraries;
+* the consensus votes;
+* the web UI, tab by tab in a browser;
+* the test suite.
+
+**For Python callers,** the training functions now take an options object instead of many keyword arguments, for example `finetune_tesseract(dataset, base, out, TesseractTraining(iterations=400))`. The `drawid` commands and their options are unchanged.
+
 ## Project layout
 
 ```
@@ -514,7 +546,9 @@ drawing_identifier/
   db/            drawings database: documents (file / diagram / textZone), stores (SQLite, Cosmos), blobs, consensus, repository (DrawingDB)
   cli/           drawid commands, one module per group: analysis, evaluation, data, database, training
   eg.py          existential-graph interpreter (EGIF + first-order logic)   workflow.py  editable agent workflow
-  ui.py, ui_bench.py (Benchmark tab), ui_database.py (Database tab), ui_workflow.py + resources/workflow_editor.* (Workflow tab)
+  ui.py (Analyse tab), ui_bench.py (Benchmark), ui_database.py (Database), ui_agents.py (Agents), ui_workflow.py + resources/workflow_editor.* (Workflow),
+  ui_vlm.py (VLM readings panel), ui_progress.py (progress bar), ui_components.py (shared component bag)
+  progress.py    progress events   step_tools.py  the tools and settings shown for each workflow step
 configs/example.yaml   examples/images   scripts/download_fonts.py   tests/
 ```
 

@@ -311,6 +311,8 @@ def rotate(img: np.ndarray, degrees_cw: int) -> np.ndarray:
 
 
 def _small_components(ink: np.ndarray, max_dim: int) -> np.ndarray:
+    """Mask of the connected ink pieces narrower and shorter than ``max_dim`` pixels: letters and small words,
+    not lines or shapes."""
     n, lab, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
     keep = (stats[:, cv2.CC_STAT_WIDTH] < max_dim) & (stats[:, cv2.CC_STAT_HEIGHT] < max_dim)
     keep[0] = False

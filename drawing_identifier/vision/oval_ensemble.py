@@ -41,6 +41,8 @@ def _odd(x: float) -> int:
 
 
 def fill_holes(mask: np.ndarray) -> np.ndarray:
+    """Fill the enclosed holes of a binary mask: flood the background from a corner, and everything the flood did
+    not reach is inside."""
     h, w = mask.shape
     ff = mask.copy()
     cv2.floodFill(ff, np.zeros((h + 2, w + 2), np.uint8), (0, 0), 255)
@@ -64,6 +66,8 @@ def kernel(frac: float, diag: float, tone: str | None = None) -> np.ndarray:
 
 
 def illum_flatfield(gray: np.ndarray, sigma_frac: float = 0.06) -> np.ndarray:
+    """Even out the lighting: divide by a strongly blurred copy of the page, so paper becomes a flat grey (128)
+    and ink stays dark."""
     g = gray.astype(np.float32)
     sigma = max(10.0, sigma_frac * max(gray.shape))
     bg = cv2.GaussianBlur(g, (0, 0), sigmaX=sigma, sigmaY=sigma)
@@ -75,6 +79,8 @@ def bin_adaptive(flat: np.ndarray, diag: float, block_frac: float = 0.027, C: in
 
 
 def bin_sauvola(flat: np.ndarray, diag: float, window_frac: float = 0.05, k: float = 0.2, R: float = 128.0) -> np.ndarray:
+    """Sauvola threshold: a pixel is ink when it is darker than its local mean, lowered where the local contrast
+    is low."""
     img = flat.astype(np.float32)
     w = _odd(window_frac * diag)
     mean = cv2.boxFilter(img, -1, (w, w), normalize=True, borderType=cv2.BORDER_REFLECT)
@@ -84,12 +90,15 @@ def bin_sauvola(flat: np.ndarray, diag: float, window_frac: float = 0.05, k: flo
 
 
 def bin_tophat(gray: np.ndarray, diag: float, tone: str, kernel_frac: float = 0.02) -> np.ndarray:
+    """Black top-hat threshold: subtract the page from its morphological closing, which keeps thin dark strokes,
+    then Otsu."""
     bg = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, kernel(kernel_frac, diag, tone))
     _, bw = cv2.threshold(cv2.subtract(bg, gray), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     return bw
 
 
 def _drop_specks(bw: np.ndarray, min_area: int) -> np.ndarray:
+    """Remove the connected ink pieces smaller than ``min_area`` pixels."""
     n, lab, stats, _ = cv2.connectedComponentsWithStats(bw, 8)
     keep = stats[:, cv2.CC_STAT_AREA] >= min_area
     keep[0] = False
@@ -97,6 +106,7 @@ def _drop_specks(bw: np.ndarray, min_area: int) -> np.ndarray:
 
 
 def _border(bw: np.ndarray, m: int) -> np.ndarray:
+    """Clear an ``m``-pixel margin around the image, where scanner edges and shadows sit."""
     bw[:m] = 0
     bw[-m:] = 0
     bw[:, :m] = 0
@@ -138,6 +148,8 @@ class Trace:
 
 
 def raw_family() -> list[Trace]:
+    """The traces for raw scans: each binarisation (adaptive, Sauvola, top-hat) is paired with its gap-bridging
+    and acceptance settings."""
     ff = illum_flatfield
 
     def mk(fn):
@@ -154,6 +166,8 @@ def raw_family() -> list[Trace]:
 
 
 def clean_family(thresh: int = 200) -> list[Trace]:
+    """The traces for clean, already binarised pages: a fixed threshold, then bridging or blob filling at three
+    strengths."""
     def mk():
         return lambda g, d, t: postprocess_clean(binarize_clean(g, thresh), d)
 
@@ -181,6 +195,9 @@ class Candidate:
 
 
 def _ellipse_inlier(contour: np.ndarray, tol: float = 0.18):
+    """Fit an ellipse to a contour and measure the share of contour points lying near it (within ``tol`` of the
+    radius). Returns centre, axes, angle and that share, or None when the contour is too short or the fit
+    degenerate."""
     if len(contour) < 15:
         return None
     (cx, cy), (MA, ma), ang = cv2.fitEllipse(contour)
@@ -196,6 +213,9 @@ def _ellipse_inlier(contour: np.ndarray, tol: float = 0.18):
 
 
 def _cand(c, lo, hi, tr: Trace, cover_lo, cover_hi) -> Candidate | None:
+    """Turn a contour into an oval candidate when its area is in range, it fits an ellipse closely enough, its
+    elongation is acceptable and it covers between ``cover_lo`` and ``cover_hi`` of the fitted ellipse; else
+    None."""
     a = cv2.contourArea(c)
     if a < lo or a > hi:
         return None
@@ -212,6 +232,9 @@ def _cand(c, lo, hi, tr: Trace, cover_lo, cover_hi) -> Candidate | None:
 
 
 def run_trace(gray: np.ndarray, diag: float, tone: str, tr: Trace) -> list[Candidate]:
+    """Run one trace on a page and return its oval candidates. 'bridge' mode thickens the ink to close gaps in
+    outlines and tests every contour; 'fillblob' mode fills closed regions and tests the outline of each one
+    that is not a solid blob."""
     area_tot = gray.shape[0] * gray.shape[1]
     lo, hi = tr.min_area_frac * area_tot, tr.max_area_frac * area_tot
     bw = tr.make_bw(gray, diag, tone)
@@ -494,6 +517,8 @@ def reward(dets: list[OvalDetection], gt: list[dict], iou_match: float = 0.5, ex
 
 
 def sample_policy(rng: random.Random) -> AggPolicy:
+    """Draw a random aggregation policy from ``SEARCH_SPACE``; the agreement counts are integers, the other
+    fields floats."""
     kw = {}
     for f in AggPolicy.FIELDS:
         lo, hi = SEARCH_SPACE[f]

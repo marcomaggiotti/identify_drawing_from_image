@@ -174,6 +174,7 @@ class VLMBackend(ABC):
     provider: str = "base"
 
     def __init__(self, profile: VLMProfile, name: str | None = None):
+        """Keep the profile, a display name and counters of calls and time spent."""
         self.profile = profile
         self.name = name or f"{profile.provider}:{profile.model}"
         self.calls = 0
@@ -214,7 +215,8 @@ class VLMBackend(ABC):
         system: str | None,
         max_tokens: int,
         json_mode: bool,
-    ) -> VLMResponse: ...
+    ) -> VLMResponse:
+        """Send one request to the model and return its raw answer; each provider implements this."""
 
     def is_available(self) -> tuple[bool, str]:
         return True, "ok"

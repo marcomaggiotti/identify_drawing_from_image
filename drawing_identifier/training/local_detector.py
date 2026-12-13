@@ -11,6 +11,7 @@ class LocalDetector:
     """Detects shapes / lines / arrows / text with weights from ``drawid train-detector``."""
 
     def __init__(self, weights: str | Path, conf: float = 0.35, imgsz: int = 1024, device: str | None = None):
+        """Load the trained YOLO weights; fails with a clear message when ultralytics or the weights file is missing."""
         try:
             from ultralytics import YOLO
         except ImportError as e:  # pragma: no cover - optional dependency
@@ -24,6 +25,8 @@ class LocalDetector:
         self.names = self.model.names
 
     def detect(self, image_bgr: np.ndarray) -> list[dict]:
+        """Detect shapes in a BGR image: one dict per detection with its class name, confidence, box and (for
+        segmentation models) outline polygon."""
         kw = {"conf": self.conf, "imgsz": self.imgsz, "verbose": False}
         if self.device:
             kw["device"] = self.device

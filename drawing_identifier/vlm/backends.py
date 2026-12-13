@@ -34,6 +34,7 @@ class AnthropicBackend(VLMBackend):
         self._client = None
 
     def is_available(self) -> tuple[bool, str]:
+        """Ready when an Anthropic API key is set and the anthropic package is installed."""
         if not self.api_key("ANTHROPIC_API_KEY"):
             return False, f"missing API key (${self.profile.api_key_env or 'ANTHROPIC_API_KEY'})"
         try:
@@ -43,6 +44,7 @@ class AnthropicBackend(VLMBackend):
         return True, "ok"
 
     def _get_client(self):
+        """Create the Anthropic client once, with the profile's key, timeout and optional base URL."""
         if self._client is None:
             try:
                 import anthropic
@@ -55,6 +57,7 @@ class AnthropicBackend(VLMBackend):
         return self._client
 
     def _generate(self, prompt, images, system, max_tokens, json_mode):
+        """Send the images and prompt to Claude as one user message and return its text and token counts."""
         content: list[dict[str, Any]] = []
         for im in images:
             data, media = encode_image(im)
@@ -85,12 +88,15 @@ class OpenAIBackend(VLMBackend):
     provider = "openai"
 
     def __init__(self, profile: VLMProfile, name: str | None = None, compatible: bool = False):
+        """``compatible`` marks a local OpenAI-style server (vLLM, LM Studio, llama.cpp) rather than OpenAI itself."""
         super().__init__(profile, name)
         self.compatible = compatible
         self._client = None
         self._no_json_mode = False
 
     def is_available(self) -> tuple[bool, str]:
+        """Ready when the openai package is installed and, for OpenAI, a key is set; for a compatible server,
+        when it answers on its /models endpoint."""
         try:
             import openai  # noqa: F401
         except ImportError:
@@ -111,6 +117,7 @@ class OpenAIBackend(VLMBackend):
         return True, "ok"
 
     def _get_client(self):
+        """Create the OpenAI client once; compatible servers get a dummy key when none is set."""
         if self._client is None:
             try:
                 import openai
@@ -188,6 +195,7 @@ class GeminiBackend(VLMBackend):
         return self.api_key("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
 
     def is_available(self) -> tuple[bool, str]:
+        """Ready when a Gemini or Google API key is set and the google-genai package is installed."""
         if not self._key():
             return False, "missing API key ($GEMINI_API_KEY or $GOOGLE_API_KEY)"
         try:
@@ -197,6 +205,7 @@ class GeminiBackend(VLMBackend):
         return True, "ok"
 
     def _generate(self, prompt, images, system, max_tokens, json_mode):
+        """Send the images (as PNG) and prompt to Gemini and return its text and token counts."""
         try:
             from google import genai
             from google.genai import types
@@ -239,6 +248,7 @@ class OllamaBackend(VLMBackend):
         return (self.profile.base_url or "http://localhost:11434").rstrip("/")
 
     def is_available(self) -> tuple[bool, str]:
+        """Ready when the Ollama server answers and the model has been pulled; otherwise says what to run."""
         try:
             r = requests.get(self.base_url + "/api/tags", timeout=2)
             r.raise_for_status()
@@ -251,6 +261,8 @@ class OllamaBackend(VLMBackend):
         return True, "ok"
 
     def _generate(self, prompt, images, system, max_tokens, json_mode):
+        """Send the prompt and images to Ollama's chat endpoint (JSON format when asked) and return its text and
+        token counts."""
         msgs: list[dict[str, Any]] = []
         if system:
             msgs.append({"role": "system", "content": system})
@@ -280,11 +292,14 @@ class HuggingFaceBackend(VLMBackend):
     provider = "hf"
 
     def __init__(self, profile: VLMProfile, name: str | None = None):
+        """The model and processor are loaded on first use, not here."""
         super().__init__(profile, name)
         self._model = None
         self._processor = None
 
     def is_available(self) -> tuple[bool, str]:
+        """Ready when torch and transformers are installed and any fine-tuned adapter folder exists; says when
+        the model still has to be downloaded."""
         try:
             import torch  # noqa: F401
             import transformers  # noqa: F401
@@ -436,6 +451,7 @@ class LangChainBackend(VLMBackend):
         self._chat = chat_model  # tests / callers can pass a ready LangChain chat model
 
     def is_available(self) -> tuple[bool, str]:
+        """Ready when the LangChain chat model for this profile can be built (package installed, key set)."""
         if self._chat is not None:
             return True, "ok"
         try:
@@ -461,6 +477,7 @@ class LangChainBackend(VLMBackend):
         return self._chat
 
     def _generate(self, prompt, images, system, max_tokens, json_mode):
+        """Send the prompt and images through LangChain's provider-neutral message format and return the text."""
         from langchain_core.messages import HumanMessage, SystemMessage
 
         content: list[dict[str, Any]] = []
@@ -488,11 +505,14 @@ class MockBackend(VLMBackend):
     provider = "mock"
 
     def __init__(self, profile: VLMProfile, name: str | None = None, responder: Callable | None = None):
+        """``responder(prompt, images)`` scripts the answers; every call is recorded in ``history``."""
         super().__init__(profile, name)
         self.responder = responder
         self.history: list[dict[str, Any]] = []
 
     def _generate(self, prompt, images, system, max_tokens, json_mode):
+        """Record the call and return the scripted answer (``{}`` without a responder); dicts and lists are sent
+        as JSON."""
         self.history.append({"prompt": prompt, "n_images": len(images), "system": system})
         if self.responder is None:
             ans: Any = "{}"

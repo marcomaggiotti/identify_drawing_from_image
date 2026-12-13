@@ -157,6 +157,7 @@ EXTRA_HELP = {
 
 
 def resolve(ref: str) -> Any:
+    """Import the object named by ``"module:Qualified.name"`` inside the drawing_identifier package."""
     module, _, qual = ref.partition(":")
     obj: Any = importlib.import_module(f"drawing_identifier.{module}")
     for part in qual.split("."):
@@ -174,6 +175,8 @@ def _comments(cls: type) -> dict[str, str]:
 
 
 def _kind(value: Any) -> str:
+    """Editor kind for a setting's value (bool, int, float, json or str); bool is tested first because it is also
+    an int."""
     if isinstance(value, bool):
         return "bool"
     if isinstance(value, int):
@@ -186,6 +189,7 @@ def _kind(value: Any) -> str:
 
 
 def _jsonable(v: Any) -> Any:
+    """JSON-friendly copy of a default value: tuples become lists."""
     if isinstance(v, tuple):
         return list(v)
     return v
@@ -233,6 +237,7 @@ def _source(obj: Any) -> tuple[str, str, int]:
 
 
 def _kind_of(obj: Any) -> str:
+    """Kind of a tool shown on its card: class, method, function or constant."""
     if inspect.isclass(obj):
         return "class"
     if callable(obj):
