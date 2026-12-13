@@ -299,6 +299,23 @@ class DiagramGraph(BaseModel):
             for ep in c.endpoints:
                 ep.point = moved(ep.point)
 
+    def scale_by(self, k: float) -> None:
+        """Multiply every coordinate by ``k``, in place (a graph drawn on an enlarged picture)."""
+
+        def scaled(p: Point) -> Point:
+            """The point scaled."""
+            return (p[0] * k, p[1] * k)
+
+        for s in self.shapes:
+            s.bbox = BBox(x=s.bbox.x * k, y=s.bbox.y * k, w=s.bbox.w * k, h=s.bbox.h * k)
+            s.polygon = [scaled(p) for p in s.polygon]
+        for t in self.texts:
+            t.bbox = BBox(x=t.bbox.x * k, y=t.bbox.y * k, w=t.bbox.w * k, h=t.bbox.h * k)
+        for c in self.connections:
+            c.path = [scaled(p) for p in c.path]
+            for ep in c.endpoints:
+                ep.point = scaled(ep.point)
+
     def absorb(self, other: "DiagramGraph") -> dict[str, str]:
         """Add a copy of another graph's shapes, texts and connections, with fresh ids.
 

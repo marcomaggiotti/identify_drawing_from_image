@@ -262,7 +262,7 @@ The [`freehand/`](freehand/) folder runs a [FreeHand](https://github.com/microso
 
 ## Each diagram, cropped
 
-The `diagrams` step finds each separate diagram on the page and crops it; the Analyse tab's **Diagrams** tab shows them one by one (tick or untick **Crop each diagram**), and each crop is saved as `<name>_diagram_D1.png`, `_D2`, ... The list is in the JSON as `diagrams`, with the shapes, texts and lines inside each.
+The `diagrams` step finds each separate diagram on the page and crops it; the Analyse tab's **Diagrams** tab shows them as a grid of previews (tick or untick **Crop each diagram**), and each crop is saved as `<name>_diagram_D1.png`, `_D2`, ... The list is in the JSON as `diagrams`, with the shapes, texts and lines inside each.
 
 A diagram starts from a closed outline (an oval, a box, a cut) clearly bigger than a line of text, or an outline left open (cut by the page edge), then takes in the labels and lines round it. Outlines are found directly in the ink, also in fainter pencil, so a thin or low-resolution oval the shape detector misses still counts; shapes the detector did find are used too. Sizes are measured in text-line heights, so the settings (`diagrams:` in the config) work at any resolution.
 
@@ -276,6 +276,13 @@ Prose next to a diagram is not taken in: its words are short and never run along
 **Two figures are never cropped as one.** A shape from the shape step starts a diagram only when ink really runs along its outline, so a phantom rectangle pieced together from the sides of two figures side by side (and a dotted rule above them) cannot join them. As a last step, a diagram is split wherever empty paper at least one line height wide (`diagrams.split_lines`) runs right across it, ignoring dots and lines running through the whole crop; each side must hold a figure of its own, so a label stays with its figure. A line of identity drawn from one figure to the other leaves no such gap, so a graph drawn as two joined parts stays one diagram.
 
 Example: on `examples/images/two_diagrams_rotated.png`, a low-resolution page turned 90°, the two "man / wounded" ovals come out as D1 and D2, upright, with their labels and without the prose around them. On `examples/images/rotated_nested_rectangles.jpg` the four figures come out whole, the big one with all four of its frames, two of them drawn as broken strokes. Known limits: an oval whose outline is broken in the scan is missed (`oval_with_sentence.png`); ruled boxes or heavily overwritten prose can come out as small extra diagrams; and a line too faint to survive binarisation, which the line step also misses, cannot hold two parts of a figure together (the "rejects" oval next to D4 on `logic_universal_color.webp`).
+
+**Each diagram's segments lead to their detections.** Click a preview and the diagram is shown below it, enlarged (up to 4× on a low-resolution page, so small writing is legible), with only its own segments drawn on it: the shapes, lines and texts found in it. The same segments are listed beside the picture. Click one in the picture, or pick it from the list, and the **Detections** tab opens with that detection pointed out in magenta on the page (the rest faded) and its details below:
+- a shape: how sure the detector is and which one found it, what it is inside and how deep, what it contains, the text inside and near it, and the lines touching or crossing it;
+- a line: what each end touches (and whether it has an arrow head), what it crosses, its labels;
+- a text: its reading, or why it was not read, each engine's reading and the consensus, and where it is written (inside a shape, on a line, near one, or free).
+
+**← Back to diagram D1** returns to the Diagrams tab, and **Show all** clears the highlight. When a click falls on several detections, the smallest one under it wins: a word before the oval it is written in, the oval's outline before the region it encloses. Detections lying exactly on top of each other can be reached through the list. A click on empty paper changes nothing.
 
 ## Reading the diagrams first
 

@@ -20,8 +20,13 @@ import numpy as np
 from .config import load_config
 from .ui_agent_edit import DEFAULT_VLM as DEFAULT  # one meaning of "(default)" for both tabs
 from .ui_components import Components
+from .ui_diagram_view import DiagramSegments
 
 AGENT_SLOTS = ["preprocess", "triage", "vlm_analyst", "text_reader", "verifier", "planner"]
+
+# The diagram gallery is only a picker, so its thumbnails stay small however few diagrams there are
+# (Gradio gives each picture a whole column when there are fewer pictures than columns).
+CSS = "#diagram-gallery .grid-container { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)) !important; }"
 
 
 def build_app(config_path: str | None = None):
@@ -54,6 +59,7 @@ def build_app(config_path: str | None = None):
             views.outputs(),
             show_progress_on=[views.overlay, views.text_img],
         )
+        DiagramSegments(gr, views).connect()
     return app
 
 
@@ -116,7 +122,10 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
 class _ResultViews(Components):
     """The Analyse tab's right column: one view per kind of result."""
 
-    OUTPUTS = ("overlay", "desc", "js", "mm", "vlm_img", "vlm_md", "text_img", "text_md", "drawings_img", "steps", "diagrams_gal", "diagrams_md")
+    OUTPUTS = (
+        "overlay", "desc", "js", "mm", "vlm_img", "vlm_md", "text_img", "text_md", "drawings_img", "steps", "diagrams_gal", "diagrams_md",
+        *DiagramSegments.ANALYSIS_OUTPUTS,
+    )
 
     def outputs(self) -> list:
         """The views in the order the analysis handler returns their values."""
@@ -130,21 +139,38 @@ def _result_views(gr) -> _ResultViews:
     from .ui_vlm import DIAGRAMS_HINT
 
     v = _ResultViews()
-    with gr.Tab("Detections"):
-        v.overlay = gr.Image(label="Detections (all agents, fused)")
-    with gr.Tab("Text only"):
-        v.text_img = gr.Image(label="Only the parts of the page that are text, cut out (no drawings)", interactive=False)
-        v.text_md = gr.Markdown("Run an analysis to see the text-only parts of the page.")
-    with gr.Tab("Diagrams"):
-        v.diagrams_gal = gr.Gallery(label="Each diagram on the page, cropped", columns=2, height="auto", object_fit="contain")
-        v.diagrams_md = gr.Markdown(DIAGRAMS_HINT)
-    with gr.Tab("Drawings only"):
-        v.drawings_img = gr.Image(
-            label="The page without the text far from the drawings (tick 'Cut out text far from the drawings')",
-            interactive=False,
-        )
-    with gr.Tab("Steps"):
-        v.steps = gr.HTML(steps_html([]), js_on_load=STEPS_ZOOM_JS)  # click a picture to zoom
+    with gr.Tabs() as v.tabs:  # named, so a click on a diagram's segment can open the Detections tab
+        with gr.Tab("Detections", id="detections"):
+            v.overlay = gr.Image(label="Detections (all agents, fused)")
+            v.detection_md = gr.Markdown("")  # the detection picked in the Diagrams tab
+            with gr.Row():
+                v.back_btn = gr.Button("← Back to the diagram", visible=False, size="sm")
+                v.all_btn = gr.Button("Show all detections", visible=False, size="sm")
+        with gr.Tab("Text only", id="text_only"):
+            v.text_img = gr.Image(label="Only the parts of the page that are text, cut out (no drawings)", interactive=False)
+            v.text_md = gr.Markdown("Run an analysis to see the text-only parts of the page.")
+        with gr.Tab("Diagrams", id="diagrams"):
+            # thumbnails only pick the diagram: its picture with the segments is shown large below
+            v.diagrams_gal = gr.Gallery(
+                label="Each diagram on the page, cropped: click one to see its segments", columns=6, height=210,
+                object_fit="contain", allow_preview=False, elem_id="diagram-gallery",
+            )
+            with gr.Row():
+                v.diagram_img = gr.Image(
+                    label="Its segments: click a shape, line or text to go to its detection", interactive=False, scale=3,
+                    elem_id="diagram-view",
+                )
+                v.segments = gr.Radio([], label="Segments of this diagram", scale=1)
+            v.diagrams_md = gr.Markdown(DIAGRAMS_HINT)
+        with gr.Tab("Drawings only", id="drawings_only"):
+            v.drawings_img = gr.Image(
+                label="The page without the text far from the drawings (tick 'Cut out text far from the drawings')",
+                interactive=False,
+            )
+        with gr.Tab("Steps", id="steps"):
+            v.steps = gr.HTML(steps_html([]), js_on_load=STEPS_ZOOM_JS)  # click a picture to zoom
+    v.shown = gr.State(None)  # the last analysis (page and graph), for the diagram view
+    v.picked = gr.State(None)  # the diagram (and segment) picked in the Diagrams tab
     with gr.Accordion("VLM interpretation", open=True):
         v.vlm_img = gr.Gallery(label="What each VLM sees", columns=3, height=320, object_fit="contain", visible=False)
         v.vlm_md = gr.Markdown(
@@ -303,6 +329,7 @@ def _views_of(gr, res, md: str, crop_diagrams: bool) -> tuple:
         steps_html(res.context.snapshots or [], "The page after every step"),
         [(img[:, :, ::-1], diagram_caption(d)) for d, img in res.diagram_crops()],
         diagrams_markdown(res.graph, crop_diagrams),
+        *DiagramSegments(gr).after_analysis(res.context.image, res.graph),
     )
 
 
@@ -311,11 +338,14 @@ def _empty_views(gr, msg: str) -> tuple:
     from .export.steps import steps_html
     from .ui_vlm import DIAGRAMS_HINT
 
-    return None, msg, "{}", "", gr.update(visible=False), "", None, "", None, steps_html([]), [], DIAGRAMS_HINT
+    return (
+        None, msg, "{}", "", gr.update(visible=False), "", None, "", None, steps_html([]), [], DIAGRAMS_HINT,
+        *DiagramSegments(gr).after_analysis(None, None),
+    )
 
 
 def launch(config_path: str | None = None, host: str = "127.0.0.1", port: int = 7860, share: bool = False, open_browser: bool = False) -> None:
     """Start the web UI (optionally opening the browser, or with a public Gradio link)."""
-    build_app(config_path).launch(server_name=host, server_port=port, share=share, inbrowser=open_browser)
+    build_app(config_path).launch(server_name=host, server_port=port, share=share, inbrowser=open_browser, css=CSS)
 
 
