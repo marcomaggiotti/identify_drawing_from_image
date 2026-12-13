@@ -66,9 +66,16 @@ class DiagramParams:
     frame_min_lines: float = 1.5  # and at least this long (letters are shorter) ...
     dash_sw: float = 2.0  # ... or a dash of a broken outline: at most this thick (x pen width)
     frame_side_cover: float = 0.8  # one stroke along this share of a left or right side is a frame's side ...
-    frame_side_max: float = 1.5  # ... unless it is longer than this many times the side (a margin rule)
+    frame_side_max: float = 1.5  # ... unless it is longer than this many times the side (a margin rule),
+    frame_side_thick_lines: float = 2.5  # ... thicker than this and than ...
+    frame_side_thick_share: float = 0.4  # ... this share of the box's width (part of a figure of its own),
+    frame_side_gap_lines: float = 0.5  # ... or further than this from the box (the next figure's side)
     rule_frac: float = 0.6  # straight strokes longer than this share of the page are page rules, not drawing
     follow_gap_lines: float = 1.0  # a dashed outline is followed past a box's corner across gaps up to this
+    shape_ink_cover: float = 0.6  # a detected shape starts a diagram only when ink runs along this share of its outline
+    split_lines: float = 1.0  # a diagram is split where empty paper this wide runs right across it (0 = never)
+    speck_lines: float = 0.3  # ink smaller than this (dots of a dotted rule) does not block that split
+    split_seed_inside: float = 0.8  # each part must hold a seed lying this much inside it
     line_inside_lines: float = 0.5  # a line is a diagram's own when an end lies this far inside its box
     word_height_lines: float = 2.0  # ink at a line's far end at most this tall is the word written on it
     max_growth_rounds: int = 6  # rounds of taking in more outlines and lines (stops earlier when nothing changes)
@@ -218,17 +225,53 @@ def _sides_covered(piece: np.ndarray, band: int, cover: float) -> int:
     return sum(s >= cover for s in shares)
 
 
-def shape_seeds(g: DiagramGraph, lh: float, p: DiagramParams = DiagramParams()) -> list[tuple[Box, str]]:
-    """Closed shapes from the shape step big enough to start a diagram (not regions, not crossed out)."""
+def shape_seeds(
+    g: DiagramGraph, lh: float, p: DiagramParams = DiagramParams(), ink: np.ndarray | None = None, sw: float = 1.0
+) -> list[tuple[Box, str]]:
+    """Closed shapes from the shape step big enough to start a diagram (not regions, not crossed out).
+
+    With ``ink``, a shape counts only when ink really runs along its outline (``shape_ink_cover``
+    of it): a phantom rectangle the shape step pieced together from the sides of two figures
+    side by side would otherwise join them into one diagram.
+    """
+    near = cv2.dilate(ink.astype(np.uint8), np.ones((2 * int(round(2 * sw)) + 1,) * 2, np.uint8)) > 0 if ink is not None else None
     found = []
     for s in g.shapes:
         if s.type == ShapeType.REGION or s.crossed_out:
             continue
         if s.bbox.h < p.min_height_lines * lh or s.bbox.w < p.min_width_lines * lh:
             continue
+        if near is not None and _outline_inked(s, near) < p.shape_ink_cover:
+            continue
         x0, y0, x1, y1 = s.bbox.xyxy
         found.append(((int(x0), int(y0), int(x1), int(y1)), s.id))
     return found
+
+
+def _outline_inked(s, near: np.ndarray, samples: int = 240) -> float:
+    """The share of points along a shape's outline (its polygon, or the ellipse or rectangle of
+    its box) that have ink close by (``near`` is the ink grown by a couple of pen widths)."""
+    x0, y0, x1, y1 = s.bbox.xyxy
+    if len(s.polygon) >= 3:
+        pts = np.array(s.polygon + [s.polygon[0]], float)
+        seg = np.hypot(*np.diff(pts, axis=0).T)
+        t = np.linspace(0, seg.sum(), samples, endpoint=False)
+        cum = np.r_[0, np.cumsum(seg)]
+        i = np.clip(np.searchsorted(cum, t, side="right") - 1, 0, len(seg) - 1)
+        f = (t - cum[i]) / np.maximum(seg[i], 1e-9)
+        xy = pts[i] + (pts[i + 1] - pts[i]) * f[:, None]
+    elif s.type in (ShapeType.ELLIPSE, ShapeType.CIRCLE):
+        a = np.linspace(0, 2 * np.pi, samples, endpoint=False)
+        xy = np.c_[(x0 + x1) / 2 + (x1 - x0) / 2 * np.cos(a), (y0 + y1) / 2 + (y1 - y0) / 2 * np.sin(a)]
+    else:
+        corners = np.array([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)], float)
+        t = np.linspace(0, 4, samples, endpoint=False)
+        k = t.astype(int)
+        xy = corners[k] + (corners[k + 1] - corners[k]) * (t - k)[:, None]
+    height, width = near.shape
+    xs = np.clip(np.round(xy[:, 0]).astype(int), 0, width - 1)
+    ys = np.clip(np.round(xy[:, 1]).astype(int), 0, height - 1)
+    return float(near[ys, xs].mean())
 
 
 def _grow(b, d):
@@ -271,12 +314,19 @@ class _Seed:
     box: tuple
     reasons: list[str]
     core: tuple
+    cores: list = field(default_factory=list)  # each seed box taken in, with its reason: [(box, reason)]
+
+    def __post_init__(self):
+        """A new seed's only core is its own."""
+        if not self.cores:
+            self.cores = [(self.core, self.reasons[0] if self.reasons else "")]
 
     def absorb(self, other: "_Seed") -> None:
-        """Take in another seed (its box, core and reasons)."""
+        """Take in another seed (its box, cores and reasons)."""
         self.box = _union(self.box, other.box)
         self.core = _union(self.core, other.core)
         self.reasons += other.reasons
+        self.cores += other.cores
 
 
 def find_diagrams(
@@ -294,7 +344,8 @@ def find_diagrams(
     """
     found = [(b, "loop") for b in loop_seeds(ink, sw, lh, p, gray)]
     if g is not None:
-        found += shape_seeds(g, lh, p)
+        drawn = ink | (gray < p.faint_gray) if gray is not None and p.faint_gray else ink
+        found += shape_seeds(g, lh, p, drawn, sw)
     if not found:
         return []
     blobs = _ink_blobs(ink)
@@ -305,6 +356,8 @@ def find_diagrams(
             seed.box = drawing.whole(seed)
     _merge_close_seeds(seeds, p.merge_lines * lh)
     _merge_overlapping(seeds, p.merge_overlap)
+    if p.split_lines:
+        seeds = _Splitter(ink, sw, lh, p).split_all(seeds)
     height, width = ink.shape
     pad = p.pad_lines * lh
     diagrams = []
@@ -360,6 +413,8 @@ class _Drawing:
         self.centres = {s.id: s.bbox.center for s in g.shapes} if g is not None else {}
         self.follow_gap = p.follow_gap_lines * lh
         self.line_inside = p.line_inside_lines * lh
+        self.side_thickness = p.frame_side_thick_lines * lh
+        self.side_gap = p.frame_side_gap_lines * lh
         self.word_height = p.word_height_lines * lh
         self.drawable = [b for b in self.boxes.values() if self._small_enough(b)]
 
@@ -447,7 +502,7 @@ class _Drawing:
         if sum(bool(pieces) for pieces in sides) >= 3:
             taken = [b for side, pieces in enumerate(sides) if pieces for b in self._follow(pieces, side)]
         else:
-            taken = [b for side in (0, 2) for b in self._pieces_beyond(box, side) if self._frame_side(b, box)]
+            taken = [b for side in (0, 2) for b in self._pieces_beyond(box, side) if self._frame_side(b, box, side)]
         grown = box
         for b in taken:
             grown = _union(grown, b)
@@ -484,12 +539,22 @@ class _Drawing:
         dash = thickness <= self.max_dash_thickness  # a piece of a dashed or broken outline
         return (long_stroke or dash) and length >= self.p.frame_elongation * max(thickness, 1)
 
-    def _frame_side(self, b, box) -> bool:
-        """True when piece ``b`` runs along nearly the whole height of ``box`` (at least
-        ``frame_side_cover`` of it, and not much longer: a page-long rule is not a frame)."""
+    def _frame_side(self, b, box, side: int) -> bool:
+        """True when piece ``b`` is the side of a frame round ``box``: it runs along nearly the
+        whole height of the box (at least ``frame_side_cover`` of it, and not much longer: a
+        page-long rule is not a frame), is a thin stroke rather than part of a figure of its own,
+        and lies at the box's very edge (within ``frame_side_gap_lines``), not across a gap where
+        the next figure begins. A side with rounded corners is a few line heights wide, a
+        neighbouring figure's outline about as wide as the box itself."""
         height = max(box[3] - box[1], 1)
         overlap = min(b[3], box[3]) - max(b[1], box[1])
-        return overlap >= self.p.frame_side_cover * height and b[3] - b[1] <= self.p.frame_side_max * height
+        gap = box[0] - b[2] if side == 0 else b[0] - box[2]
+        return (
+            overlap >= self.p.frame_side_cover * height
+            and b[3] - b[1] <= self.p.frame_side_max * height
+            and b[2] - b[0] <= max(self.side_thickness, self.p.frame_side_thick_share * (box[2] - box[0]))
+            and gap <= self.side_gap
+        )
 
     def _outline_along(self, box, side: int) -> list[tuple]:
         """The strokes of the outline drawn along ``box``'s side (0 left, 1 top, 2 right, 3 bottom)
@@ -622,6 +687,91 @@ def _drawing_lines(g: DiagramGraph) -> list:
         if c.path and (c.heavy or touches):
             out.append(c)
     return out
+
+
+class _Splitter:
+    """Splits a diagram that holds two figures with empty paper between them (two graphs side by
+    side, joined by a seed spanning both), XY-cut style.
+
+    A corridor is a band of columns (or rows) at least ``split_lines`` wide with no ink across the
+    whole diagram, ignoring specks (a dotted rule) and lines running right through the box (a
+    page line); a line of identity joining the two figures blocks it, so one graph is never cut.
+    Each side must hold a figure of its own (a seed lying in it), so a label next to a figure
+    stays with it, and a seed spanning both sides (the phantom) is dropped.
+    """
+
+    def __init__(self, ink: np.ndarray, sw: float, lh: float, p: DiagramParams):
+        """Label the ink once (without the page's rules) and keep the sizes in pixels."""
+        self.labels, self.boxes = drawing_pieces(ink, p.rule_frac, max(1, int(round(sw))))
+        self.gap = max(2, int(round(p.split_lines * lh)))
+        self.speck = p.speck_lines * lh
+        self.inside = p.split_seed_inside
+
+    def split_all(self, seeds: list[_Seed]) -> list[_Seed]:
+        """Every seed split at its corridors, recursively."""
+        out = []
+        for seed in seeds:
+            out += self._split(seed)
+        return out
+
+    def _split(self, seed: _Seed) -> list[_Seed]:
+        """``seed`` cut at its widest corridor (then each part again), or [seed] when it has none."""
+        kept = self._kept(seed.box)
+        for axis in sorted((0, 1), key=lambda a: -self._widest(kept, a)[1]):
+            parts = self._cut(seed, kept, axis)
+            if parts:
+                return [q for part in parts for q in self._split(part)]
+        return [seed]
+
+    def _kept(self, box) -> np.ndarray:
+        """The diagram's ink that can block a corridor: no specks, no line running right through."""
+        x0, y0, x1, y1 = (int(round(v)) for v in box)
+        sub = self.labels[max(y0, 0) : y1, max(x0, 0) : x1]
+        kept = sub > 0
+        for i in np.unique(sub):
+            b = self.boxes.get(int(i))
+            if not i or b is None:
+                continue
+            speck = b[2] - b[0] <= self.speck and b[3] - b[1] <= self.speck
+            through = (b[0] < x0 and b[2] > x1) or (b[1] < y0 and b[3] > y1)
+            if speck or through:
+                kept &= sub != i
+        return kept
+
+    def _widest(self, kept: np.ndarray, axis: int) -> tuple[int, int]:
+        """The widest empty band across ``kept`` with ink on both sides, as (start, width): columns
+        for ``axis`` 0, rows for 1; (0, 0) when there is none."""
+        profile = kept.any(axis=axis)
+        filled = np.flatnonzero(profile)
+        if filled.size < 2:
+            return 0, 0
+        gaps = np.diff(filled) - 1
+        k = int(np.argmax(gaps))
+        return int(filled[k] + 1), int(gaps[k])
+
+    def _cut(self, seed: _Seed, kept: np.ndarray, axis: int) -> list[_Seed]:
+        """The two parts of ``seed`` on each side of its widest corridor along ``axis``, or [] when
+        the corridor is too narrow or a side holds no figure of its own."""
+        start, width = self._widest(kept, axis)
+        if width < self.gap:
+            return []
+        x0, y0 = (int(round(v)) for v in seed.box[:2])
+        parts = []
+        for lo, hi in ((0, start), (start + width, kept.shape[1 - axis])):
+            half = kept[:, lo:hi] if axis == 0 else kept[lo:hi, :]
+            ys, xs = np.nonzero(half)
+            if axis == 0:
+                box = (x0 + lo + int(xs.min()), y0 + int(ys.min()), x0 + lo + int(xs.max()) + 1, y0 + int(ys.max()) + 1)
+            else:
+                box = (x0 + int(xs.min()), y0 + lo + int(ys.min()), x0 + int(xs.max()) + 1, y0 + lo + int(ys.max()) + 1)
+            cores = [(c, why) for c, why in seed.cores if _inside_share(c, box) >= self.inside]
+            if not cores:
+                return []
+            part = _Seed(box, [why for _, why in cores], cores[0][0], list(cores))
+            for c, _ in cores[1:]:
+                part.core = _union(part.core, c)
+            parts.append(part)
+        return parts
 
 
 def _contains(outer, inner) -> bool:

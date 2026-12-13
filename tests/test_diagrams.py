@@ -149,3 +149,77 @@ def test_heavy_lines_never_cut_on_the_nested_frames_page():
         assert all(_inside(line, b) for b in holding), (c.id, line, holding)
     biggest = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
     assert biggest[0] < 367 and biggest[2] > 810  # the outermost frame, left and right
+
+
+def _rounded_box(img, x0, y0, x1, y1, r=18, t=3):
+    """A rounded rectangle, as drawn round a part of an existential graph."""
+    ink = (25, 25, 25)
+    cv2.line(img, (x0 + r, y0), (x1 - r, y0), ink, t)
+    cv2.line(img, (x0 + r, y1), (x1 - r, y1), ink, t)
+    cv2.line(img, (x0, y0 + r), (x0, y1 - r), ink, t)
+    cv2.line(img, (x1, y0 + r), (x1, y1 - r), ink, t)
+    for (cx, cy), a in (((x0 + r, y0 + r), 180), ((x1 - r, y0 + r), 270), ((x1 - r, y1 - r), 0), ((x0 + r, y1 - r), 90)):
+        cv2.ellipse(img, (cx, cy), (r, r), a, 0, 90, ink, t)
+
+
+def _west_east_page(gap: int = 30, joined: bool = False):
+    """Two framed figures side by side ("W." and "E." above them, a dotted rule across the page),
+    like a page of Peirce's notebooks; ``joined`` draws a line of identity from one to the other."""
+    img = np.full((900, 1400, 3), 248, np.uint8)
+    ink = (25, 25, 25)
+    for x in range(20, 1380, 9):
+        cv2.circle(img, (x, 120), 1, (90, 90, 90), -1)
+    for k, (label, words) in enumerate((("W.", ("benefactress of", "rejects")), ("E.", ("flattered by", "rejects")))):
+        x0 = 40 + k * (520 + gap)
+        cv2.putText(img, label, (x0 + 220, 170), cv2.FONT_HERSHEY_SIMPLEX, 1.2, ink, 3)
+        for j in range(2):
+            top = 225 + j * 175
+            _rounded_box(img, x0 + 25, top, x0 + 495, top + 150)
+            for i, w in enumerate(words):
+                cv2.putText(img, w, (x0 + 110 + 40 * i, top + 55 + 65 * i), cv2.FONT_HERSHEY_SIMPLEX, 1.0, ink, 2)
+            cv2.line(img, (x0 + 70, top + 45), (x0 + 70, top + 112), ink, 9)
+            cv2.line(img, (x0 + 70, top + 45), (x0 + 105, top + 45), ink, 9)
+            cv2.line(img, (x0 + 70, top + 112), (x0 + 145, top + 112), ink, 9)
+        _rounded_box(img, x0, 200, x0 + 520, 575, r=25)
+    if joined:
+        cv2.line(img, (40 + 520, 390), (40 + 520 + gap, 390), ink, 9)
+    for i, line in enumerate(["in order to pass from this to the expanded form", "it will be convenient to think of that form"]):
+        cv2.putText(img, line, (40, 720 + 60 * i), cv2.FONT_HERSHEY_SIMPLEX, 1.0, ink, 2)
+    return img
+
+
+def _west_east(gap: int = 30, joined: bool = False, **params):
+    """The diagrams found on the W. / E. page when the shape step also reports a phantom
+    rectangle spanning both figures (pieced together from their sides and the dotted rule)."""
+    from drawing_identifier.schema import BBox, DiagramGraph, Shape, ShapeType
+    from drawing_identifier.vision.diagrams import DiagramParams
+
+    img = _west_east_page(gap, joined)
+    ink = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) < 128
+    phantom = Shape(id="S2", type=ShapeType.RECTANGLE, bbox=BBox.from_xyxy(150, 118, 1000, 600))
+    return [d.bbox for d in find_diagrams(ink, 3.0, 16.0, DiagramGraph(shapes=[phantom]), DiagramParams(**params))]
+
+
+def test_a_phantom_shape_spanning_two_figures_does_not_join_them():
+    """Ink must run along a detected shape's outline for it to start a diagram."""
+    west, east = _west_east()
+    assert west[0] < 40 and 560 <= west[2] < 590  # all of W., none of E.
+    assert 570 <= east[0] < 590 and east[2] > 1090
+
+
+def test_two_figures_side_by_side_are_split_apart():
+    """Even when something joins them, two figures with empty paper between them are cut apart,
+    each keeping its label; the dots of the rule across the page do not hold them together."""
+    for gap in (30, 60):
+        boxes = _west_east(gap, shape_ink_cover=0.0)
+        assert len(boxes) == 2, (gap, boxes)
+        (w0, wy0, w1, _), (e0, ey0, e1, _) = boxes
+        assert w1 < 40 + 520 + gap < e0 + 15 and e1 > 40 + 520 + gap + 500
+        assert wy0 < 145 and ey0 < 145  # "W." and "E." stay with their figures
+    assert len(_west_east(30, shape_ink_cover=0.0, split_lines=0)) == 1  # what happened before
+
+
+def test_a_line_of_identity_between_two_figures_keeps_them_one_diagram():
+    """A line drawn from one figure to the other makes them one graph: no corridor, no split."""
+    boxes = _west_east(30, joined=True, shape_ink_cover=0.0)
+    assert len(boxes) == 1 and boxes[0][0] < 40 and boxes[0][2] > 1090

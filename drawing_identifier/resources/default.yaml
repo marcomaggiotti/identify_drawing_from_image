@@ -142,6 +142,7 @@ diagrams:                 # crop each separate diagram on the page (Analyse tab:
   pad_lines: 0.4          # margin round each crop
   whole_drawing: true     # take in the whole drawing: lines leaving a figure, outlines round it (never cut)
   frame_lines: 1.5        # how far round a figure an outline drawn round it (also dashed) is looked for
+  split_lines: 1.0        # split a diagram where empty paper this wide runs right across it (0 = never)
 
 eg:
   enabled: auto           # auto = when the page has at least one closed curve; true | false

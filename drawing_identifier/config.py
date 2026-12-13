@@ -110,6 +110,7 @@ class DiagramsConfig(ToggleConfig):
     pad_lines: float = 0.4  # margin round each crop
     whole_drawing: bool = True  # take in the whole drawing: lines leaving a figure, outlines round it (never cut)
     frame_lines: float = 1.5  # how far round a figure an outline drawn round it is looked for
+    split_lines: float = 1.0  # split a diagram where empty paper this wide runs right across it (0 = never)
 
 
 class AnalystConfig(ToggleConfig):

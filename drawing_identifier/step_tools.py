@@ -126,7 +126,7 @@ STEP_TOOLS: dict[str, list[Tool]] = {
     "diagrams": [
         _t("vision.diagrams:find_diagrams", "Finds each separate diagram (closed outlines plus their labels and lines).",
            "diagrams.enabled", "diagrams.faint_gray", "diagrams.min_area_lines2", "diagrams.grow_lines", "diagrams.pad_lines",
-           "diagrams.whole_drawing", "diagrams.frame_lines"),
+           "diagrams.whole_drawing", "diagrams.frame_lines", "diagrams.split_lines"),
         _t("vision.diagrams:DiagramParams", "All thresholds of the diagram finder."),
         _t("vision.text_blocks:line_height", "Height of a line of writing, the unit of the diagram finder's sizes."),
     ],
