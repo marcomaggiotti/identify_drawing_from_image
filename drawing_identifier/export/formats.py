@@ -83,11 +83,15 @@ def _mermaid_text(t) -> str:
 MAX_FREE_TEXTS = 20
 
 
-def describe(g: DiagramGraph, max_items: int = 60) -> str:
-    """Deterministic plain-English description of the structure."""
+def describe(g: DiagramGraph, max_items: int = 60, collapsible: bool = False) -> str:
+    """Deterministic plain-English description of the structure.
+
+    ``collapsible`` puts long lists of problems in HTML ``<details>`` blocks, closed by default,
+    for Markdown shown in the web UI or a Markdown viewer; plain text (the terminal) leaves it off.
+    """
     if not g.shapes and not g.texts:
         return "No shapes or text were found."
-    d = _Description(g, max_items)
+    d = _Description(g, max_items, collapsible)
     d.overview()
     d.page()
     for s in g.roots()[:max_items]:
@@ -102,9 +106,9 @@ def describe(g: DiagramGraph, max_items: int = 60) -> str:
 class _Description:
     """Builds the lines of :func:`describe`, one section per method."""
 
-    def __init__(self, g: DiagramGraph, max_items: int):
+    def __init__(self, g: DiagramGraph, max_items: int, collapsible: bool = False):
         """Start an empty description of ``g``; lists stop after ``max_items`` entries."""
-        self.g, self.max_items = g, max_items
+        self.g, self.max_items, self.collapsible = g, max_items, collapsible
         self.out: list[str] = []
 
     def _labels(self, ids) -> str:
@@ -173,4 +177,17 @@ class _Description:
             return
         self.out += ["", "Existential graph (EGIF):", "", "    " + (eg.get("egif") or "(empty sheet)"), "", "First-order logic:", "", "    " + eg.get("fol", "")]
         issues = [i for i in eg.get("issues", []) if i["severity"] != "info"]
-        self.out += [f"- {i['severity']}: {i['message']}" for i in issues[: self.max_items]]
+        if not self.collapsible:
+            self.out += [f"- {i['severity']}: {i['message']}" for i in issues[: self.max_items]]
+            return
+        for severity, icon, name in (("error", "⛔", "error"), ("warning", "⚠️", "warning")):
+            self._collapsed([i["message"] for i in issues if i["severity"] == severity], f"{icon} {{n}} {name}(s) in the existential-graph reading")
+
+    def _collapsed(self, messages: list[str], title: str) -> None:
+        """A closed ``<details>`` block: the count in its title, the messages inside (at most ``max_items``)."""
+        if not messages:
+            return
+        shown = messages[: self.max_items]
+        more = [f"- … and {len(messages) - len(shown)} more"] if len(messages) > len(shown) else []
+        self.out += ["", f"<details><summary>{title.format(n=len(messages))} (click to show)</summary>", "",
+                     *(f"- {m}" for m in shown), *more, "", "</details>"]

@@ -81,9 +81,9 @@ class AnalysisResult:
         """The working image with the detections drawn on it."""
         return render_overlay(self.context.image, self.graph)
 
-    def description(self) -> str:
-        """The graph described in plain text."""
-        return describe(self.graph)
+    def description(self, collapsible: bool = False) -> str:
+        """The graph described in plain text (``collapsible``: long problem lists folded, for Markdown views)."""
+        return describe(self.graph, collapsible=collapsible)
 
     def text_only(self, frame: bool = True) -> np.ndarray:
         """The prose of the page cut out onto blank paper (BGR, the corrected page geometry)."""
@@ -172,7 +172,7 @@ class AnalysisResult:
         md = [f"# {stem}", ""]
         if self.graph.summary:
             md += [f"> {self.graph.summary}", ""]
-        md += [self.description(), "", "## Agent trace", ""]
+        md += [self.description(collapsible=True), "", "## Agent trace", ""]
         md += [f"{e.step}. **{e.agent}** ({e.seconds:.1f}s): {e.message}" for e in self.graph.trace]
         md += ["", "```mermaid", to_mermaid(self.graph), "```"]
         return "\n".join(md)

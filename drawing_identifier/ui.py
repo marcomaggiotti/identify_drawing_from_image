@@ -145,10 +145,11 @@ def _result_views(gr) -> _ResultViews:
         v.vlm_md = gr.Markdown("Run an analysis to see how each available VLM reads the full drawing (VLM `auto` = every available model).")
     gr.Markdown("#### Detections")
     v.desc = gr.Markdown()
-    with gr.Tab("JSON"):
-        v.js = gr.Code(language="json")
-    with gr.Tab("Mermaid"):
-        v.mm = gr.Code()
+    with gr.Accordion("Raw result: JSON and Mermaid", open=False):  # long: folded until asked for
+        with gr.Tab("JSON"):
+            v.js = gr.Code(language="json")
+        with gr.Tab("Mermaid"):
+            v.mm = gr.Code()
     return v
 
 
@@ -268,7 +269,7 @@ def _save_to_database(cfg, res, image) -> str:
 
 def _analysis_markdown(res) -> str:
     """The summary, the description of what was found, and the agents' trace."""
-    md = (f"> {res.graph.summary}\n\n" if res.graph.summary else "") + res.description()
+    md = (f"> {res.graph.summary}\n\n" if res.graph.summary else "") + res.description(collapsible=True)
     return md + "\n\n**Agent trace**\n\n" + "\n".join(f"{e.step}. `{e.agent}` ({e.seconds:.1f}s): {e.message}" for e in res.graph.trace)
 
 
