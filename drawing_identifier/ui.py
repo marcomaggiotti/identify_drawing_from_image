@@ -11,7 +11,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -148,22 +150,66 @@ def _result_views(gr) -> _ResultViews:
     return v
 
 
-def _analysis_handler(gr, config_path: str | None):
-    """The Analyse button's handler; Gradio passes the controls' values in ``_AnalyseControls`` order."""
+@dataclass
+class _AnalyseChoices:
+    """What the user chose in the Analyse tab, in the order of ``_AnalyseControls.SETTINGS``,
+    then the Workflow tab's graph and one VLM per agent slot."""
 
-    def run(image, vlm, custom, mode, detector, weights, ocr, verify, cut_far, reach, crop_diagrams, save_db, workflow, *agent_choices, progress=gr.Progress()):
+    image: Any
+    vlm: str
+    custom: str
+    mode: str
+    detector: str
+    weights: str
+    ocr: str
+    verify: bool
+    cut_far: bool
+    reach: float
+    crop_diagrams: bool
+    save_db: bool
+    workflow: str | None
+    agent_choices: tuple = ()
+
+    @classmethod
+    def from_values(cls, values: tuple) -> "_AnalyseChoices":
+        """Read the values Gradio passes: the settings and the workflow, then the per-agent VLMs."""
+        n = len(_AnalyseControls.SETTINGS) + 1
+        return cls(*values[:n], agent_choices=tuple(values[n:]))
+
+    def vlm_selector(self) -> str:
+        """The VLM for all agents: the typed spec when "custom" is picked; "auto" when nothing is."""
+        sel = self.custom.strip() if self.vlm == "custom" else self.vlm
+        return sel or "auto"
+
+    def overrides(self, workflow: dict | None) -> dict:
+        """These choices as config overrides (the step pictures are always on in the UI)."""
+        return {
+            "default_vlm": self.vlm_selector(),
+            "orchestrator": {"mode": self.mode, "workflow": workflow, "step_images": True},
+            "preprocess": {"clean_prose": bool(self.cut_far), "clean_reach": float(self.reach)},
+            "diagrams": {"enabled": bool(self.crop_diagrams)},
+            "shapes": {"detector": self.detector, "weights": self.weights or None},
+            "text": {"ocr": self.ocr},
+            "verifier": {"enabled": bool(self.verify)},
+            "agent_vlms": {a: c for a, c in zip(AGENT_SLOTS, self.agent_choices) if c and c != DEFAULT},
+        }
+
+
+def _analysis_handler(gr, config_path: str | None):
+    """The Analyse button's handler; Gradio passes the values in :class:`_AnalyseChoices` order."""
+
+    def run(*values, progress=gr.Progress()):
         """Analyse the uploaded drawing with the chosen settings and fill every result view."""
-        if image is None:
+        choices = _AnalyseChoices.from_values(values)
+        if choices.image is None:
             return _empty_views(gr, "Upload an image first.")
-        options = dict(vlm=vlm, custom=custom, mode=mode, detector=detector, weights=weights, ocr=ocr, verify=verify,
-                       cut_far=cut_far, reach=reach, crop_diagrams=crop_diagrams, workflow=workflow, agent_choices=agent_choices)
         try:
-            cfg = _analysis_config(config_path, **options)
+            cfg = _analysis_config(config_path, choices)
         except _InvalidWorkflow as e:
             return _empty_views(gr, f"**The workflow in the Workflow tab is invalid:** {e}")
-        res = _analyse(cfg, image, progress)
-        md = (_save_to_database(cfg, res, image) if save_db else "") + _analysis_markdown(res)
-        return _views_of(gr, res, md, bool(crop_diagrams))
+        res = _analyse(cfg, choices.image, progress)
+        md = (_save_to_database(cfg, res, choices.image) if choices.save_db else "") + _analysis_markdown(res)
+        return _views_of(gr, res, md, bool(choices.crop_diagrams))
 
     return run
 
@@ -172,27 +218,20 @@ class _InvalidWorkflow(Exception):
     """The workflow drawn in the Workflow tab cannot run."""
 
 
-def _analysis_config(config_path: str | None, vlm, custom, mode, detector, weights, ocr, verify, cut_far, reach, crop_diagrams, workflow, agent_choices):
-    """The config for one analysis: the file's settings with the Analyse tab's choices on top."""
+def _analysis_config(config_path: str | None, choices: _AnalyseChoices):
+    """The config for one analysis: the file's settings with the Analyse tab's choices on top.
+
+    The Workflow tab's graph only applies to the modes that run a workflow (pipeline,
+    LangGraph); the planner chooses its own steps.
+    """
     from .ui_workflow import workflow_for_run
     from .workflow import WorkflowError
 
     try:
-        wf = workflow_for_run(workflow) if mode in ("pipeline", "langgraph") else None
+        wf = workflow_for_run(choices.workflow) if choices.mode in ("pipeline", "langgraph") else None
     except WorkflowError as e:
         raise _InvalidWorkflow(str(e)) from e
-    sel = custom.strip() if vlm == "custom" else vlm
-    overrides: dict = {
-        "default_vlm": sel or "auto",
-        "orchestrator": {"mode": mode, "workflow": wf, "step_images": True},
-        "preprocess": {"clean_prose": bool(cut_far), "clean_reach": float(reach)},
-        "diagrams": {"enabled": bool(crop_diagrams)},
-        "shapes": {"detector": detector, "weights": weights or None},
-        "text": {"ocr": ocr},
-        "verifier": {"enabled": bool(verify)},
-        "agent_vlms": {a: c for a, c in zip(AGENT_SLOTS, agent_choices) if c and c != DEFAULT},
-    }
-    return load_config(config_path, overrides)
+    return load_config(config_path, choices.overrides(wf))
 
 
 def _analyse(cfg, image, progress):
