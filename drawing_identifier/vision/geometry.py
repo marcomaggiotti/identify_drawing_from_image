@@ -26,6 +26,7 @@ def as_contour(points: Sequence[Sequence[float]]) -> np.ndarray:
 
 
 def rasterize_polygon(points: Sequence[Sequence[float]], shape: tuple[int, int], offset=(0, 0), scale: float = 1.0) -> np.ndarray:
+    """Boolean mask of ``shape`` with the polygon filled in; points are shifted by ``offset`` and scaled first."""
     mask = np.zeros(shape, np.uint8)
     if len(points) < 3:
         return mask.astype(bool)
@@ -35,12 +36,14 @@ def rasterize_polygon(points: Sequence[Sequence[float]], shape: tuple[int, int],
 
 
 def mask_iou(a: np.ndarray, b: np.ndarray) -> float:
+    """Intersection over union of two boolean masks (0 when both are empty)."""
     inter = np.logical_and(a, b).sum()
     union = np.logical_or(a, b).sum()
     return float(inter) / float(union) if union else 0.0
 
 
 def polygon_area(points: Sequence[Sequence[float]]) -> float:
+    """Area of a polygon by the shoelace formula; 0 for fewer than three points."""
     if len(points) < 3:
         return 0.0
     p = np.asarray(points, np.float64)
@@ -58,6 +61,7 @@ def signed_distance(pt: Sequence[float], contour: np.ndarray) -> float:
 
 
 def fraction_inside(points: Iterable[Sequence[float]], contour: np.ndarray) -> float:
+    """Share of the points that lie inside the contour (0 when there are no points)."""
     pts = list(points)
     if not pts:
         return 0.0
@@ -65,6 +69,7 @@ def fraction_inside(points: Iterable[Sequence[float]], contour: np.ndarray) -> f
 
 
 def simplify(points: Sequence[Sequence[float]], eps: float, closed: bool) -> list[tuple[float, float]]:
+    """Douglas-Peucker simplification of a polyline or polygon with tolerance ``eps`` (at least half a pixel)."""
     if len(points) < 3:
         return [(float(x), float(y)) for x, y in points]
     approx = cv2.approxPolyDP(as_contour(points), max(eps, 0.5), closed)
@@ -72,6 +77,7 @@ def simplify(points: Sequence[Sequence[float]], eps: float, closed: bool) -> lis
 
 
 def resample_polyline(points: Sequence[Sequence[float]], step: float) -> np.ndarray:
+    """Points spaced evenly every ``step`` pixels along a polyline, first and last points included."""
     p = np.asarray(points, np.float64)
     if len(p) < 2:
         return p
@@ -85,6 +91,7 @@ def resample_polyline(points: Sequence[Sequence[float]], step: float) -> np.ndar
 
 
 def polyline_length(points: Sequence[Sequence[float]]) -> float:
+    """Total length of a polyline."""
     p = np.asarray(points, np.float64)
     if len(p) < 2:
         return 0.0
@@ -92,6 +99,7 @@ def polyline_length(points: Sequence[Sequence[float]]) -> float:
 
 
 def bbox_of_mask(mask: np.ndarray) -> tuple[int, int, int, int] | None:
+    """Tight (x0, y0, x1, y1) box around the true pixels of a mask, or None for an empty mask."""
     ys, xs = np.nonzero(mask)
     if len(xs) == 0:
         return None
@@ -99,6 +107,8 @@ def bbox_of_mask(mask: np.ndarray) -> tuple[int, int, int, int] | None:
 
 
 def neighbour_count(skel: np.ndarray) -> np.ndarray:
+    """For each skeleton pixel, how many of its 8 neighbours are skeleton too (0 off the skeleton): 1 marks an
+    end, 3 or more a junction."""
     k = np.ones((3, 3), np.float32)
     k[1, 1] = 0
     n = cv2.filter2D(skel.astype(np.float32), -1, k, borderType=cv2.BORDER_CONSTANT)

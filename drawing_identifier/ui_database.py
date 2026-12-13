@@ -16,6 +16,7 @@ import numpy as np
 from .config import load_config
 from .db import DrawingDB, NoEngineAvailable
 from .db.documents import DiagramDoc, TextZoneDoc
+from .ui_components import Components
 
 STATUS_COLOURS = {  # BGR: confirmed / consensus green, weak orange, none grey
     "confirmed": (60, 150, 40),
@@ -25,6 +26,10 @@ STATUS_COLOURS = {  # BGR: confirmed / consensus green, weak orange, none grey
     "disputed": (0, 90, 230),
     "no_answer": (150, 80, 160),  # purple: not read yet
 }
+DIAGRAM_COLOUR = (200, 110, 30)  # BGR blue
+SELECTION_COLOUR = (0, 0, 230)  # BGR red
+MAX_ERROR_CHARS = 120  # a failed tool's error, cut to keep the table readable
+PAGE_PX_PER_LINE_PX = 900  # pages are drawn with 1 px of line width per 900 px of page side
 STATUS_TEXT = {
     "confirmed": "✅ confirmed by a person",
     "consensus": "✅ consensus",
@@ -57,26 +62,55 @@ def render_page(db: DrawingDB, file_id: str | None, pending: list | None = None,
     ``pending`` is the first corner of a selection in progress, ``box`` a finished selection,
     ``focus`` the id of the zone or diagram to draw thicker.
     """
-    if not file_id:
-        return None
-    f = db.get_file(file_id)
+    f = db.get_file(file_id) if file_id else None
     if f is None:
         return None
     img = db.page_image(f).copy()
-    t = max(1, round(max(img.shape[:2]) / 900))
-    for d in db.diagrams(file_id):
-        x0, y0, x1, y1 = (int(v) for v in d.bbox)
-        cv2.rectangle(img, (x0, y0), (x1, y1), (200, 110, 30), 3 * t if d.id == focus else 2 * t)
-        cv2.putText(img, d.label or "D", (x0 + 3, max(12, y0 - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.5 * t, (200, 110, 30), t)
-    for z in db.zones(file_id):
-        x0, y0, x1, y1 = (int(v) for v in z.bbox)
-        cv2.rectangle(img, (x0, y0), (x1, y1), STATUS_COLOURS.get(z.consensus.status, (150, 80, 160)), 3 * t if z.id == focus else 2 * t)
-    if box:
-        x0, y0, x1, y1 = (int(v) for v in box)
-        cv2.rectangle(img, (x0, y0), (x1, y1), (0, 0, 230), 2 * t)
-    if pending:
-        cv2.circle(img, (int(pending[0][0]), int(pending[0][1])), 4 * t, (0, 0, 230), -1)
+    width = _line_width(img)
+    _draw_diagrams(img, db.diagrams(file_id), focus, width)
+    _draw_zones(img, db.zones(file_id), focus, width)
+    _draw_selection(img, pending, box, width)
     return img[:, :, ::-1]
+
+
+def _line_width(img: np.ndarray) -> int:
+    """Line width that stays visible once a big page is shrunk on screen: 1 px per 900 px of page."""
+    return max(1, round(max(img.shape[:2]) / PAGE_PX_PER_LINE_PX))
+
+
+def _outline(item_id: str, focus: str | None, width: int) -> int:
+    """Outline thickness: the focused zone or diagram is drawn thicker than the others."""
+    return 3 * width if item_id == focus else 2 * width
+
+
+def _corners(bbox) -> tuple[tuple[int, int], tuple[int, int]]:
+    """A box's two corners in whole pixels, as OpenCV draws them."""
+    x0, y0, x1, y1 = (int(v) for v in bbox)
+    return (x0, y0), (x1, y1)
+
+
+def _draw_diagrams(img: np.ndarray, diagrams: list[DiagramDoc], focus: str | None, width: int) -> None:
+    """Each diagram's box in blue, labelled with its name ("D" when it has none)."""
+    for d in diagrams:
+        top_left, bottom_right = _corners(d.bbox)
+        cv2.rectangle(img, top_left, bottom_right, DIAGRAM_COLOUR, _outline(d.id, focus, width))
+        label_at = (top_left[0] + 3, max(12, top_left[1] - 4))
+        cv2.putText(img, d.label or "D", label_at, cv2.FONT_HERSHEY_SIMPLEX, 0.5 * width, DIAGRAM_COLOUR, width)
+
+
+def _draw_zones(img: np.ndarray, zones: list[TextZoneDoc], focus: str | None, width: int) -> None:
+    """Each text zone's box, coloured by how far its readings agree."""
+    for z in zones:
+        colour = STATUS_COLOURS.get(z.consensus.status, STATUS_COLOURS["no_answer"])
+        cv2.rectangle(img, *_corners(z.bbox), colour, _outline(z.id, focus, width))
+
+
+def _draw_selection(img: np.ndarray, pending: list | None, box: list | None, width: int) -> None:
+    """The user's selection in red: the finished box, or a dot on the first corner clicked."""
+    if box:
+        cv2.rectangle(img, *_corners(box), SELECTION_COLOUR, 2 * width)
+    if pending:
+        cv2.circle(img, (int(pending[0][0]), int(pending[0][1])), 4 * width, SELECTION_COLOUR, -1)
 
 
 def click(points: list, xy: tuple[float, float]) -> tuple[list, list | None]:
@@ -111,21 +145,33 @@ def zone_markdown(z: TextZoneDoc | None) -> str:
         return "Select a zone on the page (two clicks) or pick one in the list."
     c = z.consensus
     lines = [
-        f"**Consensus:** {STATUS_TEXT.get(c.status, c.status)} — {_code(c.value, '(none)')} (agreement {c.agreement:.0%}"
-        + (f", supported by {', '.join(c.supporters)}" if c.supporters else "") + ")",
+        f"**Consensus:** {_status(c)} — {_code(c.value, '(none)')} {_agreement(c)}",
         f"Zone `{z.id}` · {z.kind} · box {[int(v) for v in z.bbox]} on the page, {[int(v) for v in (z.bboxOriginal or [])]} on the original scan"
         + (" · part of a diagram" if z.diagramId else ""),
         "",
         "| tool | reading | confidence | origin | agrees |",
         "|---|---|---|---|---|",
     ]
-    for r in z.readings:
-        text = f"⚠️ {_cell(r.error)}" if r.error else _code(r.text, "(empty)")
-        conf = "" if r.confidence is None else f"{r.confidence:.2f}"
-        lines.append(f"| {r.tool} | {text} | {conf} | {r.origin} | {'✓' if r.tool in c.supporters else ''} |")
-    if not z.readings:
-        lines.append("| — | not read yet | | | |")
+    lines += [_reading_row(r, c.supporters) for r in z.readings] or ["| — | not read yet | | | |"]
     return "\n".join(lines)
+
+
+def _status(c) -> str:
+    """A consensus status in words, with its icon."""
+    return STATUS_TEXT.get(c.status, c.status)
+
+
+def _agreement(c) -> str:
+    """"(agreement 67%, supported by a, b)": how much the tools agree, and which ones do."""
+    supported = f", supported by {', '.join(c.supporters)}" if c.supporters else ""
+    return f"(agreement {c.agreement:.0%}{supported})"
+
+
+def _reading_row(r, supporters: list[str]) -> str:
+    """One engine's reading of a zone as a table row (its error instead, when it failed)."""
+    text = f"⚠️ {_cell(r.error)}" if r.error else _code(r.text, "(empty)")
+    conf = "" if r.confidence is None else f"{r.confidence:.2f}"
+    return f"| {r.tool} | {text} | {conf} | {r.origin} | {'✓' if r.tool in supporters else ''} |"
 
 
 def diagram_markdown(db: DrawingDB, d: DiagramDoc | None) -> str:
@@ -135,22 +181,24 @@ def diagram_markdown(db: DrawingDB, d: DiagramDoc | None) -> str:
     c = d.consensus
     zones = [db.get_zone(d.fileId, zid) for zid in d.textZoneIds if db.store.read(zid, d.fileId)]
     lines = [
-        f"**Consensus:** {STATUS_TEXT.get(c.status, c.status)} (agreement {c.agreement:.0%}"
-        + (f", supported by {', '.join(c.supporters)}" if c.supporters else "") + ")",
+        f"**Consensus:** {_status(c)} {_agreement(c)}",
         f"\n```\n{c.value or '(no interpretation)'}\n```",
     ]
     if c.details.get("fol"):
         lines.append(f"First-order logic: `{c.details['fol']}`")
     lines.append(f"\n**Its text** ({len(zones)} zone(s)): " + (", ".join(f"`{z.consensus.value or '?'}`" for z in zones) or "none"))
     lines += ["", "| tool | EGIF | structure | found | note |", "|---|---|---|---|---|"]
-    for i in d.interpretations:
-        if i.error:
-            lines.append(f"| {i.tool} | ⚠️ {_cell(i.error[:120])} | | | |")
-            continue
-        found = ", ".join(f"{v} {k}" for k, v in i.counts.items() if v)
-        mark = " ✓" if i.tool in c.supporters else ""
-        lines.append(f"| {i.tool}{mark} | {_code(i.egif)} | {_code(i.structure)} | {found} | {_cell(i.note)} |")
+    lines += [_interpretation_row(i, c.supporters) for i in d.interpretations]
     return "\n".join(lines)
+
+
+def _interpretation_row(i, supporters: list[str]) -> str:
+    """One tool's interpretation of a diagram as a table row (its error instead, when it failed)."""
+    if i.error:
+        return f"| {i.tool} | ⚠️ {_cell(i.error[:MAX_ERROR_CHARS])} | | | |"
+    found = ", ".join(f"{v} {k}" for k, v in i.counts.items() if v)
+    mark = " ✓" if i.tool in supporters else ""
+    return f"| {i.tool}{mark} | {_code(i.egif)} | {_code(i.structure)} | {found} | {_cell(i.note)} |"
 
 
 def engine_choices(db: DrawingDB) -> list[str]:
@@ -169,199 +217,295 @@ def vlm_choices(db: DrawingDB) -> list[str]:
 
 def build_database_tab(gr, config_path: str | None = None) -> Any:
     """The Database tab. Returns the tab so the app can refresh the file list when it is opened."""
-    db0 = open_db(config_path)
-    url = db0.config.database.url
+    db = open_db(config_path)
     with gr.Tab("Database") as tab:
-        gr.Markdown(
-            "### Drawings database\n"
-            f"Every analysed page is stored here (`{html.escape(url)}`, images in `{html.escape(db0.config.database.blobs)}`) "
-            "with its **diagrams** and **text zones**. Each diagram keeps the interpretation of every tool and each zone the "
-            "reading of every engine; the **consensus** is recomputed whenever one is added. The documents are shaped for "
-            "**Azure Cosmos DB** (partition key `/fileId`): `drawid db push` copies them there."
-        )
-        file_id = gr.State(None)
-        points = gr.State([])
-        box = gr.State(None)
-        zone_id = gr.State(None)
-        with gr.Row():
-            with gr.Column(scale=1):
-                files_dd = gr.Dropdown(file_choices(db0), label="File", value=None)
-                refresh = gr.Button("↻ Refresh the list")
-                add = gr.File(label="Add a page (stored without analysis; use the Analyse tab to find its diagrams)", file_types=["image"], type="filepath")
-                info = gr.Markdown(f"{db0.stats()}")
-                export = gr.Button("Export for Azure Cosmos DB (JSONL)")
-                export_file = gr.File(label="Export", interactive=False, visible=False)
-            with gr.Column(scale=3):
-                page = gr.Image(label="Page: click two opposite corners to select a text zone", interactive=False, height=560)
-                sel = gr.Markdown("No zone selected.")
-                with gr.Row():
-                    engines = gr.Dropdown(engine_choices(db0), multiselect=True, label="Engines (empty = consensus.engines from the config)", scale=3)
-                    read_all = gr.Checkbox(label="Ask every engine (no early stop)", value=False, scale=1)
-                    process = gr.Button("Process the selected text", variant="primary", scale=1)
-        with gr.Row():
-            with gr.Column():
-                gr.Markdown("#### Text zone")
-                zones_dd = gr.Dropdown([], label="Text zones of this file")
-                zone_img = gr.Image(label="Zone", interactive=False, height=110)
-                zone_md = gr.Markdown(zone_markdown(None))
-                with gr.Row():
-                    correction = gr.Textbox(label="Your reading of this zone", scale=3)
-                    save_corr = gr.Button("Save my reading", scale=1)
-                with gr.Row():
-                    reread = gr.Button("Read this zone again")
-                    delete_zone = gr.Button("Delete this zone", variant="stop")
-            with gr.Column():
-                gr.Markdown("#### Diagram")
-                diag_dd = gr.Dropdown([], label="Diagrams of this file")
-                diag_img = gr.Image(label="Diagram", interactive=False, height=240)
-                diag_md = gr.Markdown(diagram_markdown(db0, None))
-                with gr.Row():
-                    vlm_dd = gr.Dropdown(vlm_choices(db0), label="VLM", scale=2)
-                    interpret = gr.Button("Interpret the diagram with this VLM", scale=2)
-                with gr.Row():
-                    human = gr.Textbox(label="Your interpretation (EGIF), e.g. ~[ (man x) ~[ (mortal x) ] ]", scale=3)
-                    save_human = gr.Button("Save my interpretation", scale=1)
-
-        # ---------------------------------------------------------------- handlers
-        def views(fid, zid=None, did=None, pts=None, bx=None):
-            """Everything that shows one file: page, zone list, zone details, diagram list and details."""
-            db = open_db(config_path)
-            zs = db.zones(fid) if fid else []
-            ds = db.diagrams(fid) if fid else []
-            z = next((x for x in zs if x.id == zid), None)
-            d = next((x for x in ds if x.id == did), None) or (ds[0] if ds else None)
-            return (
-                render_page(db, fid, pts, bx, (z.id if z else None) or (d.id if d else None)),
-                gr.update(choices=[(zone_label(x), x.id) for x in zs], value=z.id if z else None),
-                None if z is None or z.crop is None else db.blobs.get_image(z.crop.blob)[:, :, ::-1],
-                zone_markdown(z),
-                gr.update(choices=[(x.label or x.id, x.id) for x in ds], value=d.id if d else None),
-                None if d is None or d.crop is None else db.blobs.get_image(d.crop.blob)[:, :, ::-1],
-                diagram_markdown(db, d) if fid else diagram_markdown(db, None),
-            )
-
-        view_out = [page, zones_dd, zone_img, zone_md, diag_dd, diag_img, diag_md]
-
-        def on_file(fid):
-            """A file was picked: show it, clear any selection."""
-            return (fid, [], None, None, *views(fid), "No zone selected.")
-
-        def on_refresh():
-            """Re-read the file list and the counts (after an analysis in the Analyse tab)."""
-            db = open_db(config_path)
-            return gr.update(choices=file_choices(db)), f"{db.stats()}"
-
-        def on_add(path):
-            """Store an uploaded page and select it."""
-            if not path:
-                return gr.update(), None, f"{open_db(config_path).stats()}"
-            db = open_db(config_path)
-            f = db.add_file(path)
-            return gr.update(choices=file_choices(db), value=f.id), f.id, f"{db.stats()}"
-
-        def on_click(fid, pts, did, evt: gr.SelectData):
-            """A click on the page: first corner, or second corner (the zone is then selected)."""
-            if not fid:
-                return pts, None, gr.update(), "Pick a file first."
-            pts, bx = click(pts, (float(evt.index[0]), float(evt.index[1])))
-            db = open_db(config_path)
-            msg = "First corner set: click the opposite corner." if bx is None else f"Selected zone {[int(v) for v in bx]}: press **Process the selected text**."
-            return pts, bx, render_page(db, fid, pts, bx, did), msg
-
-        def on_process(fid, bx, eng, every, did, progress=gr.Progress()):
-            """Store the selected zone and read it with the engines (local-first cascade)."""
-            if not fid or not bx:
-                raise gr.Error("Select a zone first: click two opposite corners on the page.")
-            db = open_db(config_path)
-            zone = db.add_text_zone(fid, bx)
-            progress(0.2, desc="Reading the zone")
-            try:
-                zone = db.process_text_zone(fid, zone.id, selection=eng or None, read_all=bool(every))
-                if zone.consensus.status == "no_answer":
-                    msg = f"Zone stored and read by {len(zone.readings)} engine(s), but none returned any text: type it below, or try other engines."
-                else:
-                    msg = f"Zone read: {STATUS_TEXT.get(zone.consensus.status, zone.consensus.status)} `{zone.consensus.value}`"
-            except NoEngineAvailable as e:
-                msg = f"Zone stored but not read: {e}. Install Tesseract or start a VLM, then press 'Read this zone again'."
-            return (zone.id, [], None, *views(fid, zone.id, did), msg)
-
-        def on_zone(fid, zid, did):
-            """A zone was picked in the list: show it (the diagram shown stays the same)."""
-            return (zid, *views(fid, zid, did))
-
-        def on_reread(fid, zid, eng, every, did):
-            """Read the chosen zone again (e.g. after installing another engine)."""
-            if not zid:
-                raise gr.Error("Pick a text zone first.")
-            db = open_db(config_path)
-            try:
-                db.process_text_zone(fid, zid, selection=eng or None, read_all=bool(every))
-            except NoEngineAvailable as e:
-                raise gr.Error(str(e))
-            return views(fid, zid, did)
-
-        def on_correct(fid, zid, text, did):
-            """Save a person's reading: it confirms the zone's consensus."""
-            if not zid or not text.strip():
-                raise gr.Error("Pick a zone and type what it says.")
-            open_db(config_path).correct_text(fid, zid, text)
-            return (*views(fid, zid, did), "")
-
-        def on_delete_zone(fid, zid):
-            """Delete the chosen zone."""
-            if zid:
-                open_db(config_path).delete_zone(fid, zid)
-            return (None, *views(fid))
-
-        def on_diagram(fid, did, zid):
-            """A diagram was picked: show its crop, text and interpretations (the zone shown stays)."""
-            return views(fid, zid, did)
-
-        def on_interpret(fid, did, vlm_name, zid, progress=gr.Progress()):
-            """Ask the chosen VLM to interpret the diagram's crop and update the consensus."""
-            from .vlm.registry import VLMRegistry
-
-            if not did or not vlm_name:
-                raise gr.Error("Pick a diagram and a VLM.")
-            db = open_db(config_path)
-            vlm = VLMRegistry(db.config).get(vlm_name)
-            if vlm is None:
-                raise gr.Error(f"{vlm_name} is not available")
-            progress(0.2, desc=f"Asking {vlm_name}")
-            db.interpret_diagram_with_vlm(fid, did, vlm)
-            return views(fid, zid, did)
-
-        def on_human(fid, did, egif, zid):
-            """Save a person's interpretation of the diagram: it confirms the consensus."""
-            if not did or not egif.strip():
-                raise gr.Error("Pick a diagram and type its interpretation in EGIF.")
-            open_db(config_path).add_human_interpretation(fid, did, egif)
-            return (*views(fid, zid, did), "")
-
-        def on_export():
-            """Write every document to a JSONL file (Cosmos DB import format) and offer it for download."""
-            import tempfile
-            from pathlib import Path
-
-            from .db import export_jsonl
-
-            p = Path(tempfile.gettempdir()) / "drawings_cosmos_export.jsonl"
-            n = export_jsonl(open_db(config_path).store, p)
-            return gr.update(value=str(p), visible=True, label=f"Export: {n} document(s)")
-
-        on_click.__annotations__["evt"] = gr.SelectData  # gradio finds the click data by this annotation
-        files_dd.change(on_file, files_dd, [file_id, points, box, zone_id, *view_out, sel])
-        refresh.click(on_refresh, None, [files_dd, info])
-        tab.select(on_refresh, None, [files_dd, info])
-        add.upload(on_add, add, [files_dd, file_id, info])
-        page.select(on_click, [file_id, points, diag_dd], [points, box, page, sel])
-        process.click(on_process, [file_id, box, engines, read_all, diag_dd], [zone_id, points, box, *view_out, sel])
-        zones_dd.input(on_zone, [file_id, zones_dd, diag_dd], [zone_id, *view_out])
-        reread.click(on_reread, [file_id, zone_id, engines, read_all, diag_dd], view_out)
-        save_corr.click(on_correct, [file_id, zone_id, correction, diag_dd], [*view_out, correction])
-        delete_zone.click(on_delete_zone, [file_id, zone_id], [zone_id, *view_out])
-        diag_dd.input(on_diagram, [file_id, diag_dd, zone_id], view_out)
-        interpret.click(on_interpret, [file_id, diag_dd, vlm_dd, zone_id], view_out)
-        save_human.click(on_human, [file_id, diag_dd, human, zone_id], [*view_out, human])
-        export.click(on_export, None, export_file)
+        gr.Markdown(_intro(db))
+        ui = _database_layout(gr, db)
+        _DatabaseActions(gr, config_path, ui).connect(tab)
     return tab
+
+
+def _intro(db: DrawingDB) -> str:
+    """The tab's heading: where the documents live and how they fit together."""
+    return (
+        "### Drawings database\n"
+        f"Every analysed page is stored here (`{html.escape(db.config.database.url)}`, images in `{html.escape(db.config.database.blobs)}`) "
+        "with its **diagrams** and **text zones**. Each diagram keeps the interpretation of every tool and each zone the "
+        "reading of every engine; the **consensus** is recomputed whenever one is added. The documents are shaped for "
+        "**Azure Cosmos DB** (partition key `/fileId`): `drawid db push` copies them there."
+    )
+
+
+def _database_layout(gr, db: DrawingDB) -> Components:
+    """Lay out the tab: files on the left, the page in the middle, the zone and the diagram below.
+
+    The four ``State`` values remember the chosen file, the corners clicked so far, the
+    selected box and the zone being shown, between one click and the next.
+    """
+    ui = Components(file_id=gr.State(None), points=gr.State([]), box=gr.State(None), zone_id=gr.State(None))
+    with gr.Row():
+        with gr.Column(scale=1):
+            _files_column(gr, db, ui)
+        with gr.Column(scale=3):
+            _page_column(gr, db, ui)
+    with gr.Row():
+        with gr.Column():
+            _zone_column(gr, ui)
+        with gr.Column():
+            _diagram_column(gr, db, ui)
+    return ui
+
+
+def _files_column(gr, db: DrawingDB, ui: Components) -> None:
+    """The file list, the upload of a new page, the counts and the export button."""
+    ui.files_dd = gr.Dropdown(file_choices(db), label="File", value=None)
+    ui.refresh = gr.Button("↻ Refresh the list")
+    ui.add = gr.File(label="Add a page (stored without analysis; use the Analyse tab to find its diagrams)", file_types=["image"], type="filepath")
+    ui.info = gr.Markdown(f"{db.stats()}")
+    ui.export = gr.Button("Export for Azure Cosmos DB (JSONL)")
+    ui.export_file = gr.File(label="Export", interactive=False, visible=False)
+
+
+def _page_column(gr, db: DrawingDB, ui: Components) -> None:
+    """The clickable page, the selection message and the engines that read a selected zone."""
+    ui.page = gr.Image(label="Page: click two opposite corners to select a text zone", interactive=False, height=560)
+    ui.sel = gr.Markdown("No zone selected.")
+    with gr.Row():
+        ui.engines = gr.Dropdown(engine_choices(db), multiselect=True, label="Engines (empty = consensus.engines from the config)", scale=3)
+        ui.read_all = gr.Checkbox(label="Ask every engine (no early stop)", value=False, scale=1)
+        ui.process = gr.Button("Process the selected text", variant="primary", scale=1)
+
+
+def _zone_column(gr, ui: Components) -> None:
+    """The chosen text zone: its crop, its readings, the person's reading, re-read and delete."""
+    gr.Markdown("#### Text zone")
+    ui.zones_dd = gr.Dropdown([], label="Text zones of this file")
+    ui.zone_img = gr.Image(label="Zone", interactive=False, height=110)
+    ui.zone_md = gr.Markdown(zone_markdown(None))
+    with gr.Row():
+        ui.correction = gr.Textbox(label="Your reading of this zone", scale=3)
+        ui.save_corr = gr.Button("Save my reading", scale=1)
+    with gr.Row():
+        ui.reread = gr.Button("Read this zone again")
+        ui.delete_zone = gr.Button("Delete this zone", variant="stop")
+
+
+def _diagram_column(gr, db: DrawingDB, ui: Components) -> None:
+    """The chosen diagram: its crop, its interpretations, a VLM to ask and the person's own EGIF."""
+    gr.Markdown("#### Diagram")
+    ui.diag_dd = gr.Dropdown([], label="Diagrams of this file")
+    ui.diag_img = gr.Image(label="Diagram", interactive=False, height=240)
+    ui.diag_md = gr.Markdown(diagram_markdown(db, None))
+    with gr.Row():
+        ui.vlm_dd = gr.Dropdown(vlm_choices(db), label="VLM", scale=2)
+        ui.interpret = gr.Button("Interpret the diagram with this VLM", scale=2)
+    with gr.Row():
+        ui.human = gr.Textbox(label="Your interpretation (EGIF), e.g. ~[ (man x) ~[ (mortal x) ] ]", scale=3)
+        ui.save_human = gr.Button("Save my interpretation", scale=1)
+
+
+class _DatabaseActions:
+    """What the tab's buttons, lists and clicks do.
+
+    Each handler opens the database itself (cheap, and safe across Gradio's worker threads),
+    does one thing through :class:`DrawingDB` and returns the refreshed views. ``VIEWS`` are the
+    components that show one file; :meth:`views` returns their values in that order.
+    """
+
+    VIEWS = ("page", "zones_dd", "zone_img", "zone_md", "diag_dd", "diag_img", "diag_md")
+
+    def __init__(self, gr, config_path: str | None, ui: Components):
+        """Keep Gradio, the config to open the database with, and the tab's components."""
+        self.gr, self.config_path, self.ui = gr, config_path, ui
+
+    def connect(self, tab) -> None:
+        """Wire every event of the tab to its handler."""
+        ui, views = self.ui, self.ui.pick(*self.VIEWS)
+        ui.files_dd.change(self.on_file, ui.files_dd, [ui.file_id, ui.points, ui.box, ui.zone_id, *views, ui.sel])
+        ui.refresh.click(self.on_refresh, None, [ui.files_dd, ui.info])
+        tab.select(self.on_refresh, None, [ui.files_dd, ui.info])
+        ui.add.upload(self.on_add, ui.add, [ui.files_dd, ui.file_id, ui.info])
+        ui.page.select(self._click_handler(), [ui.file_id, ui.points, ui.diag_dd], [ui.points, ui.box, ui.page, ui.sel])
+        reading = [ui.engines, ui.read_all, ui.diag_dd]
+        ui.process.click(self._process_handler(), [ui.file_id, ui.box, *reading], [ui.zone_id, ui.points, ui.box, *views, ui.sel])
+        ui.zones_dd.input(self.on_zone, [ui.file_id, ui.zones_dd, ui.diag_dd], [ui.zone_id, *views])
+        ui.reread.click(self.on_reread, [ui.file_id, ui.zone_id, *reading], views)
+        ui.save_corr.click(self.on_correct, [ui.file_id, ui.zone_id, ui.correction, ui.diag_dd], [*views, ui.correction])
+        ui.delete_zone.click(self.on_delete_zone, [ui.file_id, ui.zone_id], [ui.zone_id, *views])
+        ui.diag_dd.input(self.on_diagram, [ui.file_id, ui.diag_dd, ui.zone_id], views)
+        ui.interpret.click(self._interpret_handler(), [ui.file_id, ui.diag_dd, ui.vlm_dd, ui.zone_id], views)
+        ui.save_human.click(self.on_human, [ui.file_id, ui.diag_dd, ui.human, ui.zone_id], [*views, ui.human])
+        ui.export.click(self.on_export, None, ui.export_file)
+
+    # ------------------------------------------------------------ Gradio-specific wrappers
+    def _click_handler(self):
+        """``on_click`` with the click position: Gradio passes it to an argument annotated ``SelectData``."""
+        def handler(fid, pts, did, evt):
+            return self.on_click(fid, pts, did, (float(evt.index[0]), float(evt.index[1])))
+
+        handler.__annotations__["evt"] = self.gr.SelectData
+        return handler
+
+    def _process_handler(self):
+        """``on_process`` with a progress bar (Gradio fills an argument whose default is ``gr.Progress()``)."""
+        def handler(fid, bx, eng, every, did, progress=self.gr.Progress()):
+            return self.on_process(fid, bx, eng, every, did, progress)
+
+        return handler
+
+    def _interpret_handler(self):
+        """``on_interpret`` with a progress bar."""
+        def handler(fid, did, vlm_name, zid, progress=self.gr.Progress()):
+            return self.on_interpret(fid, did, vlm_name, zid, progress)
+
+        return handler
+
+    # ------------------------------------------------------------ views
+    def views(self, fid, zid=None, did=None, pts=None, bx=None) -> tuple:
+        """Everything that shows one file: page, zone list, zone details, diagram list and details.
+
+        The zone ``zid`` and diagram ``did`` are the ones shown (the first diagram when ``did`` is
+        not on the file); the page is drawn with the selection ``pts``/``bx`` and the shown
+        zone, or else the shown diagram, in focus.
+        """
+        db = self._db()
+        zs = db.zones(fid) if fid else []
+        ds = db.diagrams(fid) if fid else []
+        z = next((x for x in zs if x.id == zid), None)
+        d = next((x for x in ds if x.id == did), None) or (ds[0] if ds else None)
+        focus = (z.id if z else None) or (d.id if d else None)
+        return (
+            render_page(db, fid, pts, bx, focus),
+            self.gr.update(choices=[(zone_label(x), x.id) for x in zs], value=z.id if z else None),
+            _crop(db, z),
+            zone_markdown(z),
+            self.gr.update(choices=[(x.label or x.id, x.id) for x in ds], value=d.id if d else None),
+            _crop(db, d),
+            diagram_markdown(db, d) if fid else diagram_markdown(db, None),
+        )
+
+    def _db(self) -> DrawingDB:
+        """The database, opened for this one call."""
+        return open_db(self.config_path)
+
+    # ------------------------------------------------------------ files
+    def on_file(self, fid):
+        """A file was picked: show it, clear any selection."""
+        return (fid, [], None, None, *self.views(fid), "No zone selected.")
+
+    def on_refresh(self):
+        """Re-read the file list and the counts (after an analysis in the Analyse tab)."""
+        db = self._db()
+        return self.gr.update(choices=file_choices(db)), f"{db.stats()}"
+
+    def on_add(self, path):
+        """Store an uploaded page and select it."""
+        db = self._db()
+        if not path:
+            return self.gr.update(), None, f"{db.stats()}"
+        f = db.add_file(path)
+        return self.gr.update(choices=file_choices(db), value=f.id), f.id, f"{db.stats()}"
+
+    def on_export(self):
+        """Write every document to a JSONL file (Cosmos DB import format) and offer it for download."""
+        import tempfile
+        from pathlib import Path
+
+        from .db import export_jsonl
+
+        p = Path(tempfile.gettempdir()) / "drawings_cosmos_export.jsonl"
+        n = export_jsonl(self._db().store, p)
+        return self.gr.update(value=str(p), visible=True, label=f"Export: {n} document(s)")
+
+    # ------------------------------------------------------------ text zones
+    def on_click(self, fid, pts, did, xy: tuple[float, float]):
+        """A click on the page: first corner, or second corner (the zone is then selected)."""
+        if not fid:
+            return pts, None, self.gr.update(), "Pick a file first."
+        pts, bx = click(pts, xy)
+        if bx is None:
+            msg = "First corner set: click the opposite corner."
+        else:
+            msg = f"Selected zone {[int(v) for v in bx]}: press **Process the selected text**."
+        return pts, bx, render_page(self._db(), fid, pts, bx, did), msg
+
+    def on_process(self, fid, bx, eng, every, did, progress):
+        """Store the selected zone and read it with the engines (local-first cascade)."""
+        if not fid or not bx:
+            raise self.gr.Error("Select a zone first: click two opposite corners on the page.")
+        db = self._db()
+        zone = db.add_text_zone(fid, bx)
+        progress(0.2, desc="Reading the zone")
+        try:
+            zone = db.process_text_zone(fid, zone.id, selection=eng or None, read_all=bool(every))
+            msg = _reading_message(zone)
+        except NoEngineAvailable as e:
+            msg = f"Zone stored but not read: {e}. Install Tesseract or start a VLM, then press 'Read this zone again'."
+        return (zone.id, [], None, *self.views(fid, zone.id, did), msg)
+
+    def on_zone(self, fid, zid, did):
+        """A zone was picked in the list: show it (the diagram shown stays the same)."""
+        return (zid, *self.views(fid, zid, did))
+
+    def on_reread(self, fid, zid, eng, every, did):
+        """Read the chosen zone again (e.g. after installing another engine)."""
+        if not zid:
+            raise self.gr.Error("Pick a text zone first.")
+        try:
+            self._db().process_text_zone(fid, zid, selection=eng or None, read_all=bool(every))
+        except NoEngineAvailable as e:
+            raise self.gr.Error(str(e))
+        return self.views(fid, zid, did)
+
+    def on_correct(self, fid, zid, text, did):
+        """Save a person's reading: it confirms the zone's consensus."""
+        if not zid or not text.strip():
+            raise self.gr.Error("Pick a zone and type what it says.")
+        self._db().correct_text(fid, zid, text)
+        return (*self.views(fid, zid, did), "")
+
+    def on_delete_zone(self, fid, zid):
+        """Delete the chosen zone."""
+        if zid:
+            self._db().delete_zone(fid, zid)
+        return (None, *self.views(fid))
+
+    # ------------------------------------------------------------ diagrams
+    def on_diagram(self, fid, did, zid):
+        """A diagram was picked: show its crop, text and interpretations (the zone shown stays)."""
+        return self.views(fid, zid, did)
+
+    def on_interpret(self, fid, did, vlm_name, zid, progress):
+        """Ask the chosen VLM to interpret the diagram's crop and update the consensus."""
+        from .vlm.registry import VLMRegistry
+
+        if not did or not vlm_name:
+            raise self.gr.Error("Pick a diagram and a VLM.")
+        db = self._db()
+        vlm = VLMRegistry(db.config).get(vlm_name)
+        if vlm is None:
+            raise self.gr.Error(f"{vlm_name} is not available")
+        progress(0.2, desc=f"Asking {vlm_name}")
+        db.interpret_diagram_with_vlm(fid, did, vlm)
+        return self.views(fid, zid, did)
+
+    def on_human(self, fid, did, egif, zid):
+        """Save a person's interpretation of the diagram: it confirms the consensus."""
+        if not did or not egif.strip():
+            raise self.gr.Error("Pick a diagram and type its interpretation in EGIF.")
+        self._db().add_human_interpretation(fid, did, egif)
+        return (*self.views(fid, zid, did), "")
+
+
+def _crop(db: DrawingDB, doc: TextZoneDoc | DiagramDoc | None) -> np.ndarray | None:
+    """A zone's or diagram's stored crop as RGB, or None when there is nothing to show."""
+    if doc is None or doc.crop is None:
+        return None
+    return db.blobs.get_image(doc.crop.blob)[:, :, ::-1]
+
+
+def _reading_message(zone: TextZoneDoc) -> str:
+    """What to tell the user once a zone has been read."""
+    if zone.consensus.status == "no_answer":
+        return f"Zone stored and read by {len(zone.readings)} engine(s), but none returned any text: type it below, or try other engines."
+    return f"Zone read: {STATUS_TEXT.get(zone.consensus.status, zone.consensus.status)} `{zone.consensus.value}`"

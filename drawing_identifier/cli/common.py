@@ -20,11 +20,38 @@ _DIRECT = {
     "ocr": "text.ocr",
     "workflow": "orchestrator.workflow",
 }
+# on/off option -> (config key, value it sets when given)
+_SWITCHES = {
+    "no_verify": ("verifier.enabled", False),
+    "cut_far_text": ("preprocess.clean_prose", True),
+    "steps": ("orchestrator.step_images", True),
+}
 
 
 def config_overrides(args: argparse.Namespace) -> dict:
-    """The config changes requested by the common options (see :func:`add_common`)."""
+    """The config changes requested by the common options (see :func:`add_common`).
+
+    Applied in this order, so a later one wins: the VLM options, the plain options, the
+    switches, then every ``--set key=value``.
+    """
     o: dict = {}
+    _vlm_overrides(args, o)
+    for opt, key in _DIRECT.items():
+        if getattr(args, opt, None):
+            set_dotted(o, key, getattr(args, opt))
+    if getattr(args, "orientation", None) is not None:
+        set_dotted(o, "preprocess.orientation", args.orientation)
+    for opt, (key, value) in _SWITCHES.items():
+        if getattr(args, opt, False):
+            set_dotted(o, key, value)
+    for item in getattr(args, "set", None) or []:
+        key, _, val = item.partition("=")
+        set_dotted(o, key.strip(), yaml.safe_load(val))
+    return o
+
+
+def _vlm_overrides(args: argparse.Namespace, o: dict) -> None:
+    """``--vlm``, ``--no-vlm`` (wins over ``--vlm``) and every ``--agent-vlm agent=spec``."""
     if isinstance(getattr(args, "vlm", None), str) and args.vlm:
         o["default_vlm"] = args.vlm
     if getattr(args, "no_vlm", False):
@@ -34,24 +61,10 @@ def config_overrides(args: argparse.Namespace) -> dict:
         if not spec:
             raise SystemExit(f"--agent-vlm expects agent=profile_or_spec, got {item!r}")
         o.setdefault("agent_vlms", {})[agent.strip()] = spec.strip()
-    for opt, key in _DIRECT.items():
-        if getattr(args, opt, None):
-            set_dotted(o, key, getattr(args, opt))
-    if getattr(args, "orientation", None) is not None:
-        set_dotted(o, "preprocess.orientation", args.orientation)
-    if getattr(args, "no_verify", False):
-        set_dotted(o, "verifier.enabled", False)
-    if getattr(args, "cut_far_text", False):
-        set_dotted(o, "preprocess.clean_prose", True)
-    if getattr(args, "steps", False):
-        set_dotted(o, "orchestrator.step_images", True)
-    for item in getattr(args, "set", None) or []:
-        key, _, val = item.partition("=")
-        set_dotted(o, key.strip(), yaml.safe_load(val))
-    return o
 
 
 def config_from(args: argparse.Namespace) -> AppConfig:
+    """The config file given with ``--config`` (or the default) with the command's options applied."""
     return load_config(getattr(args, "config", None), config_overrides(args))
 
 
@@ -75,6 +88,7 @@ def add_common(p: argparse.ArgumentParser, vlm_multi: bool = False) -> None:
 
 
 def add_set(p: argparse.ArgumentParser) -> None:
+    """The ``--set KEY=VALUE`` option, for commands that take a config but not the analysis options."""
     p.add_argument("--set", action="append", metavar="KEY=VALUE", help="override any config value, e.g. shapes.fit_threshold=0.84")
 
 
@@ -88,6 +102,7 @@ def images_in(paths: list[str]) -> list[Path]:
 
 
 def parse_box(text: str | None) -> tuple[float, float, float, float] | None:
+    """``"x0,y0,x1,y1"`` as four floats (None when not given); stops the command on any other shape."""
     if not text:
         return None
     vals = [float(v) for v in text.replace(" ", "").split(",")]

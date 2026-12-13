@@ -28,6 +28,9 @@ from .geometry import disk, neighbour_count, odd
 
 @dataclass
 class ShapeFit:
+    """The primitive that fits a region best, its IoU score, every primitive's score and extra
+    attributes (axis ratio, angle, corners, solidity...)."""
+
     type: ShapeType
     score: float
     scores: dict[str, float]
@@ -36,6 +39,8 @@ class ShapeFit:
 
 @dataclass
 class ShapeCandidate:
+    """A fitted region: the holes it was made from, its box, mask and outline, and its fit."""
+
     holes: frozenset[int]
     roi: tuple[int, int, int, int]  # x0, y0, x1, y1
     mask: np.ndarray  # bool region inside roi (stroke centre line)
@@ -45,28 +50,33 @@ class ShapeCandidate:
 
     @property
     def type(self) -> ShapeType:
+        """The fitted shape type."""
         return self.fit.type
 
     @property
     def bbox_xyxy(self) -> tuple[float, float, float, float]:
+        """The outline's box in page coordinates."""
         c = self.contour
         return float(c[:, 0].min()), float(c[:, 1].min()), float(c[:, 0].max()), float(c[:, 1].max())
 
 
 # ----------------------------------------------------------------- primitives
-def _iou(a: np.ndarray, b: np.ndarray) -> float:
+def _mask_iou(a: np.ndarray, b: np.ndarray) -> float:
+    """Intersection over union of two boolean masks of the same size."""
     inter = np.count_nonzero(a & b)
     union = np.count_nonzero(a | b)
     return inter / union if union else 0.0
 
 
 def _draw(shape: tuple[int, int], fn) -> np.ndarray:
+    """A boolean mask of shape with a primitive painted by fn(canvas)."""
     m = np.zeros(shape, np.uint8)
     fn(m)
     return m.astype(bool)
 
 
 def _rounded_rect_poly(cx, cy, w, h, angle_deg, r, n_arc=8) -> np.ndarray:
+    """The outline of a (rounded) rectangle as points: corner arcs of radius r, then rotated."""
     r = max(0.0, min(r, w / 2, h / 2))
     pts = []
     corners = [(w / 2 - r, h / 2 - r, 0), (-w / 2 + r, h / 2 - r, 90), (-w / 2 + r, -h / 2 + r, 180), (w / 2 - r, -h / 2 + r, 270)]
@@ -80,111 +90,186 @@ def _rounded_rect_poly(cx, cy, w, h, angle_deg, r, n_arc=8) -> np.ndarray:
     return pts @ rot.T + np.array([cx, cy])
 
 
+# ------------------------------------------------------------------ fitting
+MIN_OUTLINE_POINTS = 6
+MIN_OUTLINE_AREA = 20
+EXTENT_PERCENTILES = (0.5, 99.5)  # robust extents: ignore the odd stray pixel
+ROUNDED_CORNER_FRACTIONS = (0.15, 0.3)  # corner radius as a share of the shorter side
+POLYGON_CORNERS = (5, 8)
+POLYGON_APPROX_TOLERANCE = 0.025  # share of the perimeter
+POLYGON_PENALTY = 0.06  # any blob fits a 5-8-gon: demand a clearly better fit
+SIMPLICITY_PRIOR = {"ellipse": 0.012, "rectangle": 0.006}  # prefer the simpler shape on near-ties
+CORNER_STANDING_PRIOR = 0.015  # a square standing on a corner reads as a diamond
+CORNER_STANDING_TOLERANCE = 12  # degrees from 45° that still count as standing on a corner
+CIRCLE_MIN_AXIS_RATIO = 0.85
+
+
+@dataclass
+class _Region:
+    """A filled region and its pixel coordinates, which every primitive fit starts from."""
+
+    mask: np.ndarray
+    xs: np.ndarray
+    ys: np.ndarray
+
+    @classmethod
+    def of(cls, mask: np.ndarray) -> "_Region":
+        """Wrap a mask (any dtype) as a boolean region."""
+        inside = mask.astype(bool)
+        ys, xs = np.nonzero(inside)
+        return cls(inside, xs, ys)
+
+    def overlap(self, draw) -> float:
+        """IoU between the region and a primitive painted by ``draw(canvas)``."""
+        return _mask_iou(self.mask, _draw(self.mask.shape, draw))
+
+
 def fit_primitives(mask: np.ndarray) -> ShapeFit:
-    """Classify a filled region mask by IoU against fitted primitives."""
-    m = mask.astype(np.uint8)
-    cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    if not cnts:
+    """Classify a filled region mask by IoU against fitted primitives.
+
+    Each primitive (ellipse, rectangle, rounded rectangle, triangle, diamond, 5-8-gon) is fitted to
+    the region and painted; the one that overlaps the region best wins, with a small bonus for the
+    simpler shapes so near-ties go to the simpler explanation.
+    """
+    outline = _main_outline(mask)
+    if outline is None:
         return ShapeFit(ShapeType.UNKNOWN, 0.0, {})
-    c = max(cnts, key=cv2.contourArea)
-    if len(c) < 6 or cv2.contourArea(c) < 20:
-        return ShapeFit(ShapeType.UNKNOWN, 0.0, {})
-    sh = mask.shape
-    mb = mask.astype(bool)
+    region = _Region.of(mask)
     scores: dict[str, float] = {}
-    attrs: dict = {}
+    scores["ellipse"], attrs = _fit_ellipse(region)
+    scores["rectangle"], scores["rounded_rectangle"], rect_angle = _fit_rectangles(region, outline)
+    hull = cv2.convexHull(outline)
+    triangle = _fit_triangle(region, hull)
+    if triangle is not None:
+        scores["triangle"] = triangle
+    scores["diamond"] = _fit_diamond(region)
+    polygon = _fit_polygon(region, outline)
+    if polygon is not None:
+        scores["polygon"], attrs["vertices"] = polygon
+    best = _most_likely(scores, rect_angle)
+    shape_type = ShapeType(best)
+    if shape_type == ShapeType.ELLIPSE and attrs["axis_ratio"] >= CIRCLE_MIN_AXIS_RATIO:
+        shape_type = ShapeType.CIRCLE
+    attrs["solidity"] = _solidity(outline, hull)
+    return ShapeFit(shape_type, float(scores[best]), {name: round(s, 4) for name, s in scores.items()}, attrs)
 
-    # ellipse from second moments of the filled region (robust to wobbly outlines)
-    ys, xs = np.nonzero(mb)
-    cx, cy = xs.mean(), ys.mean()
-    cov = np.cov(np.stack([xs - cx, ys - cy]))
-    evals, evecs = np.linalg.eigh(cov)
-    evals = np.maximum(evals, 1e-6)
-    a = 2.0 * math.sqrt(evals[1])
-    b = 2.0 * math.sqrt(evals[0])
-    ang = math.degrees(math.atan2(evecs[1, 1], evecs[0, 1]))
-    ell = _draw(sh, lambda im: cv2.ellipse(im, (round(cx), round(cy)), (max(1, round(a)), max(1, round(b))), ang, 0, 360, 1, -1))
-    scores["ellipse"] = _iou(mb, ell)
-    attrs["axis_ratio"] = round(b / a, 3) if a > 0 else 1.0
-    attrs["angle"] = round(ang, 1)
 
-    # rectangles: orientation from the minimum-area rectangle, size from robust extents
-    (rcx, rcy), (rw, rh), rang = cv2.minAreaRect(c)
-    t = math.radians(rang)
-    u = (xs - rcx) * math.cos(t) + (ys - rcy) * math.sin(t)
-    v = -(xs - rcx) * math.sin(t) + (ys - rcy) * math.cos(t)
-    u0, u1 = np.percentile(u, [0.5, 99.5])
-    v0, v1 = np.percentile(v, [0.5, 99.5])
-    W, H = (u1 - u0) + 1, (v1 - v0) + 1
-    ccx = rcx + ((u0 + u1) / 2) * math.cos(t) - ((v0 + v1) / 2) * math.sin(t)
-    ccy = rcy + ((u0 + u1) / 2) * math.sin(t) + ((v0 + v1) / 2) * math.cos(t)
-    best_rr = 0.0
-    for frac in (0.0, 0.15, 0.3):
-        poly = _rounded_rect_poly(ccx, ccy, W, H, rang, frac * min(W, H))
-        pm = _draw(sh, lambda im: cv2.fillPoly(im, [np.round(poly).astype(np.int32)], 1))
-        iou = _iou(mb, pm)
-        if frac == 0.0:
-            scores["rectangle"] = iou
-        else:
-            best_rr = max(best_rr, iou)
-    scores["rounded_rectangle"] = best_rr
+def _main_outline(mask: np.ndarray) -> np.ndarray | None:
+    """The largest outer contour of the mask, or None when it is too small to classify."""
+    contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not contours:
+        return None
+    outline = max(contours, key=cv2.contourArea)
+    if len(outline) < MIN_OUTLINE_POINTS or cv2.contourArea(outline) < MIN_OUTLINE_AREA:
+        return None
+    return outline
 
-    # triangle
-    hull = cv2.convexHull(c)
+
+def _fit_ellipse(region: _Region) -> tuple[float, dict]:
+    """Ellipse from the second moments of the filled region, which is robust to wobbly outlines.
+
+    Returns the score and the attributes kept on the shape (axis ratio, angle).
+    """
+    cx, cy = region.xs.mean(), region.ys.mean()
+    covariance = np.cov(np.stack([region.xs - cx, region.ys - cy]))
+    variances, axes = np.linalg.eigh(covariance)
+    variances = np.maximum(variances, 1e-6)
+    major = 2.0 * math.sqrt(variances[1])
+    minor = 2.0 * math.sqrt(variances[0])
+    angle = math.degrees(math.atan2(axes[1, 1], axes[0, 1]))
+    half_axes = (max(1, round(major)), max(1, round(minor)))
+    score = region.overlap(lambda im: cv2.ellipse(im, (round(cx), round(cy)), half_axes, angle, 0, 360, 1, -1))
+    return score, {"axis_ratio": round(minor / major, 3) if major > 0 else 1.0, "angle": round(angle, 1)}
+
+
+def _fit_rectangles(region: _Region, outline: np.ndarray) -> tuple[float, float, float]:
+    """Sharp and rounded rectangles: orientation from the minimum-area rectangle, size from the
+    region's robust extents along that orientation.
+
+    Returns the sharp rectangle's score, the best rounded rectangle's score and the angle.
+    """
+    (rcx, rcy), _, angle = cv2.minAreaRect(outline)
+    t = math.radians(angle)
+    u = (region.xs - rcx) * math.cos(t) + (region.ys - rcy) * math.sin(t)
+    v = -(region.xs - rcx) * math.sin(t) + (region.ys - rcy) * math.cos(t)
+    u0, u1 = np.percentile(u, EXTENT_PERCENTILES)
+    v0, v1 = np.percentile(v, EXTENT_PERCENTILES)
+    width, height = (u1 - u0) + 1, (v1 - v0) + 1
+    cx = rcx + ((u0 + u1) / 2) * math.cos(t) - ((v0 + v1) / 2) * math.sin(t)
+    cy = rcy + ((u0 + u1) / 2) * math.sin(t) + ((v0 + v1) / 2) * math.cos(t)
+
+    def score(corner_fraction: float) -> float:
+        poly = _rounded_rect_poly(cx, cy, width, height, angle, corner_fraction * min(width, height))
+        return region.overlap(lambda im: cv2.fillPoly(im, [np.round(poly).astype(np.int32)], 1))
+
+    sharp = score(0.0)
+    rounded = max([0.0] + [score(f) for f in ROUNDED_CORNER_FRACTIONS])
+    return sharp, rounded, angle
+
+
+def _fit_triangle(region: _Region, hull: np.ndarray) -> float | None:
+    """The smallest triangle around the convex hull; None when OpenCV cannot fit one."""
     try:
-        _, tri = cv2.minEnclosingTriangle(hull.astype(np.float32))
-        if tri is not None:
-            tm = _draw(sh, lambda im: cv2.fillPoly(im, [np.round(tri.reshape(-1, 2)).astype(np.int32)], 1))
-            scores["triangle"] = _iou(mb, tm)
+        _, triangle = cv2.minEnclosingTriangle(hull.astype(np.float32))
+        if triangle is None:
+            return None
+        corners = np.round(triangle.reshape(-1, 2)).astype(np.int32)
+        return region.overlap(lambda im: cv2.fillPoly(im, [corners], 1))
     except cv2.error:
-        pass
+        return None
 
-    # diamond: vertices at the midpoints of the axis-aligned bounding box sides
-    x0, x1 = xs.min(), xs.max() + 1
-    y0, y1 = ys.min(), ys.max() + 1
+
+def _fit_diamond(region: _Region) -> float:
+    """A diamond with its corners at the midpoints of the bounding box's sides."""
+    x0, x1 = region.xs.min(), region.xs.max() + 1
+    y0, y1 = region.ys.min(), region.ys.max() + 1
     mx, my = (x0 + x1) / 2, (y0 + y1) / 2
-    dpoly = np.array([[mx, y0], [x1, my], [mx, y1], [x0, my]])
-    dm = _draw(sh, lambda im: cv2.fillPoly(im, [np.round(dpoly).astype(np.int32)], 1))
-    scores["diamond"] = _iou(mb, dm)
+    corners = np.array([[mx, y0], [x1, my], [mx, y1], [x0, my]])
+    return region.overlap(lambda im: cv2.fillPoly(im, [np.round(corners).astype(np.int32)], 1))
 
-    # generic polygon (5..8 corners)
-    peri = cv2.arcLength(c, True)
-    approx = cv2.approxPolyDP(c, 0.025 * peri, True)
-    k = len(approx)
-    if 5 <= k <= 8:
-        pm = _draw(sh, lambda im: cv2.fillPoly(im, [approx], 1))
-        scores["polygon"] = _iou(mb, pm) - 0.06  # any blob fits a 5-8 gon; demand a clearly better fit
-        attrs["vertices"] = k
 
-    # small priors: prefer the simpler explanation on near-ties
-    prior = {"ellipse": 0.012, "rectangle": 0.006, "rounded_rectangle": 0.0, "triangle": 0.0, "diamond": 0.0, "polygon": 0.0}
-    if abs(((rang % 90) + 90) % 90 - 45) < 12:
-        prior["diamond"] = 0.015  # a square standing on a corner reads as a diamond
-    best = max(scores, key=lambda n: scores[n] + prior.get(n, 0))
-    st = ShapeType(best)
-    if st == ShapeType.ELLIPSE and attrs["axis_ratio"] >= 0.85:
-        st = ShapeType.CIRCLE
+def _fit_polygon(region: _Region, outline: np.ndarray) -> tuple[float, int] | None:
+    """A generic polygon with 5 to 8 corners (score, corners), or None for other corner counts."""
+    perimeter = cv2.arcLength(outline, True)
+    corners = cv2.approxPolyDP(outline, POLYGON_APPROX_TOLERANCE * perimeter, True)
+    if not POLYGON_CORNERS[0] <= len(corners) <= POLYGON_CORNERS[1]:
+        return None
+    return region.overlap(lambda im: cv2.fillPoly(im, [corners], 1)) - POLYGON_PENALTY, len(corners)
+
+
+def _most_likely(scores: dict[str, float], rect_angle: float) -> str:
+    """The best-scoring primitive after the simplicity priors."""
+    prior = dict(SIMPLICITY_PRIOR)
+    if abs(((rect_angle % 90) + 90) % 90 - 45) < CORNER_STANDING_TOLERANCE:
+        prior["diamond"] = CORNER_STANDING_PRIOR
+    return max(scores, key=lambda name: scores[name] + prior.get(name, 0))
+
+
+def _solidity(outline: np.ndarray, hull: np.ndarray) -> float:
+    """Area of the outline over the area of its convex hull (1.0 = convex)."""
     hull_area = cv2.contourArea(hull)
-    attrs["solidity"] = round(float(cv2.contourArea(c) / hull_area), 3) if hull_area > 0 else 0.0
-    return ShapeFit(st, float(scores[best]), {k2: round(v2, 4) for k2, v2 in scores.items()}, attrs)
+    return round(float(cv2.contourArea(outline) / hull_area), 3) if hull_area > 0 else 0.0
 
 
-def _cand_iou(a: "ShapeCandidate", b: "ShapeCandidate") -> float:
+def _candidate_iou(a: "ShapeCandidate", b: "ShapeCandidate") -> float:
+    """IoU of two candidates' regions, compared on the union of their boxes."""
     ax0, ay0, ax1, ay1 = a.roi
     bx0, by0, bx1, by1 = b.roi
     x0, y0, x1, y1 = min(ax0, bx0), min(ay0, by0), max(ax1, bx1), max(ay1, by1)
     if min(ax1, bx1) <= max(ax0, bx0) or min(ay1, by1) <= max(ay0, by0):
         return 0.0
-    ma = np.zeros((y1 - y0, x1 - x0), bool)
-    mb = np.zeros_like(ma)
-    ma[ay0 - y0 : ay1 - y0, ax0 - x0 : ax1 - x0] = a.mask
-    mb[by0 - y0 : by1 - y0, bx0 - x0 : bx1 - x0] = b.mask
-    return _iou(ma, mb)
+    mask_a = np.zeros((y1 - y0, x1 - x0), bool)
+    mask_b = np.zeros_like(mask_a)
+    mask_a[ay0 - y0 : ay1 - y0, ax0 - x0 : ax1 - x0] = a.mask
+    mask_b[by0 - y0 : by1 - y0, bx0 - x0 : bx1 - x0] = b.mask
+    return _mask_iou(mask_a, mask_b)
 
 
 # ------------------------------------------------------------------- detector
 @dataclass
 class ShapeDetectorParams:
+    """Detector settings; sizes are in stroke widths so they work at any resolution."""
+
     stroke_width: float = 2.0
     heavy_width: float = 4.0
     min_shape_scale: float = 7.0
@@ -197,7 +282,22 @@ class ShapeDetectorParams:
     max_holes: int = 400
 
 
+PAGE_FRAME_SHARE = 0.92  # a hole this wide and tall is the frame round the page, not a shape
+MAX_HOLE_SETS = 4000  # stop enumerating merges of sibling holes after this many
+MERGE_TOLERANCE = 0.01  # a merged region may fit up to this much worse than its best part
+SUBSUMED_TOLERANCE = 0.03  # a smaller shape inside a larger one is dropped unless it fits this much better
+DUPLICATE_IOU = 0.9
+CLUTTERED_DUPLICATE_IOU = 0.85
+VENN_UNION_IOU = 0.8  # a cluttered outline this close to shapes already found is their union
+PIECE_INSIDE_SHARE = 0.9
+WHOLE_BEATS_PIECES = 0.02  # an outline replaces its pieces only when it fits clearly better
+SHARED_OUTLINE_SHARE = 0.25  # a leftover region sharing this much outline is cut out of a shape
+MIN_COMPONENT_SIDE = 1.2  # in minimum shape sizes
+MIN_ENCLOSED_SHARE = 0.6  # a component must enclose this much more area than its own ink
+
+
 def _bridge_radius(sw: float, heavy: float) -> int:
+    """How far a hole is grown so it closes over lines entering the shape (half a heavy line)."""
     return int(math.ceil(max(heavy, 2.5 * sw) / 2.0)) + 2
 
 
@@ -217,6 +317,7 @@ def _region_from_holes(hole_mask: np.ndarray, sw: float, heavy: float) -> np.nda
 
 
 def _largest_component(mask: np.ndarray) -> np.ndarray:
+    """The largest 8-connected component of a mask."""
     n, lab, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
     if n <= 1:
         return mask.astype(bool)
@@ -225,6 +326,7 @@ def _largest_component(mask: np.ndarray) -> np.ndarray:
 
 
 def _make_candidate(region: np.ndarray, roi, holes=frozenset()) -> ShapeCandidate | None:
+    """Fit a region (in ``roi`` coordinates) and wrap it as a candidate; None when it is empty."""
     if not region.any():
         return None
     x0, y0 = roi[0], roi[1]
@@ -232,40 +334,6 @@ def _make_candidate(region: np.ndarray, roi, holes=frozenset()) -> ShapeCandidat
     cnts, _ = cv2.findContours(region.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     c = max(cnts, key=cv2.contourArea).reshape(-1, 2).astype(np.float64) + [x0, y0]
     return ShapeCandidate(frozenset(holes), tuple(int(v) for v in roi), region, c, fit, float(region.sum()))
-
-
-def _component_candidates(closed: np.ndarray, sw: float, heavy: float, min_dim: float, thr: float) -> list[ShapeCandidate]:
-    """Closed curves whose interior is cluttered (text touching the outline, many crossing lines).
-
-    Each ink component is filled; thin protrusions (lines leaving the shape, text
-    written across the outline) are removed by an opening, and what remains is fitted.
-    """
-    H, W = closed.shape
-    n, lab, stats, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
-    ro = int(math.ceil(max(heavy, 2.0 * sw))) + 1
-    pad = ro + 3
-    out = []
-    for i in range(1, n):
-        x, y, w, h, area = stats[i]
-        if min(w, h) < 1.2 * min_dim:
-            continue
-        x0, y0, x1, y1 = max(0, x - pad), max(0, y - pad), min(W, x + w + pad), min(H, y + h + pad)
-        comp = lab[y0:y1, x0:x1] == i
-        filled = ndi.binary_fill_holes(comp)
-        enclosed = filled.sum() - comp.sum()
-        if enclosed < max(0.6 * comp.sum(), 0.5 * min_dim * min_dim):
-            continue  # encloses little: a word or a line, not an outline
-        opened = cv2.morphologyEx(filled.astype(np.uint8), cv2.MORPH_OPEN, disk(ro)).astype(bool)
-        if not opened.any():
-            continue
-        region = _largest_component(opened)
-        back = int(math.ceil(sw / 2.0))
-        region = cv2.erode(region.astype(np.uint8), disk(back)).astype(bool) if back else region
-        cand = _make_candidate(region, (x0, y0, x1, y1))
-        if cand is not None and cand.fit.score >= thr:
-            cand.fit.attributes["from_component"] = True
-            out.append(cand)
-    return out
 
 
 def _boundary_overlap(inner: ShapeCandidate, outer: ShapeCandidate, tol: float) -> float:
@@ -276,240 +344,364 @@ def _boundary_overlap(inner: ShapeCandidate, outer: ShapeCandidate, tol: float) 
     return near / max(1, len(pts))
 
 
-def stroke_endpoints(ink: np.ndarray, sw: float, min_extent: float) -> list[tuple[tuple[int, int], tuple[float, float]]]:
-    """Skeleton end points of long strokes with their outgoing direction (unit vector)."""
-    n, lab, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
-    big = np.zeros(n, bool)
-    big[1:] = np.maximum(stats[1:, cv2.CC_STAT_WIDTH], stats[1:, cv2.CC_STAT_HEIGHT]) >= min_extent
-    skel = skeletonize(big[lab])
-    deg = neighbour_count(skel)
-    ys, xs = np.nonzero(deg == 1)
-    out = []
-    walk = max(4, int(3 * sw))
-    for x, y in zip(xs, ys):
-        # walk back along the skeleton to estimate the stroke direction
-        path = [(x, y)]
-        prev = None
-        cur = (x, y)
-        for _ in range(walk):
-            cx, cy = cur
-            nxt = None
-            for dy in (-1, 0, 1):
-                for dx in (-1, 0, 1):
-                    if dx == 0 and dy == 0:
-                        continue
-                    px, py = cx + dx, cy + dy
-                    if 0 <= px < skel.shape[1] and 0 <= py < skel.shape[0] and skel[py, px] and (px, py) != prev and (px, py) not in path:
-                        nxt = (px, py)
-                        break
-                if nxt:
-                    break
-            if nxt is None:
-                break
-            prev, cur = cur, nxt
-            path.append(cur)
-        if len(path) < 3:
-            continue
-        bx, by = path[-1]
-        d = np.array([x - bx, y - by], float)
-        nd = np.linalg.norm(d)
-        if nd > 0:
-            out.append(((int(x), int(y)), (float(d[0] / nd), float(d[1] / nd))))
-    return out
-
-
-def bridge_gaps(ink: np.ndarray, sw: float, max_gap: float, min_extent: float) -> np.ndarray:
-    """Join pen lifts: connect pairs of stroke end points that point at each other."""
-    eps = stroke_endpoints(ink, sw, min_extent)
-    if len(eps) < 2:
-        return ink
-    pts = np.array([e[0] for e in eps], float)
-    tree = cKDTree(pts)
-    pairs = sorted(tree.query_pairs(max_gap), key=lambda ij: np.linalg.norm(pts[ij[0]] - pts[ij[1]]))
-    used: set[int] = set()
-    out = ink.astype(np.uint8).copy()
-    t = max(1, int(round(sw)))
-    for i, j in pairs:
-        if i in used or j in used:
-            continue
-        v = pts[j] - pts[i]
-        dist = np.linalg.norm(v)
-        if dist < 1:
-            continue
-        v /= dist
-        if np.dot(v, eps[i][1]) < 0.4 or np.dot(-v, eps[j][1]) < 0.4:
-            continue
-        cv2.line(out, eps[i][0], eps[j][0], 1, t)
-        used.update((i, j))
-    return out.astype(bool)
-
-
 def detect_shapes(ink: np.ndarray, params: ShapeDetectorParams) -> list[ShapeCandidate]:
-    H, W = ink.shape
-    sw = max(1.0, params.stroke_width)
-    heavy = max(sw, params.heavy_width)
-    min_dim = params.min_shape_scale * sw
-    if params.bridge_gap_scale > 0:
-        ink = bridge_gaps(ink, sw, params.bridge_gap_scale * sw, min_extent=1.5 * min_dim)
-    k = odd(params.gap_close_scale * sw, 3)
-    closed = cv2.morphologyEx(ink.astype(np.uint8), cv2.MORPH_CLOSE, disk(k // 2))
-    bg = (closed == 0).astype(np.uint8)
-    n, lab, stats, _ = cv2.connectedComponentsWithStats(bg, connectivity=4)
+    """Closed shapes drawn in an ink mask.
 
-    min_area = 0.5 * min_dim * min_dim
-    holes: dict[int, tuple[int, int, int, int]] = {}
-    for i in range(1, n):
-        x, y, w, h, area = stats[i]
-        if x == 0 or y == 0 or x + w >= W or y + h >= H:
-            continue  # touches the border: page exterior
-        if min(w, h) < min_dim or area < min_area:
-            continue
-        if w > 0.92 * W and h > 0.92 * H:
-            continue  # frame around the whole page
-        holes[i] = (x, y, x + w, y + h)
-    if len(holes) > params.max_holes:
-        keep = sorted(holes, key=lambda i: -stats[i, cv2.CC_STAT_AREA])[: params.max_holes]
-        holes = {i: holes[i] for i in keep}
+    Every closed curve encloses background holes. Each hole, and each small group of neighbouring
+    holes (a shape cut by lines), is filled and fitted against the primitives; the best fits that do
+    not repeat each other are kept. Outlines whose inside is too cluttered for the hole analysis are
+    added from the ink components, and the remaining holes come out as plain regions.
+    """
+    return _ShapeSearch(ink, params).run()
 
-    pad = _bridge_radius(sw, heavy) + 3
 
-    def roi_of(ids) -> tuple[int, int, int, int]:
-        x0 = min(holes[i][0] for i in ids) - pad
-        y0 = min(holes[i][1] for i in ids) - pad
-        x1 = max(holes[i][2] for i in ids) + pad
-        y1 = max(holes[i][3] for i in ids) + pad
-        return max(0, x0), max(0, y0), min(W, x1), min(H, y1)
+class _ShapeSearch:
+    """One run of :func:`detect_shapes`: the closed ink, its holes and the candidates fitted so far."""
 
-    cache: dict[frozenset, ShapeCandidate | None] = {}
+    def __init__(self, ink: np.ndarray, params: ShapeDetectorParams):
+        """Prepare the ink (pen lifts joined, small gaps closed) and find its holes."""
+        self.params = params
+        self.sw = max(1.0, params.stroke_width)
+        self.heavy = max(self.sw, params.heavy_width)
+        self.min_dim = params.min_shape_scale * self.sw
+        self.height, self.width = ink.shape
+        if params.bridge_gap_scale > 0:
+            ink = bridge_gaps(ink, self.sw, params.bridge_gap_scale * self.sw, min_extent=1.5 * self.min_dim)
+        self.ink = ink
+        kernel = odd(params.gap_close_scale * self.sw, 3)
+        self.closed = cv2.morphologyEx(ink.astype(np.uint8), cv2.MORPH_CLOSE, disk(kernel // 2))
+        self.labels, self.holes = self._find_holes()
+        self.pad = _bridge_radius(self.sw, self.heavy) + 3
+        self._fitted: dict[frozenset, ShapeCandidate | None] = {}
 
-    def candidate(ids: frozenset) -> ShapeCandidate | None:
-        if ids not in cache:
-            x0, y0, x1, y1 = roi_of(ids)
-            hm = np.isin(lab[y0:y1, x0:x1], list(ids))
-            cache[ids] = _make_candidate(_region_from_holes(hm, sw, heavy), (x0, y0, x1, y1), ids)
-        return cache[ids]
+    def run(self) -> list[ShapeCandidate]:
+        """The detection steps, in order (see :func:`detect_shapes`)."""
+        singles = self._single_hole_candidates()
+        candidates = list(singles.values()) + self._merged_candidates(singles)
+        accepted = self._best_distinct(candidates)
+        accepted = self._add_cluttered_outlines(accepted)
+        shapes = self._add_leftover_regions(singles, accepted)
+        self._measure_ink_density(shapes)
+        return shapes
 
-    singles = {i: candidate(frozenset([i])) for i in holes}
-    singles = {i: c for i, c in singles.items() if c is not None}
+    # -- holes
+    def _find_holes(self) -> tuple[np.ndarray, dict[int, tuple[int, int, int, int]]]:
+        """Background components enclosed by ink (labels, {label: box}), largest first when capped."""
+        background = (self.closed == 0).astype(np.uint8)
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(background, connectivity=4)
+        holes = {}
+        for i in range(1, n):
+            x, y, w, h, area = stats[i]
+            if self._is_shape_hole(x, y, w, h, area):
+                holes[i] = (x, y, x + w, y + h)
+        if len(holes) > self.params.max_holes:
+            keep = sorted(holes, key=lambda i: -stats[i, cv2.CC_STAT_AREA])[: self.params.max_holes]
+            holes = {i: holes[i] for i in keep}
+        return labels, holes
 
-    # adjacency between sibling holes separated by a thin stroke
-    reach = int(math.ceil(max(sw, heavy))) + 2
-    adj: dict[int, set[int]] = {i: set() for i in singles}
-    for i in singles:
-        x0, y0, x1, y1 = holes[i]
-        X0, Y0, X1, Y1 = max(0, x0 - reach), max(0, y0 - reach), min(W, x1 + reach), min(H, y1 + reach)
-        sub = lab[Y0:Y1, X0:X1]
-        dil = cv2.dilate((sub == i).astype(np.uint8), disk(reach)).astype(bool)
-        for j in np.unique(sub[dil]):
-            j = int(j)
-            if j != i and j in singles:
-                adj[i].add(j)
+    def _is_shape_hole(self, x: int, y: int, w: int, h: int, area: int) -> bool:
+        """Not the page exterior, not the frame round the page, and big enough for a shape."""
+        touches_border = x == 0 or y == 0 or x + w >= self.width or y + h >= self.height
+        too_small = min(w, h) < self.min_dim or area < 0.5 * self.min_dim * self.min_dim
+        page_frame = w > PAGE_FRAME_SHARE * self.width and h > PAGE_FRAME_SHARE * self.height
+        return not (touches_border or too_small or page_frame)
 
-    def nested(i: int, j: int) -> bool:
+    def _roi_of(self, ids) -> tuple[int, int, int, int]:
+        """The padded box around a set of holes, clipped to the page."""
+        x0 = min(self.holes[i][0] for i in ids) - self.pad
+        y0 = min(self.holes[i][1] for i in ids) - self.pad
+        x1 = max(self.holes[i][2] for i in ids) + self.pad
+        y1 = max(self.holes[i][3] for i in ids) + self.pad
+        return max(0, x0), max(0, y0), min(self.width, x1), min(self.height, y1)
+
+    def _candidate(self, ids: frozenset) -> ShapeCandidate | None:
+        """The fitted region of a set of holes (each set is fitted once)."""
+        if ids not in self._fitted:
+            x0, y0, x1, y1 = self._roi_of(ids)
+            hole_mask = np.isin(self.labels[y0:y1, x0:x1], list(ids))
+            region = _region_from_holes(hole_mask, self.sw, self.heavy)
+            self._fitted[ids] = _make_candidate(region, (x0, y0, x1, y1), ids)
+        return self._fitted[ids]
+
+    def _single_hole_candidates(self) -> dict[int, ShapeCandidate]:
+        """One candidate per hole."""
+        singles = {i: self._candidate(frozenset([i])) for i in self.holes}
+        return {i: c for i, c in singles.items() if c is not None}
+
+    # -- merging sibling holes
+    def _merged_candidates(self, singles: dict[int, ShapeCandidate]) -> list[ShapeCandidate]:
+        """Unions of neighbouring holes that fit at least as well as their best part."""
+        adjacency = self._sibling_adjacency(singles)
+        merged = []
+        for hole_set in self._connected_hole_sets(singles, adjacency):
+            union = self._candidate(hole_set)
+            if union is None:
+                continue
+            best_part = max(singles[i].fit.score for i in hole_set)
+            if union.fit.score >= self.params.fit_threshold and union.fit.score >= best_part - MERGE_TOLERANCE:
+                merged.append(union)
+        return merged
+
+    def _sibling_adjacency(self, singles: dict[int, ShapeCandidate]) -> dict[int, set[int]]:
+        """Holes separated by one thin stroke, leaving out a hole nested inside the other."""
+        reach = int(math.ceil(max(self.sw, self.heavy))) + 2
+        adjacency: dict[int, set[int]] = {i: set() for i in singles}
+        for i in singles:
+            x0, y0, x1, y1 = self.holes[i]
+            X0, Y0 = max(0, x0 - reach), max(0, y0 - reach)
+            X1, Y1 = min(self.width, x1 + reach), min(self.height, y1 + reach)
+            around = self.labels[Y0:Y1, X0:X1]
+            grown = cv2.dilate((around == i).astype(np.uint8), disk(reach)).astype(bool)
+            for j in np.unique(around[grown]):
+                j = int(j)
+                if j != i and j in singles:
+                    adjacency[i].add(j)
+        for i in list(adjacency):
+            adjacency[i] = {j for j in adjacency[i] if not self._nested(singles, i, j)}
+        return adjacency
+
+    def _nested(self, singles: dict[int, ShapeCandidate], i: int, j: int) -> bool:
         """True if hole j lies inside the region of hole i (or vice versa)."""
         for a, b in ((i, j), (j, i)):
-            ca = singles[a]
-            ys, xs = np.nonzero(lab[holes[b][1] : holes[b][3], holes[b][0] : holes[b][2]] == b)
+            outer = singles[a]
+            bx0, by0, bx1, by1 = self.holes[b]
+            ys, xs = np.nonzero(self.labels[by0:by1, bx0:bx1] == b)
             if len(xs) == 0:
                 continue
-            px, py = xs[len(xs) // 2] + holes[b][0], ys[len(ys) // 2] + holes[b][1]
-            rx0, ry0, rx1, ry1 = ca.roi
-            if rx0 <= px < rx1 and ry0 <= py < ry1 and ca.mask[py - ry0, px - rx0]:
+            px, py = xs[len(xs) // 2] + bx0, ys[len(ys) // 2] + by0
+            rx0, ry0, rx1, ry1 = outer.roi
+            if rx0 <= px < rx1 and ry0 <= py < ry1 and outer.mask[py - ry0, px - rx0]:
                 return True
         return False
 
-    for i in list(adj):
-        adj[i] = {j for j in adj[i] if not nested(i, j)}
+    def _connected_hole_sets(self, singles: dict[int, ShapeCandidate], adjacency: dict[int, set[int]]) -> set[frozenset]:
+        """Connected sets of 2..max_merge neighbouring holes."""
+        found: set[frozenset] = set()
+        frontier = {frozenset([i]) for i in singles}
+        for _ in range(max(0, self.params.max_merge - 1)):
+            grown = {hole_set | {j} for hole_set in frontier for i in hole_set for j in adjacency[i] if j not in hole_set}
+            grown -= found
+            found |= grown
+            frontier = grown
+            if len(found) > MAX_HOLE_SETS:
+                break
+        return found
 
-    # enumerate connected subsets of size 2..max_merge
-    subsets: set[frozenset] = set()
-    frontier = {frozenset([i]) for i in singles}
-    for _ in range(max(0, params.max_merge - 1)):
-        nxt = set()
-        for s_ in frontier:
-            for i in s_:
-                for j in adj[i]:
-                    if j not in s_:
-                        nxt.add(s_ | {j})
-        nxt -= subsets
-        subsets |= nxt
-        frontier = nxt
-        if len(subsets) > 4000:
-            break
-
-    thr = params.fit_threshold
-    cands: list[ShapeCandidate] = list(singles.values())
-    for s_ in subsets:
-        c = candidate(s_)
-        if c is None:
-            continue
-        parts_best = max(singles[i].fit.score for i in s_)
-        if c.fit.score >= thr and c.fit.score >= parts_best - 0.01:
-            cands.append(c)
-
-    good = [c for c in cands if c.fit.score >= thr]
-    good.sort(key=lambda c: (-len(c.holes), -c.fit.score))
-    accepted: list[ShapeCandidate] = []
-    for c in good:
-        subsumed = any(c.holes < a.holes and a.fit.score >= c.fit.score - 0.03 for a in accepted)
-        if subsumed or any(_cand_iou(c, a) > 0.9 for a in accepted):
-            continue
-        accepted.append(c)
-
-    # outlines with cluttered interiors that the hole analysis could not assemble
-    for c in _component_candidates(closed, sw, heavy, min_dim, thr):
-        if any(_cand_iou(c, a) > 0.85 for a in accepted):
-            continue
-        # union of overlapping shapes that were already found (Venn diagrams)
-        x0, y0, x1, y1 = c.roi
-        union = np.zeros(c.mask.shape, bool)
-        pieces = []  # accepted candidates lying (almost) entirely inside c
-        for a in accepted:
-            ax0, ay0, ax1, ay1 = a.roi
-            ix0, iy0, ix1, iy1 = max(x0, ax0), max(y0, ay0), min(x1, ax1), min(y1, ay1)
-            if ix1 > ix0 and iy1 > iy0:
-                part = a.mask[iy0 - ay0 : iy1 - ay0, ix0 - ax0 : ix1 - ax0]
-                union[iy0 - y0 : iy1 - y0, ix0 - x0 : ix1 - x0] |= part
-                inside = np.count_nonzero(part & c.mask[iy0 - y0 : iy1 - y0, ix0 - x0 : ix1 - x0])
-                if inside >= 0.9 * max(1, np.count_nonzero(a.mask)):
-                    pieces.append(a)
-        if union.any() and _iou(union, c.mask) > 0.8:
-            # genuine Venn pieces fit better than their union; partial pieces of one outline (cut into
-            # more parts than max_merge) fit worse than the whole outline, which then replaces them
-            if pieces and c.fit.score > max(a.fit.score for a in pieces) + 0.02:
-                accepted = [a for a in accepted if not any(a is p for p in pieces)]
-            else:
+    # -- choosing
+    def _best_distinct(self, candidates: list[ShapeCandidate]) -> list[ShapeCandidate]:
+        """Good fits, larger unions first, without repeats or parts of a shape already kept."""
+        good = sorted((c for c in candidates if c.fit.score >= self.params.fit_threshold), key=lambda c: (-len(c.holes), -c.fit.score))
+        accepted: list[ShapeCandidate] = []
+        for c in good:
+            subsumed = any(c.holes < a.holes and a.fit.score >= c.fit.score - SUBSUMED_TOLERANCE for a in accepted)
+            if subsumed or any(_candidate_iou(c, a) > DUPLICATE_IOU for a in accepted):
                 continue
-        accepted.append(c)
+            accepted.append(c)
+        return accepted
 
-    covered = set().union(*[a.holes for a in accepted]) if accepted else set()
-    tol = 2.0 * sw + 2.0
-    out = list(accepted)
-    for i, c in singles.items():
-        if any(c is a for a in accepted):
-            continue
-        subdivision = i in covered
-        if not subdivision:
-            if c.fit.score < params.min_region_score:
-                continue  # thin sliver between strokes, not a meaningful area
-            # area cut out of a shape by lines/text: shares a good part of its outline
-            for a in accepted:
-                if a.fit.attributes.get("from_component") and _cand_iou(c, a) > 0 and _boundary_overlap(c, a, tol) > 0.25:
-                    subdivision = True
-                    break
-        if subdivision and not params.keep_subregions:
-            continue
-        attrs = {**c.fit.attributes, **({"subdivision": True} if subdivision else {})}
-        c.fit = ShapeFit(ShapeType.REGION, c.fit.score, c.fit.scores, attrs)
-        if any(_cand_iou(c, a) > 0.9 for a in out):
-            continue
-        out.append(c)
+    def _add_cluttered_outlines(self, accepted: list[ShapeCandidate]) -> list[ShapeCandidate]:
+        """Outlines with cluttered interiors that the hole analysis could not assemble.
 
-    # ink density inside each shape: heavily scribbled interiors are crossed out
-    for c in out:
-        x0, y0, x1, y1 = c.roi
-        inner = cv2.erode(c.mask.astype(np.uint8), disk(int(math.ceil(1.5 * sw)) + 1)).astype(bool)
-        if inner.any():
-            dens = float(ink[y0:y1, x0:x1][inner].mean())
-            c.fit.attributes["ink_density"] = round(dens, 3)
-    return out
+        When such an outline covers shapes already found, those are either genuine Venn pieces (they
+        fit better than their union, which is then dropped) or partial pieces of the one outline (it
+        fits better than them all, and replaces them).
+        """
+        for outline in self._cluttered_outline_candidates():
+            if any(_candidate_iou(outline, a) > CLUTTERED_DUPLICATE_IOU for a in accepted):
+                continue
+            union, pieces = _coverage(outline, accepted)
+            if union.any() and _mask_iou(union, outline.mask) > VENN_UNION_IOU:
+                if not (pieces and outline.fit.score > max(a.fit.score for a in pieces) + WHOLE_BEATS_PIECES):
+                    continue
+                accepted = [a for a in accepted if not any(a is p for p in pieces)]
+            accepted.append(outline)
+        return accepted
+
+    def _cluttered_outline_candidates(self) -> list[ShapeCandidate]:
+        """Closed curves whose interior is cluttered (text touching the outline, many crossing lines).
+
+        Each ink component is filled; thin protrusions (lines leaving the shape, text written
+        across the outline) are removed by an opening, and what remains is fitted.
+        """
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(self.closed, connectivity=8)
+        opening = int(math.ceil(max(self.heavy, 2.0 * self.sw))) + 1
+        pad = opening + 3
+        found = []
+        for i in range(1, n):
+            x, y, w, h, _area = stats[i]
+            if min(w, h) < MIN_COMPONENT_SIDE * self.min_dim:
+                continue
+            x0, y0 = max(0, x - pad), max(0, y - pad)
+            x1, y1 = min(self.width, x + w + pad), min(self.height, y + h + pad)
+            region = self._outline_region(labels[y0:y1, x0:x1] == i, opening)
+            if region is None:
+                continue
+            candidate = _make_candidate(region, (x0, y0, x1, y1))
+            if candidate is not None and candidate.fit.score >= self.params.fit_threshold:
+                candidate.fit.attributes["from_component"] = True
+                found.append(candidate)
+        return found
+
+    def _outline_region(self, component: np.ndarray, opening: int) -> np.ndarray | None:
+        """The filled inside of one ink component without its protrusions; None for a word or a line."""
+        filled = ndi.binary_fill_holes(component)
+        enclosed = filled.sum() - component.sum()
+        if enclosed < max(MIN_ENCLOSED_SHARE * component.sum(), 0.5 * self.min_dim * self.min_dim):
+            return None
+        opened = cv2.morphologyEx(filled.astype(np.uint8), cv2.MORPH_OPEN, disk(opening)).astype(bool)
+        if not opened.any():
+            return None
+        region = _largest_component(opened)
+        back = int(math.ceil(self.sw / 2.0))
+        return cv2.erode(region.astype(np.uint8), disk(back)).astype(bool) if back else region
+
+    def _add_leftover_regions(self, singles: dict[int, ShapeCandidate], accepted: list[ShapeCandidate]) -> list[ShapeCandidate]:
+        """Holes not used by any shape become plain regions (areas between strokes).
+
+        Subdivisions of a shape (a hole inside an accepted union, or one sharing a good part of the
+        outline of a cluttered shape) are only kept with ``keep_subregions``.
+        """
+        covered = set().union(*[a.holes for a in accepted]) if accepted else set()
+        tolerance = 2.0 * self.sw + 2.0
+        shapes = list(accepted)
+        for i, c in singles.items():
+            if any(c is a for a in accepted):
+                continue
+            subdivision = i in covered
+            if not subdivision:
+                if c.fit.score < self.params.min_region_score:
+                    continue  # a thin sliver between strokes
+                subdivision = any(_cut_from(c, a, tolerance) for a in accepted)
+            if subdivision and not self.params.keep_subregions:
+                continue
+            attrs = {**c.fit.attributes, **({"subdivision": True} if subdivision else {})}
+            c.fit = ShapeFit(ShapeType.REGION, c.fit.score, c.fit.scores, attrs)
+            if any(_candidate_iou(c, a) > DUPLICATE_IOU for a in shapes):
+                continue
+            shapes.append(c)
+        return shapes
+
+    def _measure_ink_density(self, shapes: list[ShapeCandidate]) -> None:
+        """Ink share inside each shape: heavily scribbled interiors are crossed out."""
+        for c in shapes:
+            x0, y0, x1, y1 = c.roi
+            inner = cv2.erode(c.mask.astype(np.uint8), disk(int(math.ceil(1.5 * self.sw)) + 1)).astype(bool)
+            if inner.any():
+                c.fit.attributes["ink_density"] = round(float(self.ink[y0:y1, x0:x1][inner].mean()), 3)
+
+
+def _coverage(outline: ShapeCandidate, accepted: list[ShapeCandidate]) -> tuple[np.ndarray, list[ShapeCandidate]]:
+    """The union of the accepted shapes overlapping ``outline`` (in its box) and those lying
+    (almost) entirely inside it."""
+    x0, y0, x1, y1 = outline.roi
+    union = np.zeros(outline.mask.shape, bool)
+    pieces = []
+    for a in accepted:
+        ax0, ay0, ax1, ay1 = a.roi
+        ix0, iy0, ix1, iy1 = max(x0, ax0), max(y0, ay0), min(x1, ax1), min(y1, ay1)
+        if ix1 <= ix0 or iy1 <= iy0:
+            continue
+        part = a.mask[iy0 - ay0 : iy1 - ay0, ix0 - ax0 : ix1 - ax0]
+        union[iy0 - y0 : iy1 - y0, ix0 - x0 : ix1 - x0] |= part
+        inside = np.count_nonzero(part & outline.mask[iy0 - y0 : iy1 - y0, ix0 - x0 : ix1 - x0])
+        if inside >= PIECE_INSIDE_SHARE * max(1, np.count_nonzero(a.mask)):
+            pieces.append(a)
+    return union, pieces
+
+
+def _cut_from(region: ShapeCandidate, shape: ShapeCandidate, tolerance: float) -> bool:
+    """True when ``region`` is an area cut out of a cluttered ``shape`` by lines or text."""
+    return bool(
+        shape.fit.attributes.get("from_component")
+        and _candidate_iou(region, shape) > 0
+        and _boundary_overlap(region, shape, tolerance) > SHARED_OUTLINE_SHARE
+    )
+
+
+# ----------------------------------------------------------------- pen lifts
+FACING_MIN_COSINE = 0.4  # two stroke ends are joined only when they point at each other
+
+
+def stroke_endpoints(ink: np.ndarray, sw: float, min_extent: float) -> list[tuple[tuple[int, int], tuple[float, float]]]:
+    """Skeleton end points of long strokes with their outgoing direction (unit vector)."""
+    skeleton = _long_stroke_skeleton(ink, min_extent)
+    ys, xs = np.nonzero(neighbour_count(skeleton) == 1)
+    steps = max(4, int(3 * sw))
+    found = []
+    for x, y in zip(xs, ys):
+        path = _walk_skeleton(skeleton, (x, y), steps)
+        if len(path) < 3:
+            continue
+        bx, by = path[-1]
+        direction = np.array([x - bx, y - by], float)
+        length = np.linalg.norm(direction)
+        if length > 0:
+            found.append(((int(x), int(y)), (float(direction[0] / length), float(direction[1] / length))))
+    return found
+
+
+def _long_stroke_skeleton(ink: np.ndarray, min_extent: float) -> np.ndarray:
+    """The skeleton of the ink components at least ``min_extent`` long in x or y."""
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
+    long_enough = np.zeros(n, bool)
+    long_enough[1:] = np.maximum(stats[1:, cv2.CC_STAT_WIDTH], stats[1:, cv2.CC_STAT_HEIGHT]) >= min_extent
+    return skeletonize(long_enough[labels])
+
+
+_NEIGHBOURS = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dx, dy) != (0, 0)]
+
+
+def _walk_skeleton(skeleton: np.ndarray, start: tuple[int, int], steps: int) -> list[tuple[int, int]]:
+    """Follow the skeleton from an end point for up to ``steps`` pixels, never stepping back.
+
+    The last pixel reached gives the direction the stroke comes from.
+    """
+    path = [start]
+    previous = None
+    current = start
+    for _ in range(steps):
+        following = _next_skeleton_pixel(skeleton, current, previous, path)
+        if following is None:
+            break
+        previous, current = current, following
+        path.append(current)
+    return path
+
+
+def _next_skeleton_pixel(skeleton: np.ndarray, current, previous, path) -> tuple[int, int] | None:
+    """The first skeleton neighbour of ``current`` not visited yet."""
+    cx, cy = current
+    height, width = skeleton.shape
+    for dx, dy in _NEIGHBOURS:
+        px, py = cx + dx, cy + dy
+        if 0 <= px < width and 0 <= py < height and skeleton[py, px] and (px, py) != previous and (px, py) not in path:
+            return (px, py)
+    return None
+
+
+def bridge_gaps(ink: np.ndarray, sw: float, max_gap: float, min_extent: float) -> np.ndarray:
+    """Join pen lifts: connect pairs of stroke end points that point at each other, closest first."""
+    ends = stroke_endpoints(ink, sw, min_extent)
+    if len(ends) < 2:
+        return ink
+    points = np.array([e[0] for e in ends], float)
+    pairs = sorted(cKDTree(points).query_pairs(max_gap), key=lambda ij: np.linalg.norm(points[ij[0]] - points[ij[1]]))
+    used: set[int] = set()
+    bridged = ink.astype(np.uint8).copy()
+    thickness = max(1, int(round(sw)))
+    for i, j in pairs:
+        if i in used or j in used or not _facing(points[i], ends[i][1], points[j], ends[j][1]):
+            continue
+        cv2.line(bridged, ends[i][0], ends[j][0], 1, thickness)
+        used.update((i, j))
+    return bridged.astype(bool)
+
+
+def _facing(p: np.ndarray, p_direction, q: np.ndarray, q_direction) -> bool:
+    """True when the stroke ending at ``p`` points towards ``q`` and the one ending at ``q`` towards ``p``."""
+    v = q - p
+    distance = np.linalg.norm(v)
+    if distance < 1:
+        return False
+    v = v / distance
+    return np.dot(v, p_direction) >= FACING_MIN_COSINE and np.dot(-v, q_direction) >= FACING_MIN_COSINE

@@ -9,6 +9,7 @@ without a browser; :func:`build_benchmark_tab` wires them into Gradio.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import dataclass, replace
 import html
 import tempfile
 from pathlib import Path
@@ -32,6 +33,7 @@ from .transcription.bench import (
 from .transcription.consensus import ConsensusCascade, ConsensusResult, rank_engines
 from .transcription.corrections import load_manifest, save_correction
 from .transcription.metrics import cer, diff_html
+from .ui_components import Components
 
 Box = tuple[float, float, float, float]
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples" / "images"
@@ -39,6 +41,7 @@ EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples" / "images"
 
 # ----------------------------------------------------------------- page / segment
 def full_box(rgb: np.ndarray | None) -> Box:
+    """The box covering the whole image (all zeros when there is no image)."""
     if rgb is None:
         return (0, 0, 0, 0)
     h, w = rgb.shape[:2]
@@ -46,6 +49,11 @@ def full_box(rgb: np.ndarray | None) -> Box:
 
 
 def clean_box(rgb: np.ndarray | None, box) -> Box | None:
+    """``box`` as floats, ordered and clipped to the image; None when it is missing or under 2 px wide or tall.
+
+    The coordinates come from number fields the user may have left empty or half typed, so
+    anything that is not a number makes the whole box missing rather than an error.
+    """
     if rgb is None or box is None:
         return None
     try:
@@ -86,6 +94,7 @@ def segment(rgb: np.ndarray | None, box: Box | None, rotation: int = 0, pad: int
 
 
 def variant_gallery(seg_rgb: np.ndarray | None) -> list[tuple[np.ndarray, str]]:
+    """Every image variant of the segment (original, binarised, ...) with its name, for the gallery."""
     if seg_rgb is None:
         return []
     v = make_variants(np.ascontiguousarray(seg_rgb[:, :, ::-1]))
@@ -126,6 +135,7 @@ def detect_regions(rgb: np.ndarray | None, config_path: str | None = None) -> tu
 
 # ----------------------------------------------------------------- engines
 def engine_catalogue(config: AppConfig, custom_specs: str = "") -> list[dict[str, Any]]:
+    """Every configured engine (plus the extra VLM specs typed by the user), ranked local -> cloud."""
     specs = [s.strip() for s in (custom_specs or "").split(",") if s.strip()]
     return [e.info() for e in rank_engines(all_engines(config, extra_specs=specs))]
 
@@ -143,6 +153,7 @@ def engine_choices(infos: list[dict[str, Any]]) -> list[tuple[str, str]]:
 
 
 def unavailable_markdown(infos: list[dict[str, Any]]) -> str:
+    """A table of the engines that cannot run here, with how to enable each one."""
     rows = [i for i in infos if not i["available"]]
     if not rows:
         return "Every configured engine is available."
@@ -152,6 +163,7 @@ def unavailable_markdown(infos: list[dict[str, Any]]) -> str:
 
 
 def preset(infos: list[dict[str, Any]], which: str) -> list[str]:
+    """Engine ids for a preset button: "ready", "local" (ready and on this machine), "all" available, or none."""
     if which == "ready":
         return [i["id"] for i in infos if i["ready"]]
     if which == "local":
@@ -162,12 +174,14 @@ def preset(infos: list[dict[str, Any]], which: str) -> list[str]:
 
 
 def resolve(config: AppConfig, engine_ids: list[str], custom_specs: str = ""):
+    """The engines to run: the ticked ones plus one VLM engine per extra spec typed by the user."""
     specs = [s.strip() for s in (custom_specs or "").split(",") if s.strip()]
     wanted = list(engine_ids or []) + [f"vlm:{s}" for s in specs]
     return select_engines(config, wanted, extra_specs=specs)
 
 
 def consensus_params(min_agree=2, agreement=0.6, similarity=0.85, case_sensitive=True, allow_remote=True, per_engine=False) -> ConsensusConfig:
+    """The consensus settings from the tab's sliders and checkboxes, converted to their proper types."""
     return ConsensusConfig(
         min_agree=int(min_agree),
         agreement=float(agreement),
@@ -180,6 +194,10 @@ def consensus_params(min_agree=2, agreement=0.6, similarity=0.85, case_sensitive
 
 # ----------------------------------------------------------------- runs
 def compare(config: AppConfig, seg_rgb: np.ndarray, engine_ids: list[str], custom_specs: str, variants: list[str], reference: str, params: ConsensusConfig):
+    """Run every chosen engine on every image variant of the segment; score the readings and vote.
+
+    Returns ``(rows, consensus, selection)``; rows and consensus are empty when no engine can run.
+    """
     sel = resolve(config, engine_ids, custom_specs)
     if not sel.engines:
         return [], None, sel
@@ -190,6 +208,10 @@ def compare(config: AppConfig, seg_rgb: np.ndarray, engine_ids: list[str], custo
 
 
 def cascade(config: AppConfig, seg_rgb: np.ndarray, engine_ids: list[str], custom_specs: str, params: ConsensusConfig):
+    """Run the local-first consensus cascade on the segment.
+
+    Returns ``(result, selection, plan)``: the plan lists the engines in the order they would be asked.
+    """
     sel = resolve(config, engine_ids, custom_specs)
     if not sel.engines:
         return None, sel, []
@@ -198,6 +220,7 @@ def cascade(config: AppConfig, seg_rgb: np.ndarray, engine_ids: list[str], custo
 
 
 def rows_from_cascade(res: ConsensusResult, reference: str | None, params: ConsensusConfig) -> list[BenchRow]:
+    """The cascade's votes as benchmark rows, scored against the reference, for the shared table views."""
     rows = [
         BenchRow(v.engine_id, v.label, "vlm" if v.engine_id.startswith("vlm:") else "ocr", v.local, v.tier, v.weight, v.variant, v.text, v.confidence, v.crossed_out, v.seconds, v.error)
         for v in res.votes
@@ -207,79 +230,116 @@ def rows_from_cascade(res: ConsensusResult, reference: str | None, params: Conse
 
 # ----------------------------------------------------------------- presentation
 def table(rows: list[BenchRow], sort_by: str = "auto") -> list[list]:
+    """The rows as plain lists for the raw-table view, in the chosen order."""
     return [r.as_row() for r in sort_rows(rows, sort_by)]
 
 
 def summary_markdown(rows: list[BenchRow], cons: ConsensusResult | None, reference: str | None, sel=None) -> str:
+    """A few lines on a comparison: how many readings, the best one against the reference, the consensus."""
     if not rows:
-        msg = "No engine could run."
-        if sel is not None and (sel.unavailable or sel.unknown):
-            msg += " " + "; ".join(f"`{k}`: {v}" for k, v in sel.unavailable.items())
-            if sel.unknown:
-                msg += f"; unknown: {sel.unknown}"
-        return msg
+        return _nothing_ran(sel)
     ok = [r for r in rows if r.error is None]
     lines = [f"**{len(rows)} reading(s)** from {len({r.engine_id for r in rows})} engine(s), {len(rows) - len(ok)} failed."]
     if reference:
-        best = min((r for r in ok if r.cer is not None), key=lambda r: r.cer, default=None)
-        exact = [r for r in ok if r.exact]
-        if best is not None:
-            lines.append(f"Best against the reference: **{best.engine_id}** ({best.variant}) with CER {best.cer:.3f}" + (f"; {len(exact)} exact match(es)." if exact else "."))
+        lines += _best_reading(ok)
     if cons is not None and cons.status != "no_answer":
-        tag = "✅ consensus" if cons.status == "consensus" else "⚠️ best effort (engines disagree)"
-        lines.append(f"{tag}: **{html.escape(cons.text)}** — agreement {cons.agreement:.0%}, {cons.independent} independent engine(s).")
-        if reference:
-            lines.append(f"Consensus vs reference: CER {cer(reference, cons.text):.3f}")
+        lines += _consensus_lines(cons, reference)
     if sel is not None and sel.unavailable:
         lines.append("Skipped (not available): " + ", ".join(f"`{k}` ({v})" for k, v in sel.unavailable.items()))
     return "\n\n".join(lines)
+
+
+def _nothing_ran(sel) -> str:
+    """Why no engine could run: the unavailable ones with their reason, and any unknown ids."""
+    msg = "No engine could run."
+    if sel is not None and (sel.unavailable or sel.unknown):
+        msg += " " + "; ".join(f"`{k}`: {v}" for k, v in sel.unavailable.items())
+        if sel.unknown:
+            msg += f"; unknown: {sel.unknown}"
+    return msg
+
+
+def _best_reading(ok: list[BenchRow]) -> list[str]:
+    """The reading closest to the reference (lowest CER), and how many matched it exactly."""
+    best = min((r for r in ok if r.cer is not None), key=lambda r: r.cer, default=None)
+    if best is None:
+        return []
+    exact = [r for r in ok if r.exact]
+    return [f"Best against the reference: **{best.engine_id}** ({best.variant}) with CER {best.cer:.3f}" + (f"; {len(exact)} exact match(es)." if exact else ".")]
+
+
+def _consensus_lines(cons: ConsensusResult, reference: str | None) -> list[str]:
+    """The engines' consensus, how strongly they agree and, with a reference, its error rate."""
+    tag = "✅ consensus" if cons.status == "consensus" else "⚠️ best effort (engines disagree)"
+    lines = [f"{tag}: **{html.escape(cons.text)}** — agreement {cons.agreement:.0%}, {cons.independent} independent engine(s)."]
+    if reference:
+        lines.append(f"Consensus vs reference: CER {cer(reference, cons.text):.3f}")
+    return lines
+
+
+TH_STYLE = "padding:4px 8px;text-align:left;border-bottom:2px solid #ccc;white-space:nowrap"
+TD_STYLE = "padding:4px 8px;border-bottom:1px solid #eee;vertical-align:top"
+DIFF_COLUMNS = ["engine", "tier", "variant", "reading", "CER", "agree", "conf", "sec"]
 
 
 def diff_panel(rows: list[BenchRow], target: str, label: str, sort_by: str = "auto") -> str:
     """One table with every reading: diff-highlighted against the target, scores, status."""
     if not rows:
         return ""
-    th = "padding:4px 8px;text-align:left;border-bottom:2px solid #ccc;white-space:nowrap"
-    td = "padding:4px 8px;border-bottom:1px solid #eee;vertical-align:top"
     head = (
         f"<p style='margin:6px 0'>Readings compared with the <b>{html.escape(label)}</b> "
         f"<code style='font-size:15px'>{html.escape(target) or '(empty)'}</code> — "
         "<del style='background:#fdd;color:#a00'>missing</del> <ins style='background:#dfd;color:#060;text-decoration:none'>extra</ins>; "
         "green rows support the consensus.</p>"
     )
-    cols = ["engine", "tier", "variant", "reading", "CER", "agree", "conf", "sec"]
-    trs = []
-    for r in sort_rows(rows, sort_by):
-        if r.error:
-            body = f"<span style='color:#a00'>error: {html.escape(r.error)}</span>"
-        else:
-            body = diff_html(target, r.text) if target else (html.escape(r.text) or "<span style='color:#888'>(empty)</span>")
-        bg = "#eef8ee" if r.in_consensus else "transparent"
-
-        def num(v, nd=2):
-            return "" if v is None else f"{v:.{nd}f}"
-
-        where = "🖥" if r.local else "☁"
-        trs.append(
-            f"<tr style='background:{bg}'>"
-            f"<td style='{td};white-space:nowrap'><code>{html.escape(r.engine_id)}</code></td>"
-            f"<td style='{td};white-space:nowrap'>{where} {TIER_NAMES[r.tier]}</td>"
-            f"<td style='{td}'>{html.escape(r.variant)}</td>"
-            f"<td style='{td};font-family:monospace;font-size:15px'>{body}</td>"
-            f"<td style='{td}'>{num(r.cer, 3)}</td><td style='{td}'>{num(r.agreement)}</td>"
-            f"<td style='{td}'>{num(r.confidence)}</td><td style='{td}'>{num(r.seconds, 1)}</td></tr>"
-        )
-    header = "".join(f"<th style='{th}'>{c}</th>" for c in cols)
+    trs = [_diff_row(r, target) for r in sort_rows(rows, sort_by)]
+    header = "".join(f"<th style='{TH_STYLE}'>{c}</th>" for c in DIFF_COLUMNS)
     return head + f"<div style='overflow-x:auto'><table style='border-collapse:collapse;width:100%'><tr>{header}</tr>{''.join(trs)}</table></div>"
 
 
+def _diff_row(r: BenchRow, target: str) -> str:
+    """One reading as an HTML table row: green when it supports the consensus."""
+    td = TD_STYLE
+    bg = "#eef8ee" if r.in_consensus else "transparent"
+    where = "🖥" if r.local else "☁"
+    return (
+        f"<tr style='background:{bg}'>"
+        f"<td style='{td};white-space:nowrap'><code>{html.escape(r.engine_id)}</code></td>"
+        f"<td style='{td};white-space:nowrap'>{where} {TIER_NAMES[r.tier]}</td>"
+        f"<td style='{td}'>{html.escape(r.variant)}</td>"
+        f"<td style='{td};font-family:monospace;font-size:15px'>{_diff_body(r, target)}</td>"
+        f"<td style='{td}'>{_number(r.cer, 3)}</td><td style='{td}'>{_number(r.agreement)}</td>"
+        f"<td style='{td}'>{_number(r.confidence)}</td><td style='{td}'>{_number(r.seconds, 1)}</td></tr>"
+    )
+
+
+def _diff_body(r: BenchRow, target: str) -> str:
+    """The reading itself: its error, its differences from the target, or the plain text."""
+    if r.error:
+        return f"<span style='color:#a00'>error: {html.escape(r.error)}</span>"
+    if target:
+        return diff_html(target, r.text)
+    return html.escape(r.text) or "<span style='color:#888'>(empty)</span>"
+
+
+def _number(v: float | None, digits: int = 2) -> str:
+    """A score with a fixed number of decimals, or nothing when it is unknown."""
+    return "" if v is None else f"{v:.{digits}f}"
+
+
+CASCADE_STATUS = {"consensus": "✅ consensus", "best_effort": "⚠️ best effort", "no_answer": "❌ no answer"}
+MAX_CASCADE_READING_CHARS = 80
+
+
 def cascade_markdown(res: ConsensusResult | None, plan_lines: list[str], sel=None) -> str:
+    """The cascade's answer, its escalation plan (ticking the engines it asked) and one row per vote."""
     if res is None:
         extra = ""
         if sel is not None and sel.unavailable:
             extra = " " + "; ".join(f"`{k}`: {v}" for k, v in sel.unavailable.items())
         return "No engine could run." + extra
-    tag = {"consensus": "✅ consensus", "best_effort": "⚠️ best effort", "no_answer": "❌ no answer"}[res.status]
+    tag = CASCADE_STATUS[res.status]
+    asked = [v.engine_id for v in res.votes]
     out = [
         f"### Consensus cascade: {tag}",
         f"**{html.escape(res.text) or '(empty)'}** — agreement {res.agreement:.0%}, {res.independent} independent engine(s) agree; "
@@ -287,21 +347,28 @@ def cascade_markdown(res: ConsensusResult | None, plan_lines: list[str], sel=Non
         "",
         "Escalation plan (local first, then by size and price):",
         "",
-        *[f"{'✔' if any(e in ln for e in [v.engine_id for v in res.votes]) else '·'} {ln}" for ln in plan_lines],
+        *[f"{'✔' if any(e in ln for e in asked) else '·'} {ln}" for ln in plan_lines],
         "",
         "| step | engine | tier | reading | conf | agrees | s |",
         "|---|---|---|---|---|---|---|",
     ]
-    for i, v in enumerate(res.votes, 1):
-        reading = f"error: {v.error}" if v.error else (v.text or "(empty)")
-        conf = "" if v.confidence is None else f"{v.confidence:.2f}"
-        out.append(f"| {i} | `{v.engine_id}` | {TIER_NAMES[v.tier]} | {html.escape(reading)[:80]} | {conf} | {'✔' if v.agrees else ''} | {v.seconds:.2f} |")
+    out += [_vote_row(i, v) for i, v in enumerate(res.votes, 1)]
     if res.skipped:
         out += ["", "Not needed: " + ", ".join(f"`{s}`" for s in res.skipped)]
     return "\n".join(out)
 
 
+def _vote_row(step: int, v) -> str:
+    """One step of the cascade as a table row: the engine, its reading (or error) and whether it agrees."""
+    reading = f"error: {v.error}" if v.error else (v.text or "(empty)")
+    return (
+        f"| {step} | `{v.engine_id}` | {TIER_NAMES[v.tier]} | {html.escape(reading)[:MAX_CASCADE_READING_CHARS]} "
+        f"| {_number(v.confidence)} | {'✔' if v.agrees else ''} | {v.seconds:.2f} |"
+    )
+
+
 def export(rows: list[BenchRow], cons: ConsensusResult | None, casc: ConsensusResult | None, reference: str | None, box) -> list[str]:
+    """Write the readings as JSON (with the votes and the segment's box) and CSV; returns both paths."""
     d = Path(tempfile.mkdtemp(prefix="drawid_bench_"))
     (d / "transcriptions.json").write_text(rows_to_json(rows, cons, casc, reference, list(box) if box else None), encoding="utf-8")
     (d / "transcriptions.csv").write_text(rows_to_csv(rows), encoding="utf-8")
@@ -324,12 +391,14 @@ def load_synthetic_sample(dataset_dir: str, split: str = "val", index: int = 0) 
 
 
 def list_examples() -> list[str]:
+    """The example pages shipped with the project (file names)."""
     if not EXAMPLES_DIR.is_dir():
         return []
     return sorted(p.name for p in EXAMPLES_DIR.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"})
 
 
 def load_example(name: str) -> np.ndarray | None:
+    """An example page as RGB, read like any upload (EXIF rotation applied)."""
     if not name:
         return None
     from .vision.image_utils import load_image
@@ -338,10 +407,82 @@ def load_example(name: str) -> np.ndarray | None:
 
 
 # ----------------------------------------------------------------- gradio wiring
-def _selection(img: np.ndarray, bx, by, ex, ey, rotation, pad) -> tuple[Box, np.ndarray]:
-    """The selected box (whole image when unset) and its upright, padded crop."""
-    box = clean_box(img, (bx, by, ex, ey)) or full_box(img)
-    return box, segment(img, box, rotation, pad)
+INTRO = (
+    "### Transcription benchmark\n"
+    "Select a segment of a page, transcribe it with every engine you tick (VLMs, local OCR, image variants), "
+    "check the readings against a reference and compare them all here. "
+    "**Consensus cascade** runs the engines from local/small to cloud/expensive and stops as soon as they agree."
+)
+DEFAULT_PAD = 4
+SEGMENT_INPUTS = ("orig", "x0", "y0", "x1", "y1", "rot", "pad")
+CONSENSUS_INPUTS = ("min_agree", "agreement", "simil", "case_cb", "remote_cb", "per_engine_cb")
+COORDS = ("x0", "y0", "x1", "y1")
+PAGE_VIEWS = ("page", "seg_view", "gal")
+RESULT_VIEWS = ("result_table", "summary", "diff_view", "rows_state", "files")
+
+
+@dataclass
+class _Segment:
+    """The page and the part of it the user selected: the box's corners, the turn and the padding.
+
+    The corners are the raw values of the four number fields, so they may be missing or
+    reversed; :attr:`box` cleans them up.
+    """
+
+    image: np.ndarray | None
+    x0: float | None = None
+    y0: float | None = None
+    x1: float | None = None
+    y1: float | None = None
+    rotation: int = 0
+    pad: int = DEFAULT_PAD
+
+    @property
+    def box(self) -> Box | None:
+        """The selected box, ordered and clipped to the page; None when nothing usable is selected."""
+        return clean_box(self.image, (self.x0, self.y0, self.x1, self.y1))
+
+    @property
+    def corners(self) -> tuple:
+        """The four corner fields, in the order the number boxes show them."""
+        return self.x0, self.y0, self.x1, self.y1
+
+    def crop(self) -> tuple[Box, np.ndarray]:
+        """The selected box (whole image when unset) and its upright, padded crop."""
+        box = self.box or full_box(self.image)
+        return box, segment(self.image, box, self.rotation, self.pad)
+
+    def view(self, regions: dict | None, points: list | None = None) -> tuple:
+        """The page with the selection drawn on it, the selected crop and its image variants."""
+        box = self.box
+        pending = points[0] if points and len(points) == 1 else None
+        crop = segment(self.image, box, self.rotation, self.pad) if self.image is not None else None
+        return render_page(self.image, box, regions, pending), crop, variant_gallery(crop)
+
+
+class _Form:
+    """One event's input values, read by component name instead of by position.
+
+    Gradio passes the values of a *set* of input components as one dict keyed by component;
+    this looks them up through the tab's component bag, so a handler can ask for
+    ``form["reference"]`` or ``form.segment()`` instead of taking nineteen arguments.
+    """
+
+    def __init__(self, ui: Components, values: dict):
+        """Keep the tab's components and the values Gradio sent."""
+        self._ui, self._values = ui, values
+
+    def __getitem__(self, name: str):
+        """The value of the component called ``name`` (None when it was not an input of this event)."""
+        return self._values.get(getattr(self._ui, name))
+
+    def segment(self) -> _Segment:
+        """The page and the selection made on it."""
+        return _Segment(*(self[n] for n in SEGMENT_INPUTS))
+
+    def consensus(self) -> ConsensusConfig:
+        """The consensus settings chosen in the tab."""
+        return consensus_params(*(self[n] for n in CONSENSUS_INPUTS))
 
 
 @contextmanager
@@ -359,53 +500,224 @@ def _tracking(bar, label: str, total: int | None):
 
 
 def _preset_of(which: str):
+    """The handler of one preset button: tick the engines of that preset."""
     return lambda infos: preset(infos, which)
 
 
+def _compared_with(reference: str | None, answer: str, answer_label: str) -> tuple[str, str]:
+    """What the readings are diffed against: the reference when typed, else the engines' own answer."""
+    return (reference, "reference") if reference else (answer, answer_label)
+
+
+def _rows_state(rows: list[BenchRow]) -> list[dict]:
+    """The rows as plain dicts, kept in the tab's state for re-scoring and saving corrections."""
+    return [r.__dict__ for r in rows]
+
+
+def build_benchmark_tab(gr, config_path: str | None = None) -> None:
+    """Create the Benchmark tab inside the current ``gr.Blocks`` context."""
+    base_cfg = load_config(config_path)
+    infos = engine_catalogue(base_cfg)
+    with gr.Tab("Benchmark"):
+        gr.Markdown(INTRO)
+        ui = Components(orig=gr.State(None), points=gr.State([]), regions=gr.State({}), rows_state=gr.State([]), infos=gr.State(infos), last=gr.State({}))
+        with gr.Row():
+            with gr.Column(scale=1, min_width=360):
+                _source_inputs(gr, ui)
+                _segment_inputs(gr, ui)
+                _engine_inputs(gr, ui, infos)
+                _reference_inputs(gr, ui, base_cfg.consensus)
+                _run_buttons(gr, ui)
+            with gr.Column(scale=2):
+                _bench_views(gr, ui)
+        BenchCallbacks(gr, config_path, ui).connect()
+
+
+def _source_inputs(gr, ui: Components) -> None:
+    """Step 1: the page, from an upload, an example or a synthetic sample with known text."""
+    ui.src = gr.Image(type="numpy", label="1. Page or segment image", sources=["upload", "clipboard"], height=220)
+    ui.example = gr.Dropdown(list_examples(), value=None, label="…or an example page")
+    with gr.Accordion("…or a synthetic sample with known text", open=False):
+        ui.ds_dir = gr.Textbox(value="data/synth", label="dataset folder (from `drawid synth`)")
+        with gr.Row():
+            ui.ds_split = gr.Radio(["val", "train"], value="val", label="split")
+            ui.ds_index = gr.Number(value=0, precision=0, label="sample #", minimum=0)
+        ui.ds_btn = gr.Button("Load sample")
+        ui.ds_msg = gr.Markdown()
+
+
+def _segment_inputs(gr, ui: Components) -> None:
+    """Step 2: the segment, as corners, a turn and padding, or a detected text region."""
+    gr.Markdown("**2. Segment** — click two corners on the page (right), pick a detected region, or type coordinates.")
+    with gr.Row():
+        for name in COORDS:
+            setattr(ui, name, gr.Number(label=name, precision=0, min_width=60))
+    with gr.Row():
+        ui.rot = gr.Radio([0, 90, 180, 270], value=0, label="rotate segment (clockwise)")
+        ui.pad = gr.Slider(0, 40, value=DEFAULT_PAD, step=1, label="padding (px)")
+    with gr.Row():
+        ui.whole_btn = gr.Button("Whole image", size="sm")
+        ui.detect_btn = gr.Button("Detect text regions", size="sm")
+    ui.region_dd = gr.Dropdown([], label="detected text regions", allow_custom_value=False)
+
+
+def _engine_inputs(gr, ui: Components, infos: list[dict[str, Any]]) -> None:
+    """Step 3: the engines to run, the preset buttons, extra VLM specs and the image variants."""
+    gr.Markdown("**3. Engines** — ordered local → cloud, small → large. ✓ ready · ↓ downloads weights on first use")
+    ui.engines_cb = gr.CheckboxGroup(engine_choices(infos), value=preset(infos, "ready"), label="engines")
+    with gr.Accordion("Engines not available here (how to enable them)", open=False):
+        ui.unavail_md = gr.Markdown(unavailable_markdown(infos))
+    with gr.Row():
+        ui.b_ready = gr.Button("ready", size="sm")
+        ui.b_local = gr.Button("local only", size="sm")
+        ui.b_all = gr.Button("everything available", size="sm")
+        ui.b_none = gr.Button("none", size="sm")
+        ui.b_refresh = gr.Button("↻ refresh", size="sm")
+    ui.custom = gr.Textbox(label="extra VLMs (specs, comma separated)", placeholder="ollama:minicpm-v, openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1")
+    ui.variants_cb = gr.CheckboxGroup(list(VARIANTS), value=["original"], label="image variants (every engine runs on each)")
+
+
+def _reference_inputs(gr, ui: Components, consensus: ConsensusConfig) -> None:
+    """Step 4: the reference text, and the consensus settings (starting from the config's)."""
+    ui.reference = gr.Textbox(label="4. Reference transcription (optional ground truth)", placeholder="what is really written")
+    with gr.Accordion("Consensus settings", open=False):
+        ui.min_agree = gr.Slider(1, 4, value=consensus.min_agree, step=1, label="independent engines that must agree")
+        ui.agreement = gr.Slider(0.3, 1.0, value=consensus.agreement, step=0.05, label="weighted agreement needed")
+        ui.simil = gr.Slider(0.5, 1.0, value=consensus.similarity, step=0.01, label="similarity for two readings to agree")
+        ui.case_cb = gr.Checkbox(value=consensus.case_sensitive, label="case sensitive")
+        ui.remote_cb = gr.Checkbox(value=consensus.allow_remote, label="allow escalation to cloud models")
+        ui.per_engine_cb = gr.Checkbox(value=consensus.per_engine, label="escalate one engine at a time")
+
+
+def _run_buttons(gr, ui: Components) -> None:
+    """The run buttons, the sort order, re-scoring and saving the reference as a correction."""
+    with gr.Row():
+        ui.run_all = gr.Button("Compare all selected engines", variant="primary")
+        ui.run_casc = gr.Button("Consensus cascade (local → cloud)", variant="secondary")
+    with gr.Row():
+        ui.sort_dd = gr.Dropdown(["auto", "cer", "agreement", "engine"], value="auto", label="sort by", scale=1)
+        ui.rescore_btn = gr.Button("Re-score with reference", scale=1)
+    with gr.Row():
+        ui.corr_dir = gr.Textbox(value="data/corrections", label="corrections folder", scale=2)
+        ui.save_btn = gr.Button("Save as correction", scale=1)
+    ui.corr_msg = gr.Markdown("The reference becomes ground truth for fine-tuning local readers (`drawid ocr-dataset`, `finetune-tesseract`, `finetune-ocr`).")
+
+
+def _bench_views(gr, ui: Components) -> None:
+    """The right column: the clickable page, the segment and its variants, and the results."""
+    ui.page = gr.Image(label="Page — click two corners to select the segment", interactive=False, height=460)
+    with gr.Row():
+        ui.seg_view = gr.Image(label="Selected segment", interactive=False, height=170)
+        ui.gal = gr.Gallery(label="Image variants", columns=3, height=170, object_fit="contain")
+    ui.summary = gr.Markdown()
+    ui.diff_view = gr.HTML()
+    ui.casc_md = gr.Markdown()
+    with gr.Accordion("Raw table (copy / sort)", open=False):
+        ui.result_table = gr.Dataframe(headers=COLUMNS, value=[], interactive=False, wrap=True, label="All readings")
+    ui.files = gr.File(label="Download results", file_count="multiple")
+
+
 class BenchCallbacks:
-    """Event handlers of the Benchmark tab; thin wrappers around the functions above."""
+    """Event handlers of the Benchmark tab; thin wrappers around the functions above.
 
-    def __init__(self, gr, config_path: str | None = None):
-        self.gr = gr
-        self.config_path = config_path
-        # postponed annotations hide the event type from gradio, which injects it by annotation
-        type(self).on_click.__annotations__["evt"] = gr.SelectData
+    Handlers with many inputs receive them as a :class:`_Form` (see :meth:`_inputs`); those
+    with one to four inputs take them as plain arguments.
+    """
 
-    def _view(self, img, bx, by, ex, ey, r, p, regs, pts=None):
-        box = clean_box(img, (bx, by, ex, ey))
-        pending = pts[0] if pts and len(pts) == 1 else None
-        seg = segment(img, box, r, p) if img is not None else None
-        return render_page(img, box, regs, pending), seg, variant_gallery(seg)
+    def __init__(self, gr, config_path: str | None, ui: Components):
+        """Keep Gradio, the config path (re-read on every run) and the tab's components."""
+        self.gr, self.config_path, self.ui = gr, config_path, ui
 
+    def connect(self) -> None:
+        """Wire every event of the tab to its handler."""
+        ui = self.ui
+        coords, views, results = ui.pick(*COORDS), ui.pick(*PAGE_VIEWS), ui.pick(*RESULT_VIEWS)
+        ui.src.change(self.on_image, [ui.src], [ui.orig, ui.points, ui.regions, ui.region_dd, *coords, ui.rot, *views])
+        ui.example.change(self.on_example, [ui.example], [ui.src])
+        ui.ds_btn.click(self.on_sample, [ui.ds_dir, ui.ds_split, ui.ds_index], [ui.src, ui.reference, ui.ds_msg])
+        ui.page.select(self._click_handler(), self._inputs(*SEGMENT_INPUTS, "points", "regions"), [ui.points, *coords, *views])
+        on_box, box_inputs = self._form_handler(self.on_box), self._inputs(*SEGMENT_INPUTS, "regions")
+        for comp in (*coords, ui.rot):
+            comp.input(on_box, box_inputs, views)
+        ui.pad.release(on_box, box_inputs, views)
+        ui.whole_btn.click(self._form_handler(self.on_whole), self._inputs("orig", "rot", "pad", "regions"), [*coords, *views])
+        ui.detect_btn.click(self.on_detect, [ui.orig], [ui.regions, ui.region_dd, ui.page, ui.summary])
+        ui.region_dd.input(self.on_region, [ui.region_dd, ui.orig, ui.regions, ui.pad], [*coords, ui.rot, *views])
+        for button, which in ((ui.b_ready, "ready"), (ui.b_local, "local"), (ui.b_all, "all"), (ui.b_none, "none")):
+            button.click(_preset_of(which), [ui.infos], [ui.engines_cb])
+        ui.b_refresh.click(self.on_refresh, [ui.custom], [ui.infos, ui.engines_cb, ui.unavail_md])
+        run_inputs = (*SEGMENT_INPUTS, "engines_cb", "custom", "reference", *CONSENSUS_INPUTS, "sort_dd")
+        ui.run_all.click(self._progress_handler(self.on_compare), self._inputs(*run_inputs, "variants_cb"), [*results, ui.last], show_progress_on=[ui.page])
+        ui.run_casc.click(self._progress_handler(self.on_cascade), self._inputs(*run_inputs), [ui.casc_md, *results], show_progress_on=[ui.page])
+        ui.save_btn.click(self._form_handler(self.on_save), self._inputs(*SEGMENT_INPUTS, "reference", "corr_dir", "rows_state"), [ui.corr_msg])
+        on_rescore, rescore_inputs = self._form_handler(self.on_rescore), self._inputs("rows_state", "reference", *CONSENSUS_INPUTS, "sort_dd", "last")
+        ui.rescore_btn.click(on_rescore, rescore_inputs, results)
+        ui.sort_dd.input(on_rescore, rescore_inputs, results)
+
+    # ------------------------------------------------------------ Gradio-specific wrappers
+    def _inputs(self, *names: str) -> set:
+        """The named components as a set: Gradio then passes their values as one dict."""
+        return set(self.ui.pick(*names))
+
+    def _form_handler(self, method):
+        """A handler that receives the inputs' dict and passes ``method`` a :class:`_Form`."""
+        def handler(values):
+            return method(_Form(self.ui, values))
+
+        return handler
+
+    def _progress_handler(self, method):
+        """Like :meth:`_form_handler`, with a progress bar (Gradio fills a ``gr.Progress()`` default)."""
+        def handler(values, progress=self.gr.Progress()):
+            return method(_Form(self.ui, values), progress)
+
+        return handler
+
+    def _click_handler(self):
+        """``on_click`` with the click position: Gradio passes it to an argument annotated ``SelectData``."""
+        def handler(values, evt):
+            return self.on_click(_Form(self.ui, values), evt)
+
+        handler.__annotations__["evt"] = self.gr.SelectData
+        return handler
+
+    # ------------------------------------------------------------ the page and the segment
     def on_image(self, img):
-        b = full_box(img)
-        page_img, seg, g = self._view(img, *b, 0, 4, {})
-        return img, [], {}, self.gr.update(choices=[], value=None), *b, 0, page_img, seg, g
+        """A new page: forget the old selection and regions, select the whole page."""
+        whole = _Segment(img, *full_box(img))
+        return img, [], {}, self.gr.update(choices=[], value=None), *whole.corners, 0, *whole.view({})
 
     def on_example(self, name):
+        """An example page was picked: load it as if it had been uploaded."""
         return load_example(name) if name else self.gr.update()
 
     def on_sample(self, d, split, idx):
+        """Load a synthetic sample and put its true text in the reference box."""
         img, ref, msg = load_synthetic_sample(d, split, idx)
         return (img if img is not None else self.gr.update()), ref, msg
 
-    def on_click(self, img, pts, bx, by, ex, ey, r, p, regs, evt):
-        if img is None or evt is None or evt.index is None:
-            return pts, bx, by, ex, ey, self.gr.update(), self.gr.update(), self.gr.update()
-        pts, box = click(img, pts, (evt.index[0], evt.index[1]))
+    def on_click(self, form: _Form, evt):
+        """A click on the page: the first or second corner of the selection (a third starts again)."""
+        seg, pts = form.segment(), form["points"]
+        if seg.image is None or evt is None or evt.index is None:
+            return pts, *seg.corners, self.gr.update(), self.gr.update(), self.gr.update()
+        pts, box = click(seg.image, pts, (evt.index[0], evt.index[1]))
         if box is not None:
-            bx, by, ex, ey = box
-        page_img, seg, g = self._view(img, bx, by, ex, ey, r, p, regs, pts)
-        return pts, bx, by, ex, ey, page_img, seg, g
+            seg = replace(seg, x0=box[0], y0=box[1], x1=box[2], y1=box[3])
+        return pts, *seg.corners, *seg.view(form["regions"], pts)
 
-    def on_box(self, img, bx, by, ex, ey, r, p, regs):
-        return self._view(img, bx, by, ex, ey, r, p, regs)
+    def on_box(self, form: _Form):
+        """A corner, the turn or the padding was edited: redraw the selection."""
+        return form.segment().view(form["regions"])
 
-    def on_whole(self, img, r, p, regs):
-        b = full_box(img)
-        return (*b, *self._view(img, *b, r, p, regs))
+    def on_whole(self, form: _Form):
+        """Select the whole page."""
+        seg = form.segment()
+        whole = replace(seg, **dict(zip(COORDS, full_box(seg.image))))
+        return (*whole.corners, *whole.view(form["regions"]))
 
     def on_detect(self, img):
+        """Find the text regions with the classical pipeline and offer them in the list."""
         if img is None:
             return {}, self.gr.update(choices=[], value=None), self.gr.update(), "Upload an image first."
         regs, rotation = detect_regions(img, self.config_path)
@@ -413,203 +725,85 @@ class BenchCallbacks:
         return regs, self.gr.update(choices=list(regs), value=None), render_page(img, None, regs), msg
 
     def on_region(self, label, img, regs, p):
+        """A detected region was picked: select its box, turned the way the page was."""
         if not label or label not in (regs or {}):
             return (self.gr.update(),) * 8
         r = regs[label]
-        bx, by, ex, ey = r["box"]
-        page_img, seg, g = self._view(img, bx, by, ex, ey, r["rotation"], p, regs)
-        return bx, by, ex, ey, r["rotation"], page_img, seg, g
+        seg = _Segment(img, *r["box"], r["rotation"], p)
+        return *seg.corners, r["rotation"], *seg.view(regs)
 
+    # ------------------------------------------------------------ the engines
     def on_refresh(self, spec):
+        """Look again at which engines are available; tick the ready ones and the extra VLMs typed."""
         cfg = load_config(self.config_path)
         inf = engine_catalogue(cfg, spec)
-        extra = [i["id"] for i in inf if i["id"].startswith("vlm:") and i["available"] and i["id"][4:] in [s.strip() for s in (spec or "").split(",")]]
+        typed = [s.strip() for s in (spec or "").split(",")]
+        extra = [i["id"] for i in inf if i["id"].startswith("vlm:") and i["available"] and i["id"][4:] in typed]
         return inf, self.gr.update(choices=engine_choices(inf), value=preset(inf, "ready") + extra), unavailable_markdown(inf)
 
-    def on_compare(self, img, bx, by, ex, ey, r, p, eng, spec, vars_, ref, ma, ag, si, cs, rem, pe, sort_by, progress=None):
-        if img is None:
+    # ------------------------------------------------------------ the runs
+    def on_compare(self, form: _Form, progress=None):
+        """Run every ticked engine on the segment and show the readings, the vote and the diffs."""
+        seg = form.segment()
+        if seg.image is None:
             return [], "Upload an image first.", "", [], None, {}
-        box, seg = _selection(img, bx, by, ex, ey, r, p)
-        params = consensus_params(ma, ag, si, cs, rem, pe)
-        cfg = load_config(self.config_path)
-        with _tracking(progress, "Comparing engines", len(eng or []) * max(1, len(vars_ or []))):
-            rows, cons, sel = compare(cfg, seg, eng, spec, vars_, ref, params)
-        target, label = (ref, "reference") if ref else ((cons.text if cons else "") or "", "consensus")
-        st = {"box": box, "consensus": cons.to_dict() if cons else None}
+        box, crop = seg.crop()
+        params, ref, sort_by = form.consensus(), form["reference"], form["sort_dd"]
+        engines, variants = form["engines_cb"], form["variants_cb"]
+        with _tracking(progress, "Comparing engines", len(engines or []) * max(1, len(variants or []))):
+            rows, cons, sel = compare(load_config(self.config_path), crop, engines, form["custom"], variants, ref, params)
+        target, label = _compared_with(ref, (cons.text if cons else "") or "", "consensus")
         return (
             table(rows, sort_by),
             summary_markdown(rows, cons, ref, sel),
             diff_panel(rows, target, label, sort_by),
-            [r_.__dict__ for r_ in rows],
+            _rows_state(rows),
             export(rows, cons, None, ref, box) if rows else None,
-            st,
+            {"box": box, "consensus": cons.to_dict() if cons else None},
         )
 
-    def on_cascade(self, img, bx, by, ex, ey, r, p, eng, spec, ref, ma, ag, si, cs, rem, pe, sort_by, progress=None):
-        if img is None:
+    def on_cascade(self, form: _Form, progress=None):
+        """Run the local-first cascade on the segment and show its answer and the votes it took."""
+        seg = form.segment()
+        if seg.image is None:
             return "Upload an image first.", [], "", "", [], None
-        box, seg = _selection(img, bx, by, ex, ey, r, p)
-        params = consensus_params(ma, ag, si, cs, rem, pe)
-        cfg = load_config(self.config_path)
-        with _tracking(progress, "Consensus cascade", len(eng or [])):
-            res, sel, plan_lines = cascade(cfg, seg, eng, spec, params)
+        box, crop = seg.crop()
+        params, ref, sort_by, engines = form.consensus(), form["reference"], form["sort_dd"], form["engines_cb"]
+        with _tracking(progress, "Consensus cascade", len(engines or [])):
+            res, sel, plan_lines = cascade(load_config(self.config_path), crop, engines, form["custom"], params)
         if res is None:
             return cascade_markdown(None, [], sel), [], "", "", [], None
         rows = rows_from_cascade(res, ref, params)
-        target, label = (ref, "reference") if ref else (res.text, "cascade answer")
+        target, label = _compared_with(ref, res.text, "cascade answer")
         return (
             cascade_markdown(res, plan_lines, sel),
             table(rows, sort_by),
             summary_markdown(rows, res, ref, sel),
             diff_panel(rows, target, label, sort_by),
-            [r_.__dict__ for r_ in rows],
+            _rows_state(rows),
             export(rows, None, res, ref, box),
         )
 
-    def on_rescore(self, rows_d, ref, ma, ag, si, cs, rem, pe, sort_by, st):
-        rows = [BenchRow(**d) for d in (rows_d or [])]
+    def on_rescore(self, form: _Form):
+        """Score the last readings again (new reference, settings or sort order) without re-running engines."""
+        rows = [BenchRow(**d) for d in (form["rows_state"] or [])]
         if not rows:
-            return [], "Run a comparison first.", "", rows_d, None
-        params = consensus_params(ma, ag, si, cs, rem, pe)
+            return [], "Run a comparison first.", "", form["rows_state"], None
+        params, ref, sort_by = form.consensus(), form["reference"], form["sort_dd"]
         rows = score_rows(rows, ref or None, params.case_sensitive, params)
         cons = consensus_of_rows(rows, params)
-        target, label = (ref, "reference") if ref else (cons.text, "consensus")
-        box = (st or {}).get("box")
-        return table(rows, sort_by), summary_markdown(rows, cons, ref), diff_panel(rows, target, label, sort_by), [r_.__dict__ for r_ in rows], export(rows, cons, None, ref, box)
+        target, label = _compared_with(ref, cons.text, "consensus")
+        box = (form["last"] or {}).get("box")
+        return table(rows, sort_by), summary_markdown(rows, cons, ref), diff_panel(rows, target, label, sort_by), _rows_state(rows), export(rows, cons, None, ref, box)
 
-    def on_save(self, img, bx, by, ex, ey, r, p, ref, folder, rows_d):
-        if img is None or not (ref or "").strip():
+    def on_save(self, form: _Form):
+        """Save the segment with the reference as a correction, for fine-tuning the local readers."""
+        seg, ref, folder = form.segment(), form["reference"], form["corr_dir"]
+        if seg.image is None or not (ref or "").strip():
             return "Select a segment and type the correct text in the reference box first."
-        box, seg = _selection(img, bx, by, ex, ey, r, p)
-        readings = {d["engine_id"]: d["text"] for d in (rows_d or []) if not d.get("error")}
-        rec = save_correction(folder or "data/corrections", np.ascontiguousarray(seg[:, :, ::-1]), ref, {"box": [round(v, 1) for v in box], "rotation": int(r or 0), "engine_readings": readings})
+        box, crop = seg.crop()
+        readings = {d["engine_id"]: d["text"] for d in (form["rows_state"] or []) if not d.get("error")}
+        meta = {"box": [round(v, 1) for v in box], "rotation": int(seg.rotation or 0), "engine_readings": readings}
+        rec = save_correction(folder or "data/corrections", np.ascontiguousarray(crop[:, :, ::-1]), ref, meta)
         n = len(load_manifest(folder or "data/corrections"))
         return f"Saved `{rec['file']}` = **{html.escape(rec['text'])}** — {n} correction(s) in `{folder}`."
-
-
-def build_benchmark_tab(gr, config_path: str | None = None) -> None:
-    """Create the Benchmark tab inside the current ``gr.Blocks`` context."""
-    base_cfg = load_config(config_path)
-    infos0 = engine_catalogue(base_cfg)
-
-    with gr.Tab("Benchmark"):
-        gr.Markdown(
-            "### Transcription benchmark\n"
-            "Select a segment of a page, transcribe it with every engine you tick (VLMs, local OCR, image variants), "
-            "check the readings against a reference and compare them all here. "
-            "**Consensus cascade** runs the engines from local/small to cloud/expensive and stops as soon as they agree."
-        )
-        orig = gr.State(None)
-        points = gr.State([])
-        regions = gr.State({})
-        rows_state = gr.State([])
-        infos = gr.State(infos0)
-        last = gr.State({})
-        with gr.Row():
-            with gr.Column(scale=1, min_width=360):
-                src = gr.Image(type="numpy", label="1. Page or segment image", sources=["upload", "clipboard"], height=220)
-                example = gr.Dropdown(list_examples(), value=None, label="…or an example page")
-                with gr.Accordion("…or a synthetic sample with known text", open=False):
-                    ds_dir = gr.Textbox(value="data/synth", label="dataset folder (from `drawid synth`)")
-                    with gr.Row():
-                        ds_split = gr.Radio(["val", "train"], value="val", label="split")
-                        ds_index = gr.Number(value=0, precision=0, label="sample #", minimum=0)
-                    ds_btn = gr.Button("Load sample")
-                    ds_msg = gr.Markdown()
-                gr.Markdown("**2. Segment** — click two corners on the page (right), pick a detected region, or type coordinates.")
-                with gr.Row():
-                    x0 = gr.Number(label="x0", precision=0, min_width=60)
-                    y0 = gr.Number(label="y0", precision=0, min_width=60)
-                    x1 = gr.Number(label="x1", precision=0, min_width=60)
-                    y1 = gr.Number(label="y1", precision=0, min_width=60)
-                with gr.Row():
-                    rot = gr.Radio([0, 90, 180, 270], value=0, label="rotate segment (clockwise)")
-                    pad = gr.Slider(0, 40, value=4, step=1, label="padding (px)")
-                with gr.Row():
-                    whole_btn = gr.Button("Whole image", size="sm")
-                    detect_btn = gr.Button("Detect text regions", size="sm")
-                region_dd = gr.Dropdown([], label="detected text regions", allow_custom_value=False)
-                gr.Markdown("**3. Engines** — ordered local → cloud, small → large. ✓ ready · ↓ downloads weights on first use")
-                engines_cb = gr.CheckboxGroup(engine_choices(infos0), value=preset(infos0, "ready"), label="engines")
-                with gr.Accordion("Engines not available here (how to enable them)", open=False):
-                    unavail_md = gr.Markdown(unavailable_markdown(infos0))
-                with gr.Row():
-                    b_ready = gr.Button("ready", size="sm")
-                    b_local = gr.Button("local only", size="sm")
-                    b_all = gr.Button("everything available", size="sm")
-                    b_none = gr.Button("none", size="sm")
-                    b_refresh = gr.Button("↻ refresh", size="sm")
-                custom = gr.Textbox(label="extra VLMs (specs, comma separated)", placeholder="ollama:minicpm-v, openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1")
-                variants_cb = gr.CheckboxGroup(list(VARIANTS), value=["original"], label="image variants (every engine runs on each)")
-                reference = gr.Textbox(label="4. Reference transcription (optional ground truth)", placeholder="what is really written")
-                with gr.Accordion("Consensus settings", open=False):
-                    min_agree = gr.Slider(1, 4, value=base_cfg.consensus.min_agree, step=1, label="independent engines that must agree")
-                    agreement = gr.Slider(0.3, 1.0, value=base_cfg.consensus.agreement, step=0.05, label="weighted agreement needed")
-                    simil = gr.Slider(0.5, 1.0, value=base_cfg.consensus.similarity, step=0.01, label="similarity for two readings to agree")
-                    case_cb = gr.Checkbox(value=base_cfg.consensus.case_sensitive, label="case sensitive")
-                    remote_cb = gr.Checkbox(value=base_cfg.consensus.allow_remote, label="allow escalation to cloud models")
-                    per_engine_cb = gr.Checkbox(value=base_cfg.consensus.per_engine, label="escalate one engine at a time")
-                with gr.Row():
-                    run_all = gr.Button("Compare all selected engines", variant="primary")
-                    run_casc = gr.Button("Consensus cascade (local → cloud)", variant="secondary")
-                with gr.Row():
-                    sort_dd = gr.Dropdown(["auto", "cer", "agreement", "engine"], value="auto", label="sort by", scale=1)
-                    rescore_btn = gr.Button("Re-score with reference", scale=1)
-                with gr.Row():
-                    corr_dir = gr.Textbox(value="data/corrections", label="corrections folder", scale=2)
-                    save_btn = gr.Button("Save as correction", scale=1)
-                corr_msg = gr.Markdown("The reference becomes ground truth for fine-tuning local readers (`drawid ocr-dataset`, `finetune-tesseract`, `finetune-ocr`).")
-            with gr.Column(scale=2):
-                page = gr.Image(label="Page — click two corners to select the segment", interactive=False, height=460)
-                with gr.Row():
-                    seg_view = gr.Image(label="Selected segment", interactive=False, height=170)
-                    gal = gr.Gallery(label="Image variants", columns=3, height=170, object_fit="contain")
-                summary = gr.Markdown()
-                diff_view = gr.HTML()
-                casc_md = gr.Markdown()
-                with gr.Accordion("Raw table (copy / sort)", open=False):
-                    result_table = gr.Dataframe(headers=COLUMNS, value=[], interactive=False, wrap=True, label="All readings")
-                files = gr.File(label="Download results", file_count="multiple")
-
-        cb = BenchCallbacks(gr, config_path)
-
-        coords = [x0, y0, x1, y1]
-        views = [page, seg_view, gal]
-        src.change(cb.on_image, [src], [orig, points, regions, region_dd, *coords, rot, page, seg_view, gal])
-        example.change(cb.on_example, [example], [src])
-        ds_btn.click(cb.on_sample, [ds_dir, ds_split, ds_index], [src, reference, ds_msg])
-        page.select(cb.on_click, [orig, points, *coords, rot, pad, regions], [points, *coords, *views])
-        for comp in coords:
-            comp.input(cb.on_box, [orig, *coords, rot, pad, regions], views)
-        rot.input(cb.on_box, [orig, *coords, rot, pad, regions], views)
-        pad.release(cb.on_box, [orig, *coords, rot, pad, regions], views)
-        whole_btn.click(cb.on_whole, [orig, rot, pad, regions], [*coords, *views])
-        detect_btn.click(cb.on_detect, [orig], [regions, region_dd, page, summary])
-        region_dd.input(cb.on_region, [region_dd, orig, regions, pad], [*coords, rot, *views])
-        for btn, which in ((b_ready, "ready"), (b_local, "local"), (b_all, "all"), (b_none, "none")):
-            btn.click(_preset_of(which), [infos], [engines_cb])
-        b_refresh.click(cb.on_refresh, [custom], [infos, engines_cb, unavail_md])
-        settings = [min_agree, agreement, simil, case_cb, remote_cb, per_engine_cb]
-        def compare_fn(*args, progress=gr.Progress()):
-            return cb.on_compare(*args, progress=progress)
-
-        def cascade_fn(*args, progress=gr.Progress()):
-            return cb.on_cascade(*args, progress=progress)
-
-        run_all.click(
-            compare_fn,
-            [orig, *coords, rot, pad, engines_cb, custom, variants_cb, reference, *settings, sort_dd],
-            [result_table, summary, diff_view, rows_state, files, last],
-            show_progress_on=[page],
-        )
-        run_casc.click(
-            cascade_fn,
-            [orig, *coords, rot, pad, engines_cb, custom, reference, *settings, sort_dd],
-            [casc_md, result_table, summary, diff_view, rows_state, files],
-            show_progress_on=[page],
-        )
-
-        save_btn.click(cb.on_save, [orig, *coords, rot, pad, reference, corr_dir, rows_state], [corr_msg])
-        rescore_btn.click(cb.on_rescore, [rows_state, reference, *settings, sort_dd, last], [result_table, summary, diff_view, rows_state, files])
-        sort_dd.input(cb.on_rescore, [rows_state, reference, *settings, sort_dd, last], [result_table, summary, diff_view, rows_state, files])
-

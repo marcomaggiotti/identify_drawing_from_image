@@ -152,6 +152,21 @@ def graph_in_box(g: DiagramGraph, box: list[float], pad: float = 0.05) -> Diagra
 
 
 # --------------------------------------------------------------------------- the database
+SAME_ZONE_IOU = 0.6  # a new text this close to an old zone is that zone
+SAME_DIAGRAM_IOU = 0.5
+
+
+def _zone_owners(g: DiagramGraph, diagrams: list) -> dict[str, str]:
+    """Analysis text id -> id of the diagram document whose diagram lists that text."""
+    by_label = {d.label: d for d in diagrams}
+    owner: dict[str, str] = {}
+    for d in g.diagrams:
+        for tid in d.get("text_ids", []):
+            if d["id"] in by_label:
+                owner[tid] = by_label[d["id"]].id
+    return owner
+
+
 class DrawingDB:
     """Files, diagrams, text zones, tools' answers and consensus, on top of a document store."""
 
@@ -330,7 +345,7 @@ class DrawingDB:
         for d in g.diagrams:
             box = [float(v) for v in d["bbox"]]
             match = max((o for o in old if o.id not in used), key=lambda o: iou(o.bbox, box), default=None)
-            if match is not None and iou(match.bbox, box) >= 0.5:
+            if match is not None and iou(match.bbox, box) >= SAME_DIAGRAM_IOU:
                 doc = match
                 used.add(doc.id)
                 doc.interpretations = [i for i in doc.interpretations if i.origin != "analysis"]
@@ -376,38 +391,44 @@ class DrawingDB:
         ``text``. Old analysis zones that match no new text are deleted unless someone worked on
         them (engine readings or a correction); zones selected by hand are never touched.
         """
-        from ..transcription import crop_segment
-
-        by_label = {d.label: d for d in diagrams}
-        owner: dict[str, str] = {}
-        for d in g.diagrams:
-            for tid in d.get("text_ids", []):
-                if d["id"] in by_label:
-                    owner[tid] = by_label[d["id"]].id
+        owner = _zone_owners(g, diagrams)
         old_analysis = [z for z in old if z.origin == "analysis"]
         used: set[str] = set()
         for t in g.texts:
-            box = norm_box(t.bbox.xyxy, file.page.width, file.page.height)
-            match = max((z for z in old_analysis if z.id not in used), key=lambda z: iou(z.bbox, box), default=None)
-            if match is not None and iou(match.bbox, box) >= 0.6:
-                zone = match
-                used.add(zone.id)
-                zone.readings = [r for r in zone.readings if r.origin != "analysis"]
-            else:
-                zone = TextZoneDoc(id=new_id("tz"), fileId=file.id, bbox=box, origin="analysis")
-            zone.bbox, zone.analysisTextId = box, t.id
-            zone.bboxOriginal = page_to_original(box, file.page)
+            zone = self._zone_for_text(file, t, old_analysis, used)
             zone.diagramId = owner.get(t.id)
             zone.kind = "label" if zone.diagramId else "text"
-            zone.crop = self._image_ref(crop_segment(page_img, box, pad=4))
-            if t.text:
-                reader = next((s for s in reversed(t.source) if s != "cv"), "analysis")
-                zone.readings.append(Reading(tool=f"analysis:{reader}", text=t.text, confidence=t.confidence, crossedOut=t.crossed_out, origin="analysis"))
-            zone.consensus = text_consensus(zone.readings, self.consensus_params)
+            self._fill_zone_from_analysis(zone, t, page_img)
             self._save(zone)
         for z in old_analysis:
             if z.id not in used and not any(r.origin in ("engine", "human") for r in z.readings):
                 self.store.delete(z.id, file.id)
+
+    def _zone_for_text(self, file: FileDoc, t, old_analysis: list[TextZoneDoc], used: set[str]) -> TextZoneDoc:
+        """The old analysis zone this text overlaps (its analysis readings dropped), or a new zone.
+
+        The chosen old zone is added to ``used`` so it is matched only once."""
+        box = norm_box(t.bbox.xyxy, file.page.width, file.page.height)
+        match = max((z for z in old_analysis if z.id not in used), key=lambda z: iou(z.bbox, box), default=None)
+        if match is not None and iou(match.bbox, box) >= SAME_ZONE_IOU:
+            used.add(match.id)
+            match.readings = [r for r in match.readings if r.origin != "analysis"]
+            zone = match
+        else:
+            zone = TextZoneDoc(id=new_id("tz"), fileId=file.id, bbox=box, origin="analysis")
+        zone.bbox, zone.analysisTextId = box, t.id
+        zone.bboxOriginal = page_to_original(box, file.page)
+        return zone
+
+    def _fill_zone_from_analysis(self, zone: TextZoneDoc, t, page_img: np.ndarray) -> None:
+        """The zone's crop, the analysis' reading of it (when it read one), and the new consensus."""
+        from ..transcription import crop_segment
+
+        zone.crop = self._image_ref(crop_segment(page_img, zone.bbox, pad=4))
+        if t.text:
+            reader = next((s for s in reversed(t.source) if s != "cv"), "analysis")
+            zone.readings.append(Reading(tool=f"analysis:{reader}", text=t.text, confidence=t.confidence, crossedOut=t.crossed_out, origin="analysis"))
+        zone.consensus = text_consensus(zone.readings, self.consensus_params)
 
     def _link_zones(self, file_id: str, diagram: DiagramDoc) -> DiagramDoc:
         """Set a diagram's own text: every zone assigned to it, or lying (mostly) inside its box."""
@@ -482,7 +503,6 @@ class DrawingDB:
         A crop shows the diagram large, which helps small local models read the words in it. The
         answer goes through the same parser, nesting and interpreter as every other tool.
         """
-        from ..agents.reasoning import _sent_size
         from ..prompts import SYSTEM_PROMPT, analysis_prompt, parse_vlm_graph
 
         d = self.get_diagram(file_id, diagram_id)
@@ -494,7 +514,7 @@ class DrawingDB:
         fmt = vlm.profile.bbox_format
         try:
             data = vlm.generate_json(analysis_prompt(fmt), [img], system=SYSTEM_PROMPT, max_tokens=vlm.profile.max_tokens)
-            vg = parse_vlm_graph(data, w, h, fmt, source="vlm", sent_size=_sent_size(vlm, img))
+            vg = parse_vlm_graph(data, w, h, fmt, source="vlm", sent_size=vlm.sent_size(img))
             file = self.get_file(file_id)
             sw = (file.analysis or {}).get("strokeWidth") if file else None
             self._topology(vg, float(sw or 2.0))

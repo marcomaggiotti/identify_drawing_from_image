@@ -93,6 +93,7 @@ class ExistentialGraph:
     fol: str = ""
 
     def to_dict(self) -> dict[str, Any]:
+        """Plain-dict form of the reading (EGIF, logic formula, areas, spots, lines, issues) for the JSON output."""
         return {
             "egif": self.egif,
             "fol": self.fol,
@@ -107,6 +108,7 @@ class ExistentialGraph:
         return egif_file(self.egif, self.fol)
 
     def summary(self) -> str:
+        """One-line count of cuts, spots and lines of identity, plus the number of errors when there are any."""
         cuts = len(self.areas) - 1
         errs = sum(1 for i in self.issues if i.severity == "error")
         return f"{cuts} cut(s), {len(self.spots)} spot(s), {len(self.lines)} line(s) of identity" + (f", {errs} error(s)" if errs else "")
@@ -117,11 +119,14 @@ class _Cuts:
     """Point -> innermost cut containing it."""
 
     def __init__(self, g: DiagramGraph, cut_ids: list[str]):
+        """Index the cut shapes and order them innermost first, so the first cut containing a point is the
+        deepest area it lies in."""
         self.by_id = {s.id: s for s in g.shapes}
         self.ids = sorted(cut_ids, key=lambda i: -self.by_id[i].depth)  # innermost first
         self.contours = {i: as_contour(self.by_id[i].polygon) for i in cut_ids}
 
     def area_of(self, p) -> str:
+        """Id of the innermost cut that contains point ``p``, or the sheet of assertion when no cut does."""
         for i in self.ids:
             if cv2.pointPolygonTest(self.contours[i], (float(p[0]), float(p[1])), False) > 0:
                 return i
@@ -140,6 +145,7 @@ def _egif_name(name: str) -> str:
 
 
 def _fol_name(name: str) -> str:
+    """A predicate name usable in first-order logic: letters, digits and underscores."""
     if name.startswith("?"):
         return "UNREAD_" + name[1:]
     n = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_")
@@ -147,15 +153,18 @@ def _fol_name(name: str) -> str:
 
 
 def _union_find(n: int):
+    """``find`` and ``union`` functions over the items 0..n-1 (disjoint sets with path halving)."""
     parent = list(range(n))
 
     def find(a):
+        """The representative of ``a``'s set."""
         while parent[a] != a:
             parent[a] = parent[parent[a]]
             a = parent[a]
         return a
 
     def union(a, b):
+        """Merge the sets of ``a`` and ``b``."""
         parent[find(a)] = find(b)
 
     return find, union
@@ -195,6 +204,7 @@ class _Reader:
     """One interpretation, step by step: areas -> ligatures -> spots -> lines -> checks."""
 
     def __init__(self, g: DiagramGraph, line_mode: str, join_scale: float, sheet_text: str, max_spot_words: int):
+        """Keep the settings (see :func:`interpret`); nothing is read yet."""
         self.g = g
         self.line_mode = line_mode
         self.tol = join_scale * float(g.image.stroke_width or 3.0)
@@ -208,6 +218,7 @@ class _Reader:
         self.touched: dict[str, list[str]] = {}  # line id -> areas it passes through
 
     def read(self) -> ExistentialGraph:
+        """Run the steps in order and write the result as EGIF and first-order logic."""
         self._areas()
         ligatures = self._ligatures()
         self._spots({ep.text_id for lig in ligatures for c in lig for ep in c.endpoints if ep.text_id})
@@ -219,15 +230,18 @@ class _Reader:
         return eg
 
     def issue(self, kind: str, severity: str, message: str, ids: list[str]) -> None:
+        """Record a problem found while reading (``info``, ``warning`` or ``error``)."""
         self.issues.append(Issue(kind, severity, message, ids))
 
     # ---- 1. cuts nest into areas; the sheet of assertion is the root
     def _areas(self) -> None:
+        """Turn the uncrossed closed outlines into nested cuts; flag erased shapes and overlapping cuts."""
         by_id = {s.id: s for s in self.g.shapes}
         cuts = [s.id for s in self.g.shapes if s.type in CUT_TYPES and not s.crossed_out and len(s.polygon) >= 3]
         self.cut_set = set(cuts)
 
         def enclosing_cut(sid: str) -> str:
+            """The nearest cut around shape ``sid`` (the sheet when none)."""
             p = by_id[sid].parent_id
             while p and p not in self.cut_set:  # skip non-cut containers (scribbles...)
                 p = by_id[p].parent_id if p in by_id else None
@@ -248,10 +262,14 @@ class _Reader:
                 self.issue("cuts_overlap", "error", f"cuts {r.subject} and {r.object} overlap: cuts must nest or be apart (probably a missed or merged outline)", [r.subject, r.object])
 
     def area_of(self, p) -> str:
+        """The innermost cut containing point ``p`` (the sheet when none)."""
         return self.finder.area_of(p) if self.cut_set else SHEET
 
     # ---- 2. lines of identity; lines whose ends meet another line form one ligature
     def _ligatures(self) -> list[list]:
+        """Group the lines of identity into ligatures: lines whose free ends meet another line.
+
+        Heavy strokes only when ``line_mode`` says so; ligatures are ordered left to right."""
         conns = list(self.g.connections)
         if self.line_mode == "heavy" or (self.line_mode == "auto" and any(c.heavy for c in conns)):
             conns = [c for c in conns if c.heavy]
@@ -274,6 +292,7 @@ class _Reader:
 
     # ---- 3. spots: the texts that belong to the graph
     def _spots(self, attached: set[str]) -> None:
+        """Make each text that belongs to the graph a spot (predicate) in its area; the rest is ignored."""
         for t in self.g.texts:
             area = t.inside_shape_id if t.inside_shape_id in self.cut_set else self.area_of(t.bbox.center)
             if not self._is_spot(t, area, t.id in attached):
@@ -286,6 +305,8 @@ class _Reader:
                 self.issue("unread_spot", "warning", f"spot {t.id} has no reading yet (run text reading / correct it)", [t.id])
 
     def _is_spot(self, t, area: str, attached: bool) -> bool:
+        """Whether a text is a predicate: not crossed out, not a line label, and inside a cut,
+        on a line, or (by ``sheet_text``) short and near a cut."""
         if t.crossed_out:
             return False
         if t.placement == TextPlacement.ON_LINE and not attached:
@@ -298,6 +319,7 @@ class _Reader:
 
     # ---- 4. each ligature: where it is quantified, which hooks it fills
     def _lines(self, ligatures: list[list]) -> None:
+        """Make each ligature a line of identity in its outermost area and fill the spots' hooks."""
         hooks: dict[str, list[tuple[float, float, str]]] = {sid: [] for sid in self.spots}
         for n, lig in enumerate(ligatures, 1):
             lid = f"L{n}"
@@ -327,6 +349,7 @@ class _Reader:
         """Lowest common ancestor of the areas a ligature reaches = where it is quantified."""
 
         def chain(a: str) -> list[str]:
+            """Area ``a`` and every area round it, out to the sheet."""
             out = [a]
             while self.areas[out[-1]].parent:
                 out.append(self.areas[out[-1]].parent)
@@ -337,6 +360,7 @@ class _Reader:
         return common[0] if common else SHEET
 
     def _check_ends(self, lid: str, lig: list) -> None:
+        """Note a line that touches no spot, or has several loose ends."""
         ids = [c.id for c in lig]
         ends = [ep for c in lig for ep in c.endpoints]
         loose = [ep for ep in ends if not ep.text_id and ep.attachment == "free"]
@@ -347,6 +371,7 @@ class _Reader:
 
     # ---- 5. an empty cut asserts a falsehood: usually a word inside it was missed
     def _empty_cuts(self) -> None:
+        """Warn about cuts with nothing in them and no line crossing them."""
         crossed = {a for areas in self.touched.values() for a in areas}
         for aid, a in self.areas.items():
             if aid != SHEET and not (a.cuts or a.spots or a.lines) and aid not in crossed:
@@ -354,10 +379,12 @@ class _Reader:
 
 
 def _name_vars(areas: dict[str, Area], lines: dict[str, Line]) -> None:
+    """Name the lines x, y, z, ... in reading order: the sheet first, then each cut depth first."""
     pool = list("xyzuvw") + [f"x{i}" for i in range(1, 200)]
     order: list[str] = []
 
     def walk(aid: str):
+        """Add the area's lines, then those of its cuts."""
         order.extend(areas[aid].lines)
         for c in areas[aid].cuts:
             walk(c)
@@ -369,7 +396,10 @@ def _name_vars(areas: dict[str, Area], lines: dict[str, Line]) -> None:
 
 # ------------------------------------------------------------------ EGIF
 def to_egif(eg: ExistentialGraph) -> str:
+    """The graph in EGIF (Existential Graph Interchange Format), e.g. ``[*x] (man x) ~[ (mortal x) ]``."""
+
     def area(aid: str) -> str:
+        """An area's lines, spots and cuts, the cuts written recursively."""
         a = eg.areas[aid]
         parts = [f"[*{eg.lines[lid].var}]" for lid in a.lines]
         for sid in a.spots:
@@ -384,6 +414,7 @@ def to_egif(eg: ExistentialGraph) -> str:
 
 
 def _nonempty(eg: ExistentialGraph, aid: str) -> bool:
+    """Whether the area holds any line, spot or cut."""
     a = eg.areas[aid]
     return bool(a.lines or a.spots or a.cuts)
 
@@ -391,52 +422,80 @@ def _nonempty(eg: ExistentialGraph, aid: str) -> bool:
 # ------------------------------------------------------------------ first-order logic
 def to_fol(eg: ExistentialGraph) -> str:
     """Existential graph -> first-order formula, with scrolls read as implications."""
+    return _FolWriter(eg).formula()
 
-    def atoms(aid: str) -> list[str]:
+
+class _FolWriter:
+    """Writes an existential graph as first-order logic, area by area from the sheet inwards.
+
+    The sheet's lines are quantified existentially; a cut is a negation; a scroll
+    (a cut holding exactly one cut, with something beside it) is an implication.
+    """
+
+    def __init__(self, eg: ExistentialGraph):
+        """Write the formula of ``eg``."""
+        self.eg = eg
+
+    def formula(self) -> str:
+        """The whole graph: the sheet's content under its existential quantifiers."""
+        return self._exists(SHEET, self._body(SHEET))
+
+    def _vars(self, aid: str) -> list[str]:
+        """The variables of the lines quantified in this area."""
+        return [self.eg.lines[lid].var for lid in self.eg.areas[aid].lines]
+
+    def _atoms(self, aid: str) -> list[str]:
+        """The area's spots as atoms, e.g. ``loves(x, y)``; a bare word that looks like a variable is quoted."""
         out = []
-        for sid in eg.areas[aid].spots:
-            s = eg.spots[sid]
-            args = ", ".join(eg.lines[lid].var for lid in s.hooks)
+        for sid in self.eg.areas[aid].spots:
+            s = self.eg.spots[sid]
+            args = ", ".join(self.eg.lines[lid].var for lid in s.hooks)
             name = _fol_name(s.name)
             if not args and re.fullmatch(r"[xyzuvw]\d*", name):
                 name = f"'{name}'"  # a word that looks like a variable
             out.append(f"{name}({args})" if args else name)
         return out
 
-    def conj(items: list[str]) -> str:
+    @staticmethod
+    def _conj(items: list[str]) -> str:
+        """The conjunction of the items (``⊤`` when there are none)."""
         items = [i for i in items if i != "⊤"]
         if not items:
             return "⊤"
         return items[0] if len(items) == 1 else " ∧ ".join(_paren(i) for i in items)
 
-    def body(aid: str) -> str:
+    def _body(self, aid: str) -> str:
         """The area's content without its own quantifiers."""
-        return conj(atoms(aid) + [neg(c) for c in eg.areas[aid].cuts])
+        return self._conj(self._atoms(aid) + [self._neg(c) for c in self.eg.areas[aid].cuts])
 
-    def exists(aid: str, inner: str) -> str:
-        vs = [eg.lines[lid].var for lid in eg.areas[aid].lines]
+    def _exists(self, aid: str, inner: str) -> str:
+        """``inner`` under the existential quantifiers of the area's lines."""
+        vs = self._vars(aid)
         if not vs:
             return inner
         return "∃" + " ∃".join(vs) + " " + _paren(inner)
 
-    def neg(cid: str) -> str:
-        a = eg.areas[cid]
-        # scroll: ~[ A ~[ B ] ] with exactly one inner cut  ==  ∀(A -> ∃B)
+    def _neg(self, cid: str) -> str:
+        """A cut: a scroll as an implication, an empty cut as ``⊥``, otherwise a negation."""
+        a = self.eg.areas[cid]
         if len(a.cuts) == 1 and (a.spots or a.lines):
-            inner = a.cuts[0]
-            ante = conj(atoms(cid))
-            cons = exists(inner, body(inner))
-            vs = [eg.lines[lid].var for lid in a.lines]
-            imp = f"{_paren(ante)} → {_paren(cons)}"
-            return ("∀" + " ∀".join(vs) + " " + f"({imp})") if vs else f"({imp})"
-        if not _nonempty(eg, cid):
+            return self._scroll(cid)
+        if not _nonempty(self.eg, cid):
             return "⊥"
-        return "¬" + _paren(exists(cid, body(cid)), always=True)
+        return "¬" + _paren(self._exists(cid, self._body(cid)), always=True)
 
-    return exists(SHEET, body(SHEET))
+    def _scroll(self, cid: str) -> str:
+        """``~[ A ~[ B ] ]`` with exactly one inner cut, read as ``∀(A → ∃B)``."""
+        inner = self.eg.areas[cid].cuts[0]
+        ante = self._conj(self._atoms(cid))
+        cons = self._exists(inner, self._body(inner))
+        vs = self._vars(cid)
+        imp = f"{_paren(ante)} → {_paren(cons)}"
+        return ("∀" + " ∀".join(vs) + " " + f"({imp})") if vs else f"({imp})"
 
 
 def _paren(s: str, always: bool = False) -> str:
+    """``s`` in parentheses when it is a compound formula (or ``always``), unless it already is one unit."""
     core = s.lstrip("¬")
     if core.startswith("(") and _balanced_outer(core):
         return s  # already one unit
@@ -446,6 +505,7 @@ def _paren(s: str, always: bool = False) -> str:
 
 
 def _balanced_outer(s: str) -> bool:
+    """Whether the first parenthesis of ``s`` closes at its very end."""
     depth = 0
     for i, ch in enumerate(s):
         depth += ch == "("

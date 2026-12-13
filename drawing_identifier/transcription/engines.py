@@ -141,6 +141,7 @@ _LOCAL_HOSTS = ("localhost", "127.", "0.0.0.0", "::1", "192.168.", "10.", "host.
 
 
 def _host_is_local(url: str | None) -> bool:
+    """Whether a server URL points at this computer or the local network."""
     if not url:
         return False
     host = (urlparse(url).hostname or "").lower()
@@ -148,6 +149,7 @@ def _host_is_local(url: str | None) -> bool:
 
 
 def model_size_b(model: str) -> float | None:
+    """A model's size in billions of parameters, from its name ("qwen2.5vl:7b") or a table of known models."""
     m = model.lower()
     hit = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)\s*b(?![a-z])", m)
     if hit:
@@ -182,6 +184,7 @@ def vlm_traits(profile: VLMProfile) -> tuple[bool, float, float]:
 
 
 def tier_of(kind: str, local: bool, params_b: float, cost_rank: float) -> int:
+    """The cascade tier: 0 local OCR, 1-2 small / large local VLMs, 3-5 cloud models by price."""
     if local:
         if kind == "ocr":
             return 0
@@ -199,6 +202,7 @@ class Transcriber(ABC):
     needs_download: bool = False  # weights not on disk yet: only used when picked explicitly
 
     def __init__(self, id: str, label: str, local: bool = True, params_b: float = 0.05, cost_rank: float = 0.0, weight: float | None = None):
+        """Name the engine and place it in the cascade: its tier and vote weight follow from kind, size and price."""
         self.id = id
         self.label = label
         self.local = local
@@ -217,6 +221,7 @@ class Transcriber(ABC):
 
     # -- public
     def read(self, image: np.ndarray) -> Reading:
+        """Read one crop, timed; an exception becomes a reading with an error."""
         t0 = time.time()
         try:
             if self.serialize:
@@ -231,9 +236,11 @@ class Transcriber(ABC):
         return r
 
     def read_batch(self, images: dict[str, np.ndarray]) -> dict[str, Reading]:
+        """Read many crops by id; failures become readings with an error, timed per crop."""
         return {k: self.read(v) for k, v in images.items()}
 
     def info(self) -> dict[str, Any]:
+        """The engine's description for the UI and reports, with whether it can run and why not."""
         ok, why = self.available()
         return {
             "id": self.id,
@@ -255,6 +262,7 @@ class Transcriber(ABC):
 
 
 def _conf(v: Any) -> float | None:
+    """A confidence from a model answer as 0..1 (percentages are scaled); ``None`` when unreadable."""
     try:
         c = float(v)
     except (TypeError, ValueError):
@@ -269,6 +277,7 @@ class VLMTranscriber(Transcriber):
     serialize = False
 
     def __init__(self, backend, name: str | None = None, batch_size: int = 6):
+        """Wrap a VLM backend; local Hugging Face models read one batch at a time."""
         local, size, cost = vlm_traits(backend.profile)
         name = name or backend.name
         super().__init__(f"vlm:{name}", f"{name} ({backend.profile.model})", local, size, cost, backend.profile.weight)
@@ -281,12 +290,15 @@ class VLMTranscriber(Transcriber):
 
     @property
     def needs_download(self) -> bool:  # type: ignore[override]
+        """Whether the model's weights are not in the Hugging Face cache yet."""
         return bool(getattr(self.backend, "needs_download", False))
 
     def _read(self, image: np.ndarray) -> Reading:
         return self._batch({"S": image}).get("S") or Reading(error="no answer")
 
     def read_batch(self, images: dict[str, np.ndarray]) -> dict[str, Reading]:
+        """Read several crops in one VLM call. A failed call marks every crop with the error instead of raising;
+        the time is shared out over the crops."""
         t0 = time.time()
         try:
             if self.serialize:
@@ -304,6 +316,9 @@ class VLMTranscriber(Transcriber):
         return out
 
     def _batch(self, images: dict[str, np.ndarray]) -> dict[str, Reading]:
+        """Read the crops in groups of ``batch_size`` per call; a call that fails marks its group.
+
+        A model taking one image per call gets each group as one labelled sheet of crops."""
         from ..vlm.base import VLMError
 
         ids = list(images)
@@ -313,41 +328,59 @@ class VLMTranscriber(Transcriber):
         out: dict[str, Reading] = {}
         for i in range(0, len(ids), step):
             batch = ids[i : i + step]
-            if sheet_mode:
-                imgs = [sheet([images[b] for b in batch], batch)]
-                prompt = TEXT_READ_PROMPT.format(n=len(batch), ids=", ".join(batch)).replace(
-                    f"Each of the {len(batch)} images is a crop",
-                    f"The image is a sheet of {len(batch)} crops, one per row, each labelled with its id on the left; each crop is",
-                )
-            else:
-                imgs = [images[b] for b in batch]
-                prompt = TEXT_READ_PROMPT.format(n=len(batch), ids=", ".join(batch))
+            prompt, imgs = _read_request(images, batch, sheet_mode)
             try:
                 ans = self.backend.generate_json(prompt, imgs, system=SYSTEM_PROMPT, max_tokens=200 + 120 * len(batch))
             except VLMError as e:
-                for b in batch:
-                    out[b] = Reading(error=str(e)[:300])
+                out.update({b: Reading(error=str(e)[:300]) for b in batch})
                 continue
-            items = ans.get("items", []) if isinstance(ans, dict) else ans
-            if isinstance(ans, dict) and "items" not in ans and len(batch) == 1 and "text" in ans:
-                items = [{**ans, "id": batch[0]}]  # a single object instead of a list
-            if not isinstance(items, list):
-                items = []
-            for k, it in enumerate(items):
-                if not isinstance(it, dict):
-                    continue
-                tid = str(it.get("id") or (batch[k] if k < len(batch) else ""))
-                if tid not in batch and k < len(batch):
-                    tid = batch[k]
-                if tid in batch:
-                    txt = it.get("text")
-                    co = it.get("crossed_out")
-                    out[tid] = Reading(
-                        text="" if txt is None else str(txt),
-                        confidence=_conf(it.get("confidence")),
-                        crossed_out=co if isinstance(co, bool) else str(co).strip().lower() in ("true", "yes", "1"),
-                    )
+            out.update(_readings_from_answer(ans, batch))
         return out
+
+
+def _read_request(images: dict[str, np.ndarray], batch: list[str], sheet_mode: bool) -> tuple[str, list[np.ndarray]]:
+    """The prompt and images for one group of crops (one sheet of them in ``sheet_mode``)."""
+    prompt = TEXT_READ_PROMPT.format(n=len(batch), ids=", ".join(batch))
+    if not sheet_mode:
+        return prompt, [images[b] for b in batch]
+    prompt = prompt.replace(
+        f"Each of the {len(batch)} images is a crop",
+        f"The image is a sheet of {len(batch)} crops, one per row, each labelled with its id on the left; each crop is",
+    )
+    return prompt, [sheet([images[b] for b in batch], batch)]
+
+
+def _readings_from_answer(ans: Any, batch: list[str]) -> dict[str, Reading]:
+    """The readings in a model's answer, matched to the crop ids.
+
+    Accepts ``{"items": [...]}``, a bare list, or a single object for a single crop; an item
+    without a known id is taken to be the crop at its position."""
+    items = ans.get("items", []) if isinstance(ans, dict) else ans
+    if isinstance(ans, dict) and "items" not in ans and len(batch) == 1 and "text" in ans:
+        items = [{**ans, "id": batch[0]}]  # a single object instead of a list
+    if not isinstance(items, list):
+        return {}
+    out: dict[str, Reading] = {}
+    for k, it in enumerate(items):
+        if not isinstance(it, dict):
+            continue
+        tid = str(it.get("id") or (batch[k] if k < len(batch) else ""))
+        if tid not in batch and k < len(batch):
+            tid = batch[k]
+        if tid in batch:
+            out[tid] = _reading(it)
+    return out
+
+
+def _reading(it: dict) -> Reading:
+    """One answer item as a reading (the crossed-out flag may come as text)."""
+    txt = it.get("text")
+    co = it.get("crossed_out")
+    return Reading(
+        text="" if txt is None else str(txt),
+        confidence=_conf(it.get("confidence")),
+        crossed_out=co if isinstance(co, bool) else str(co).strip().lower() in ("true", "yes", "1"),
+    )
 
 
 def find_tesseract() -> str | None:
@@ -382,6 +415,8 @@ class TesseractTranscriber(Transcriber):
         self.tessdata_dir = tessdata_dir
 
     def available(self) -> tuple[bool, str]:
+        """Ready when pytesseract is installed and the tesseract program can be found; otherwise says how to
+        install it."""
         try:
             import pytesseract  # noqa: F401
         except ImportError:
@@ -391,6 +426,8 @@ class TesseractTranscriber(Transcriber):
         return True, "ok"
 
     def _read(self, image: np.ndarray) -> Reading:
+        """Read a crop with Tesseract: words joined in reading order, confidence the mean of the word confidences
+        (0-1)."""
         import os
 
         import pytesseract
@@ -415,10 +452,12 @@ class EasyOCRTranscriber(Transcriber):
     _rlock = threading.Lock()
 
     def __init__(self, lang: str = "en"):
+        """EasyOCR for one language (the model loads on first use)."""
         super().__init__(f"easyocr:{lang}", f"EasyOCR ({lang})", True, 0.1, 0.0)
         self.lang = lang
 
     def available(self) -> tuple[bool, str]:
+        """Ready when the easyocr package is installed; its models download on first use."""
         try:
             import easyocr  # noqa: F401
         except ImportError:
@@ -426,6 +465,7 @@ class EasyOCRTranscriber(Transcriber):
         return True, "ok (models download on first use)"
 
     def _reader(self):
+        """The EasyOCR reader for this language, created once and shared between threads."""
         with self._rlock:
             if self.lang not in self._readers:
                 import easyocr
@@ -440,6 +480,7 @@ class EasyOCRTranscriber(Transcriber):
             return self._readers[self.lang]
 
     def _read(self, image: np.ndarray) -> Reading:
+        """Read a crop with EasyOCR, joining the pieces top-to-bottom then left-to-right; confidence is their mean."""
         res = self._reader().readtext(image[:, :, ::-1])
         if not res:
             return Reading(text="", confidence=None)
@@ -462,6 +503,7 @@ class _HFLocal(Transcriber):
     _models: dict[str, Any] = {}
 
     def available(self) -> tuple[bool, str]:
+        """Ready when torch and transformers are installed; says whether the model still has to be downloaded."""
         try:
             import torch  # noqa: F401
             import transformers  # noqa: F401
@@ -473,6 +515,7 @@ class _HFLocal(Transcriber):
 
     @property
     def needs_download(self) -> bool:  # type: ignore[override]
+        """True when the model is not in the local Hugging Face cache yet."""
         from ..vlm.backends import hf_cached
 
         return not hf_cached(self.model)
@@ -489,11 +532,14 @@ class TrOCRTranscriber(_HFLocal):
     }
 
     def __init__(self, variant: str = "base-handwritten"):
+        """Pick the TrOCR checkpoint for ``variant`` (a known name or a model id) and its size."""
         model, size = self.MODELS.get(variant, (variant, 0.33))
         super().__init__(f"trocr:{variant}", f"TrOCR {variant}", True, size, 0.0)
         self.model = model
 
     def _read(self, image: np.ndarray) -> Reading:
+        """Read a crop with TrOCR. The model is loaded once (on the GPU when there is one); the confidence comes
+        from the generated tokens' probabilities."""
         import torch
 
         if self.model not in self._models:
@@ -519,6 +565,7 @@ class SmolVLMTranscriber(_HFLocal):
     MODELS = {"256m": "HuggingFaceTB/SmolVLM-256M-Instruct", "500m": "HuggingFaceTB/SmolVLM-500M-Instruct", "2.2b": "HuggingFaceTB/SmolVLM-Instruct"}
 
     def __init__(self, variant: str = "500m"):
+        """Pick the SmolVLM checkpoint for ``variant`` (256m, 500m, 2.2b or a model id) and its size."""
         model = self.MODELS.get(variant.lower(), variant)
 
         size = {"256m": 0.256, "500m": 0.5, "2.2b": 2.2}.get(variant.lower()) or model_size_b(model) or 0.5
@@ -526,6 +573,8 @@ class SmolVLMTranscriber(_HFLocal):
         self.model = model
 
     def _read(self, image: np.ndarray) -> Reading:
+        """Read a crop with SmolVLM: the model is loaded once, asked to transcribe the image, and its answer is
+        stripped of the chat prompt."""
         import re as _re
 
         import torch
@@ -554,12 +603,14 @@ class CallableTranscriber(Transcriber):
     """Wrap any ``fn(image) -> str | (str, confidence)``: custom engines, tests, demos."""
 
     def __init__(self, id: str, fn, kind: str = "vlm", local: bool = True, params_b: float = 1.0, cost_rank: float = 0.0, weight: float | None = None, label: str | None = None):
+        """Wrap a plain function as an engine, with the id, kind and cost it should be ranked by."""
         self.kind = kind
         super().__init__(id, label or id, local, params_b, cost_rank, weight)
         self.fn = fn
         self.serialize = False
 
     def _read(self, image: np.ndarray) -> Reading:
+        """Call the function and accept a Reading, a (text, confidence) pair or plain text."""
         out = self.fn(image)
         if isinstance(out, Reading):
             return out
@@ -570,6 +621,7 @@ class CallableTranscriber(Transcriber):
 
 # ----------------------------------------------------------------- catalogue
 def local_ocr_engines() -> list[Transcriber]:
+    """The built-in local OCR engines: Tesseract in four page modes, EasyOCR, TrOCR and SmolVLM."""
     return [
         TesseractTranscriber(7),
         TesseractTranscriber(6),
@@ -634,6 +686,8 @@ def all_engines(config: AppConfig, registry=None, extra_specs: Iterable[str] = (
 
 @dataclass
 class EngineSelection:
+    """The engines picked, and those asked for that cannot run or are not known."""
+
     engines: list[Transcriber] = field(default_factory=list)
     unavailable: dict[str, str] = field(default_factory=dict)  # id -> reason
     unknown: list[str] = field(default_factory=list)
@@ -644,29 +698,39 @@ def select_engines(config: AppConfig, selection: str | Iterable[str] = "auto", r
     pool = all_engines(config, registry, extra_specs)
     by_id = {e.id: e for e in pool}
     out = EngineSelection()
-    if isinstance(selection, str) and selection in ("auto", "all", "local"):
+    explicit = not (isinstance(selection, str) and selection in ("auto", "all", "local"))
+    if not explicit:
         wanted = [e.id for e in pool]
-        explicit = False
     else:
         wanted = [selection] if isinstance(selection, str) else list(selection)
-        explicit = True
     for wid in wanted:
         e = by_id.get(wid) or by_id.get(f"vlm:{wid}")
         if e is None and explicit and ":" in wid:
-            try:
-                e = engine_from_id(wid if wid.split(":", 1)[0] in ("tesseract", "easyocr", "trocr", "smolvlm", "vlm") else f"vlm:{wid}", config, registry)
-            except Exception:
-                e = None
+            e = _engine_or_none(wid, config, registry)
         if e is None:
             out.unknown.append(wid)
-            continue
-        if selection == "local" and not e.local:
-            continue
-        ok, why = e.available()
-        if ok and not explicit and e.needs_download:
-            ok, why = False, why + " (pick it explicitly to download)"
-        if ok:
-            out.engines.append(e)
-        else:
-            out.unavailable[e.id] = why
+        elif selection != "local" or e.local:
+            _add_if_available(out, e, explicit)
     return out
+
+
+ENGINE_PREFIXES = ("tesseract", "easyocr", "trocr", "smolvlm", "vlm")
+
+
+def _engine_or_none(wid: str, config: AppConfig, registry) -> Transcriber | None:
+    """An engine for an id not in the catalogue (``trocr:<path>``, ``ollama:<model>``...), or ``None``."""
+    try:
+        return engine_from_id(wid if wid.split(":", 1)[0] in ENGINE_PREFIXES else f"vlm:{wid}", config, registry)
+    except Exception:
+        return None
+
+
+def _add_if_available(out: EngineSelection, e: Transcriber, explicit: bool) -> None:
+    """Select the engine, or note why not: unavailable, or needing a download it was not picked for."""
+    ok, why = e.available()
+    if ok and not explicit and e.needs_download:
+        ok, why = False, why + " (pick it explicitly to download)"
+    if ok:
+        out.engines.append(e)
+    else:
+        out.unavailable[e.id] = why

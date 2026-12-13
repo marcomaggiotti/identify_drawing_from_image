@@ -6,20 +6,20 @@ from pathlib import Path
 
 
 def cmd_train_detector(args) -> int:
-    from ..training.yolo import train_detector
+    """Train the local YOLO-seg detector and say how to use its weights."""
+    from ..training.yolo import DetectorTraining, train_detector
 
-    p = train_detector(args.data, args.model, args.epochs, args.imgsz, args.batch, args.device, args.project, args.name, args.workers, args.out)
+    training = DetectorTraining(args.model, args.epochs, args.imgsz, args.batch, args.device, args.project, args.name, args.workers)
+    p = train_detector(args.data, training, args.out)
     print(f"weights: {p}\nuse them with: drawid analyze IMAGE --detector cv+yolo --weights {p}")
     return 0
 
 
 def cmd_finetune_vlm(args) -> int:
-    from ..training.finetune_vlm import finetune_vlm
+    """LoRA fine-tune a local VLM on the synthetic records and say how to select it."""
+    from ..training.finetune_vlm import VLMTrainingOptions, finetune_vlm
 
-    p = finetune_vlm(
-        args.data,
-        args.base,
-        args.out,
+    options = VLMTrainingOptions(
         epochs=args.epochs,
         learning_rate=args.lr,
         batch_size=args.batch_size,
@@ -29,40 +29,39 @@ def cmd_finetune_vlm(args) -> int:
         max_steps=args.max_steps,
         limit=args.limit,
     )
+    p = finetune_vlm(args.data, args.base, args.out, options)
     print(f"adapter: {p}\nselect it with: drawid analyze IMAGE --vlm local-finetuned  (or set vlms.local-finetuned.extra.adapter_path)")
     return 0
 
 
 def cmd_finetune_tesseract(args) -> int:
-    from ..training.finetune_tesseract import finetune_tesseract
+    """Continue Tesseract's LSTM on an OCR dataset and say how to use it as an engine."""
+    from ..training.finetune_tesseract import TesseractTraining, finetune_tesseract
 
-    path = finetune_tesseract(args.data, args.base, args.out, args.lang, args.iterations, limit=args.limit)
+    path = finetune_tesseract(args.data, args.base, args.out, TesseractTraining(args.lang, args.iterations, limit=args.limit))
     print(f"model: {path}\nuse it as engine  tesseract:psm7:{args.lang}@{Path(args.out).resolve()}  (consensus.extra_engines)")
     return 0
 
 
 def cmd_finetune_ocr(args) -> int:
-    from ..training.finetune_ocr import finetune_smolvlm, finetune_trocr
+    """Fine-tune TrOCR or SmolVLM on an OCR dataset and say how to use it as an engine."""
+    from ..training.finetune_ocr import SMOLVLM_DEFAULTS, TROCR_DEFAULTS, OCRTraining, finetune_smolvlm, finetune_trocr
 
     if args.engine == "trocr":
-        path = finetune_trocr(args.data, args.base or "microsoft/trocr-base-handwritten", args.out, int(args.epochs), args.lr or 3e-5, args.batch_size, args.max_steps)
+        training = OCRTraining(int(args.epochs), args.lr or TROCR_DEFAULTS.lr, args.batch_size, args.max_steps)
+        path = finetune_trocr(args.data, args.base or "microsoft/trocr-base-handwritten", args.out, training)
     else:
-        path = finetune_smolvlm(args.data, args.base or "HuggingFaceTB/SmolVLM-500M-Instruct", args.out, args.epochs, args.lr or 1e-4, args.batch_size, max_steps=args.max_steps)
+        training = OCRTraining(args.epochs, args.lr or SMOLVLM_DEFAULTS.lr, args.batch_size, args.max_steps)
+        path = finetune_smolvlm(args.data, args.base or "HuggingFaceTB/SmolVLM-500M-Instruct", args.out, training)
     print(f"model: {path}\nuse it as engine  {args.engine}:{Path(path).resolve()}  (consensus.extra_engines)")
     return 0
 
 
 def cmd_tune_ovals(args) -> int:
-    import cv2
+    """Random-search the oval-ensemble policy on annotated pages and save the best one."""
+    from ..vision.oval_ensemble import tune_policy
 
-    from ..schema import DiagramGraph
-    from ..vision.oval_ensemble import ellipse_gt_from_graph, tune_policy
-
-    pages = []
-    for a in sorted((Path(args.data) / "annotations" / args.split).glob("*.json"))[: args.limit]:
-        img = cv2.imread(str(Path(args.data) / "images" / args.split / f"{a.stem}.jpg"))
-        if img is not None:
-            pages.append((img, ellipse_gt_from_graph(DiagramGraph.from_json(a.read_text(encoding="utf-8")))))
+    pages = _annotated_pages(Path(args.data), args.split, args.limit)
     if not pages:
         raise SystemExit(f"no annotated pages under {args.data}/annotations/{args.split} (make some with `drawid synth`)")
     print(f"tuning the oval-ensemble policy on {len(pages)} page(s), {args.trials} trials")
@@ -73,7 +72,29 @@ def cmd_tune_ovals(args) -> int:
     return 0
 
 
+def _annotated_pages(data: Path, split: str, limit: int) -> list:
+    """``(image, true ellipses)`` for the first ``limit`` annotated pages of a synthetic split."""
+    import cv2
+
+    from ..schema import DiagramGraph
+    from ..vision.oval_ensemble import ellipse_gt_from_graph
+
+    pages = []
+    for a in sorted((data / "annotations" / split).glob("*.json"))[:limit]:
+        img = cv2.imread(str(data / "images" / split / f"{a.stem}.jpg"))
+        if img is not None:
+            pages.append((img, ellipse_gt_from_graph(DiagramGraph.from_json(a.read_text(encoding="utf-8")))))
+    return pages
+
+
 def register(sub) -> None:
+    """Add this area's commands to the ``drawid`` parser (in the order ``--help`` lists them)."""
+    for add in (_add_train_detector, _add_finetune_vlm, _add_finetune_tesseract, _add_finetune_ocr, _add_tune_ovals):
+        add(sub)
+
+
+def _add_train_detector(sub) -> None:
+    """``drawid train-detector``."""
     p = sub.add_parser("train-detector", help="train the local YOLO-seg detector on a synthetic set")
     p.add_argument("--data", required=True, help="data.yaml written by drawid synth")
     p.add_argument("--model", default="yolo11n-seg.pt", help="checkpoint or architecture (.yaml = from scratch)")
@@ -87,6 +108,9 @@ def register(sub) -> None:
     p.add_argument("--out", default="models/detector.pt")
     p.set_defaults(func=cmd_train_detector)
 
+
+def _add_finetune_vlm(sub) -> None:
+    """``drawid finetune-vlm``."""
     p = sub.add_parser("finetune-vlm", help="LoRA fine-tune a local VLM on the synthetic vlm_*.jsonl")
     p.add_argument("--data", required=True)
     p.add_argument("--base", default="Qwen/Qwen2.5-VL-3B-Instruct")
@@ -101,6 +125,9 @@ def register(sub) -> None:
     p.add_argument("--limit", type=int, default=None)
     p.set_defaults(func=cmd_finetune_vlm)
 
+
+def _add_finetune_tesseract(sub) -> None:
+    """``drawid finetune-tesseract``."""
     p = sub.add_parser("finetune-tesseract", help="continue Tesseract's LSTM on an OCR dataset")
     p.add_argument("--data", required=True, help="folder from `drawid ocr-dataset`")
     p.add_argument("--base", required=True, help="a FLOAT base model, e.g. tessdata_best/eng.traineddata")
@@ -110,6 +137,9 @@ def register(sub) -> None:
     p.add_argument("--limit", type=int, default=None)
     p.set_defaults(func=cmd_finetune_tesseract)
 
+
+def _add_finetune_ocr(sub) -> None:
+    """``drawid finetune-ocr``."""
     p = sub.add_parser("finetune-ocr", help="fine-tune TrOCR or SmolVLM (LoRA, merged) on an OCR dataset")
     p.add_argument("--data", required=True)
     p.add_argument("--engine", choices=["trocr", "smolvlm"], default="smolvlm")
@@ -121,6 +151,9 @@ def register(sub) -> None:
     p.add_argument("--max-steps", type=int, default=-1)
     p.set_defaults(func=cmd_finetune_ocr)
 
+
+def _add_tune_ovals(sub) -> None:
+    """``drawid tune-ovals``."""
     p = sub.add_parser("tune-ovals", help="random-search the oval-ensemble aggregation policy on annotated (synthetic) pages")
     p.add_argument("--data", required=True, help="folder written by `drawid synth`")
     p.add_argument("--split", default="train")

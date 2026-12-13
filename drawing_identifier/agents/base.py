@@ -61,6 +61,7 @@ class AnalysisContext:
         self.graph.trace.append(TraceEvent(step=self.step, agent=agent, message=message, data=data, seconds=round(seconds, 3)))
 
     def state_summary(self) -> str:
+        """A few lines on what the analysis has found so far, for the planner VLM's prompt."""
         g = self.graph
         st = g.stats()
         lines = [
@@ -106,6 +107,10 @@ class Agent:
         return not (self.needs_vlm and self.vlm is None)
 
     def __call__(self, ctx: AnalysisContext, **params: Any) -> AgentReport:
+        """Run the agent on the shared context and record what happened. Emits the start/end progress events,
+        skips a VLM agent when no VLM is configured, turns an exception into a 'failed' report so one agent
+        cannot stop the analysis, then stores the report, the trace entry and (when asked) the picture of the
+        page after this step."""
         t0 = time.time()
         progress.emit("agent_start", agent=self.name, uses_vlm=self.vlm is not None)
         if not self.can_run():

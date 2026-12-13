@@ -19,12 +19,14 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image
 
 
 def _run(cmd: list[str]) -> str:
+    """Run a Tesseract tool (found by :func:`_tool`) single-threaded; its output, or an error with its tail."""
     env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
     cmd = [str(c) for c in cmd]
     cmd[0] = _tool(cmd[0]) or cmd[0]
@@ -50,10 +52,12 @@ def _tool(name: str) -> str | None:
 
 
 def check_tools() -> list[str]:
+    """The training tools that cannot be found (empty when training can run)."""
     return [t for t in ("tesseract", "lstmtraining", "combine_tessdata") if _tool(t) is None]
 
 
 def make_lstmf(image_path: Path, text: str, workdir: Path, name: str) -> Path:
+    """One training example: the crop as TIFF, a box file with one WordStr line spanning it, then ``.lstmf``."""
     img = Image.open(image_path).convert("L")
     w, h = img.size
     tif = workdir / f"{name}.tif"
@@ -66,18 +70,56 @@ def make_lstmf(image_path: Path, text: str, workdir: Path, name: str) -> Path:
     return out
 
 
-def finetune_tesseract(dataset_dir: str | Path, base_traineddata: str | Path, out_dir: str | Path = "models/tessdata", lang: str = "eg", iterations: int = 400, val_fraction: float = 0.1, limit: int | None = None, progress: bool = True) -> Path:
+@dataclass
+class TesseractTraining:
+    """What to train: the new language name, how many iterations, the held-out share and how many crops."""
+
+    lang: str = "eg"
+    iterations: int = 400
+    val_fraction: float = 0.1
+    limit: int | None = None  # use only the first N crops
+    progress: bool = True  # print skipped crops, counts and the end of the training log
+
+
+MIN_EXAMPLES_FOR_VAL = 6  # below this every example trains and none is held out
+LOG_TAIL_CHARS = 800
+
+
+def finetune_tesseract(dataset_dir: str | Path, base_traineddata: str | Path, out_dir: str | Path = "models/tessdata", training: TesseractTraining | None = None) -> Path:
+    """Continue the base model's LSTM on the dataset's crops; returns ``<out_dir>/<lang>.traineddata``."""
+    t = training or TesseractTraining()
+    base = _check_inputs(base_traineddata)
+    ds, out = Path(dataset_dir), Path(out_dir)
+    lstmf = _make_examples(ds, _read_items(ds, t.limit), out / "_lstmf", t.progress)
+    train, val = _split(lstmf, t.val_fraction)
+    _write_lists(out, train, val)
+    if t.progress:
+        print(f"{len(train)} train / {len(val)} eval examples")
+    ckpt = _train(base, out, t, has_val=bool(val))
+    final = out / f"{t.lang}.traineddata"
+    _run(["lstmtraining", "--stop_training", "--continue_from", Path(str(ckpt) + "_checkpoint"), "--traineddata", base, "--model_output", final])
+    return final
+
+
+def _check_inputs(base_traineddata: str | Path) -> Path:
+    """Stop early when the training tools or the float base model are missing."""
     missing = check_tools()
     if missing:
         raise RuntimeError(f"missing Tesseract training tools: {missing} (apt install tesseract-ocr, or build tesstrain)")
     base = Path(base_traineddata)
     if not base.is_file():
         raise FileNotFoundError(f"base traineddata not found: {base} (needs a *float* model from tessdata_best)")
-    ds, out = Path(dataset_dir), Path(out_dir)
+    return base
+
+
+def _read_items(ds: Path, limit: int | None) -> list[dict]:
+    """The dataset's manifest rows (``file``, ``text``), the first ``limit`` of them."""
     items = [json.loads(ln) for ln in (ds / "manifest.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
-    if limit:
-        items = items[:limit]
-    work = out / "_lstmf"
+    return items[:limit] if limit else items
+
+
+def _make_examples(ds: Path, items: list[dict], work: Path, progress: bool) -> list[Path]:
+    """One ``.lstmf`` per distinct crop (a crop that fails is skipped); stops when none could be made."""
     work.mkdir(parents=True, exist_ok=True)
     lstmf: list[Path] = []
     seen: set[str] = set()
@@ -92,23 +134,32 @@ def finetune_tesseract(dataset_dir: str | Path, base_traineddata: str | Path, ou
                 print(f"  skip {it['file']}: {str(e)[:120]}")
     if not lstmf:
         raise RuntimeError("no .lstmf examples were produced")
-    n_val = max(1, int(len(lstmf) * val_fraction)) if len(lstmf) > 5 else 0
-    train, val = lstmf[n_val:] or lstmf, lstmf[:n_val]
+    return lstmf
+
+
+def _split(lstmf: list[Path], val_fraction: float) -> tuple[list[Path], list[Path]]:
+    """Hold out the first ``val_fraction`` of the examples (at least one) when there are enough of them."""
+    n_val = max(1, int(len(lstmf) * val_fraction)) if len(lstmf) >= MIN_EXAMPLES_FOR_VAL else 0
+    return lstmf[n_val:] or lstmf, lstmf[:n_val]
+
+
+def _write_lists(out: Path, train: list[Path], val: list[Path]) -> None:
+    """The list files ``lstmtraining`` reads its examples from."""
     (out / "train_list.txt").write_text("\n".join(map(str, train)) + "\n", encoding="utf-8")
     if val:
         (out / "eval_list.txt").write_text("\n".join(map(str, val)) + "\n", encoding="utf-8")
-    if progress:
-        print(f"{len(train)} train / {len(val)} eval examples")
+
+
+def _train(base: Path, out: Path, t: TesseractTraining, has_val: bool) -> Path:
+    """Extract the base LSTM and continue training it; returns the checkpoint prefix."""
     base_lstm = out / "base.lstm"
     _run(["combine_tessdata", "-e", base, base_lstm])
     ckpt = out / "checkpoint" / "finetune"
     ckpt.parent.mkdir(parents=True, exist_ok=True)
-    cmd = ["lstmtraining", "--continue_from", base_lstm, "--traineddata", base, "--train_listfile", out / "train_list.txt", "--model_output", ckpt, "--max_iterations", str(iterations)]
-    if val:
+    cmd = ["lstmtraining", "--continue_from", base_lstm, "--traineddata", base, "--train_listfile", out / "train_list.txt", "--model_output", ckpt, "--max_iterations", str(t.iterations)]
+    if has_val:
         cmd += ["--eval_listfile", out / "eval_list.txt"]
-    log = _run(cmd)
-    if progress:
-        print(log[-800:])
-    final = out / f"{lang}.traineddata"
-    _run(["lstmtraining", "--stop_training", "--continue_from", Path(str(ckpt) + "_checkpoint"), "--traineddata", base, "--model_output", final])
-    return final
+    output = _run(cmd)
+    if t.progress:
+        print(output[-LOG_TAIL_CHARS:])
+    return ckpt

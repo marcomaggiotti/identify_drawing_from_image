@@ -73,6 +73,7 @@ def run_segment_benchmark(
     jobs = [(e, v) for e in rank_engines(engines) for v in variants]
 
     def job(ev):
+        """Run one (engine, image variant) pair and report its progress."""
         e, v = ev
         label = f"{e.label} ({v})" if v != "original" else e.label
         progress.emit("engine_start", engine=label, crops=1)
@@ -124,6 +125,7 @@ def consensus_of_rows(rows: list[BenchRow], params: ConsensusConfig | None = Non
 
 
 def sort_rows(rows: list[BenchRow], by: str = "auto") -> list[BenchRow]:
+    """Benchmark rows best first: by error rate when there is a reference, else by agreement, or by engine."""
     if by == "auto":
         by = "cer" if any(r.cer is not None for r in rows) else "agreement"
     if by == "cer":
@@ -134,6 +136,7 @@ def sort_rows(rows: list[BenchRow], by: str = "auto") -> list[BenchRow]:
 
 
 def rows_to_csv(rows: list[BenchRow]) -> str:
+    """The benchmark rows as CSV."""
     buf = io.StringIO()
     w = csv.writer(buf)
     fields = list(asdict(rows[0]).keys()) if rows else list(BenchRow.__dataclass_fields__)
@@ -144,6 +147,7 @@ def rows_to_csv(rows: list[BenchRow]) -> str:
 
 
 def rows_to_json(rows: list[BenchRow], consensus: ConsensusResult | None = None, cascade: ConsensusResult | None = None, reference: str | None = None, box=None) -> str:
+    """The benchmark rows, the all-engine vote and the cascade's decision as JSON."""
     return json.dumps(
         {
             "segment": box,

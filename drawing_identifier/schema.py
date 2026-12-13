@@ -73,6 +73,7 @@ class BBox(BaseModel):
 
     @classmethod
     def from_points(cls, pts: Iterable[Point]) -> "BBox":
+        """The smallest box round the points."""
         pts = list(pts)
         if not pts:
             return cls(x=0, y=0, w=0, h=0)
@@ -93,6 +94,7 @@ class BBox(BaseModel):
         return max(self.w, 0.0) * max(self.h, 0.0)
 
     def iou(self, other: "BBox") -> float:
+        """Intersection over union with another box."""
         ax0, ay0, ax1, ay1 = self.xyxy
         bx0, by0, bx1, by1 = other.xyxy
         iw = max(0.0, min(ax1, bx1) - max(ax0, bx0))
@@ -148,6 +150,7 @@ class Connection(BaseModel):
     attributes: dict[str, Any] = Field(default_factory=dict)
 
     def attached_ids(self) -> list[str]:
+        """Ids of what the line's ends touch (shape or text), in end order, without repeats."""
         out: list[str] = []
         for ep in self.endpoints:
             ref = ep.text_id or ep.shape_id
@@ -255,6 +258,25 @@ class DiagramGraph(BaseModel):
             return f"{s.type.value} {s.id}"
         return ref
 
+    def drop_dangling_references(self) -> None:
+        """Forget references to shapes and texts that are not in the graph (parents, inside / near
+        shapes, connection ends), e.g. after elements were removed."""
+        shape_ids = {s.id for s in self.shapes}
+        text_ids = {t.id for t in self.texts}
+        for s in self.shapes:
+            if s.parent_id not in shape_ids:
+                s.parent_id = None
+        for t in self.texts:
+            if t.inside_shape_id not in shape_ids:
+                t.inside_shape_id = None
+            t.near_shape_ids = [x for x in t.near_shape_ids if x in shape_ids]
+        for c in self.connections:
+            for ep in c.endpoints:
+                if ep.shape_id and ep.shape_id not in shape_ids:
+                    ep.shape_id = None
+                if ep.text_id and ep.text_id not in text_ids:
+                    ep.text_id = None
+
     # --------------------------------------------------------------- id utils
     def next_id(self, prefix: str) -> str:
         """Fresh id, never reusing a number (ids of removed elements may still be referenced).
@@ -265,35 +287,37 @@ class DiagramGraph(BaseModel):
 
     def renumber(self) -> None:
         """Give stable, compact ids (S1.., C1.., T1..) ordered top-to-bottom, left-to-right."""
-        def order(items, key):
-            return sorted(items, key=lambda it: (round(key(it)[1] / 40), key(it)[0]))
-
-        smap: dict[str, str] = {}
-        for i, s in enumerate(order(self.shapes, lambda s: (s.bbox.x, s.bbox.y)), 1):
-            smap[s.id] = f"S{i}"
-        tmap: dict[str, str] = {}
-        for i, t in enumerate(order(self.texts, lambda t: (t.bbox.x, t.bbox.y)), 1):
-            tmap[t.id] = f"T{i}"
-        cmap: dict[str, str] = {}
-        for i, c in enumerate(order(self.connections, lambda c: (c.bbox.x, c.bbox.y)), 1):
-            cmap[c.id] = f"C{i}"
-        allmap = {**smap, **tmap, **cmap}
-
-        def m(x):
-            return allmap.get(x, x) if x else x
-
+        smap = _reading_order_ids(self.shapes, "S")
+        tmap = _reading_order_ids(self.texts, "T")
+        cmap = _reading_order_ids(self.connections, "C")
+        self._rename_references({**smap, **tmap, **cmap})
         for s in self.shapes:
             s.id = smap[s.id]
+        for t in self.texts:
+            t.id = tmap[t.id]
+        for c in self.connections:
+            c.id = cmap[c.id]
+        self._id_floor = {}
+        self.shapes.sort(key=lambda s: int(s.id[1:]))
+        self.texts.sort(key=lambda t: int(t.id[1:]))
+        self.connections.sort(key=lambda c: int(c.id[1:]))
+
+    def _rename_references(self, new_ids: dict[str, str]) -> None:
+        """Point every cross-reference (parents, texts, line ends, relations) at the new ids."""
+
+        def m(x):
+            """The new id of ``x`` (unchanged when it has none)."""
+            return new_ids.get(x, x) if x else x
+
+        for s in self.shapes:
             s.parent_id = m(s.parent_id)
             s.text_inside = [m(x) for x in s.text_inside]
             s.text_near = [m(x) for x in s.text_near]
         for t in self.texts:
-            t.id = tmap[t.id]
             t.inside_shape_id = m(t.inside_shape_id)
             t.near_shape_ids = [m(x) for x in t.near_shape_ids]
             t.connection_id = m(t.connection_id)
         for c in self.connections:
-            c.id = cmap[c.id]
             c.crosses = [m(x) for x in c.crosses]
             c.label_ids = [m(x) for x in c.label_ids]
             for ep in c.endpoints:
@@ -303,23 +327,22 @@ class DiagramGraph(BaseModel):
             r.subject = m(r.subject)
             r.object = m(r.object)
             r.via = m(r.via)
-        self._id_floor = {}
-        self.shapes.sort(key=lambda s: int(s.id[1:]))
-        self.texts.sort(key=lambda t: int(t.id[1:]))
-        self.connections.sort(key=lambda c: int(c.id[1:]))
 
     # ------------------------------------------------------------------- I/O
     def to_json(self, include_trace: bool = True, indent: int | None = 2) -> str:
+        """The graph as JSON, with or without the agents' trace."""
         exclude = None if include_trace else {"trace"}
         return self.model_dump_json(indent=indent, exclude=exclude)
 
     @classmethod
     def from_json(cls, data: str | bytes | dict) -> "DiagramGraph":
+        """A graph from JSON text or an already parsed dict."""
         if isinstance(data, dict):
             return cls.model_validate(data)
         return cls.model_validate(json.loads(data))
 
     def stats(self) -> dict[str, Any]:
+        """Counts for reports and the planner: shapes by type, texts read, relations, nesting depth."""
         by_type: dict[str, int] = {}
         for s in self.shapes:
             by_type[s.type.value] = by_type.get(s.type.value, 0) + 1
@@ -332,3 +355,12 @@ class DiagramGraph(BaseModel):
             "relations": len(self.relations),
             "max_depth": max((s.depth for s in self.shapes), default=0),
         }
+
+
+ROW_HEIGHT_PX = 40  # items whose tops are this close count as one row when numbering
+
+
+def _reading_order_ids(items: list, prefix: str) -> dict[str, str]:
+    """Old id -> new id, numbering the items row by row (tops within a row height), left to right."""
+    ordered = sorted(items, key=lambda it: (round(it.bbox.y / ROW_HEIGHT_PX), it.bbox.x))
+    return {it.id: f"{prefix}{i}" for i, it in enumerate(ordered, 1)}

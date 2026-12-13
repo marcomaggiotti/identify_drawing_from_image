@@ -24,6 +24,8 @@ _listener: contextvars.ContextVar[Listener | None] = contextvars.ContextVar("dra
 
 @contextmanager
 def listening(fn: Listener | None) -> Iterator[None]:
+    """Send the progress events emitted inside the ``with`` block to ``fn``; the previous listener is restored
+    afterwards."""
     token = _listener.set(fn)
     try:
         yield
@@ -32,6 +34,8 @@ def listening(fn: Listener | None) -> Iterator[None]:
 
 
 def emit(event: str, **data: Any) -> None:
+    """Pass an event to the current listener, if there is one. Errors in the listener are logged and ignored, so
+    a broken progress display never breaks the analysis."""
     fn = _listener.get()
     if fn is None:
         return
@@ -46,6 +50,7 @@ def in_context(fn: Callable) -> Callable:
     listener = _listener.get()
 
     def run(*a: Any, **k: Any) -> Any:
+        """Call ``fn`` with the submitting thread's listener installed for the duration of the call."""
         token = _listener.set(listener)
         try:
             return fn(*a, **k)

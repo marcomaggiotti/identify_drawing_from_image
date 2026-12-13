@@ -73,6 +73,7 @@ _FONT_CACHE: dict[str, list[str]] = {}
 
 
 def list_fonts(fonts_dir: str | None) -> list[str]:
+    """Every TrueType / OpenType font under ``fonts_dir`` (searched once, then cached)."""
     if not fonts_dir:
         return []
     if fonts_dir not in _FONT_CACHE:
@@ -84,26 +85,20 @@ def list_fonts(fonts_dir: str | None) -> list[str]:
 
 
 def _hershey(text: str, height: float, rng: np.random.Generator) -> np.ndarray:
+    """``text`` in OpenCV's script font, glyph by glyph with size and baseline jitter.
+
+    A digit right after a letter is written as a subscript (``x1``, ``P2``)."""
     font = cv2.FONT_HERSHEY_SCRIPT_SIMPLEX if rng.random() < 0.6 else cv2.FONT_HERSHEY_SCRIPT_COMPLEX
     if rng.random() < 0.3:
         font |= cv2.FONT_ITALIC
     thick = int(rng.integers(1, 3)) if height < 28 else int(rng.integers(2, 4))
     (_, h1), _ = cv2.getTextSize("Ag", font, 1.0, thick)
-    scale = height / max(h1, 1)
-    # render glyph by glyph with baseline/size jitter, subscripts for trailing digits
-    glyphs = []
-    for i, ch in enumerate(text):
-        sub = ch.isdigit() and i > 0 and text[i - 1].isalpha()
-        s = scale * (0.6 if sub else rng.uniform(0.9, 1.1))
-        (gw, gh), base = cv2.getTextSize(ch, font, s, thick)
-        dy = (0.35 * height if sub else rng.normal(0, 0.05 * height))
-        glyphs.append((ch, s, gw, gh, base, dy))
+    glyphs = _jittered_glyphs(text, font, height / max(h1, 1), thick, height, rng)
     total_w = int(sum(g[2] for g in glyphs) + 0.15 * height * len(glyphs) + 2 * height)
-    H = int(3 * height)
-    img = np.zeros((H, max(8, total_w)), np.uint8)
+    img = np.zeros((int(3 * height), max(8, total_w)), np.uint8)
     x = int(0.5 * height)
     base_y = int(2.0 * height)
-    for ch, s, gw, gh, base, dy in glyphs:
+    for ch, s, gw, dy in glyphs:
         if ch == " ":
             x += int(0.45 * height)
             continue
@@ -112,7 +107,20 @@ def _hershey(text: str, height: float, rng: np.random.Generator) -> np.ndarray:
     return img
 
 
+def _jittered_glyphs(text: str, font: int, scale: float, thick: int, height: float, rng: np.random.Generator) -> list[tuple]:
+    """Per character: (char, font scale, width, baseline shift), with a little random jitter."""
+    glyphs = []
+    for i, ch in enumerate(text):
+        subscript = ch.isdigit() and i > 0 and text[i - 1].isalpha()
+        s = scale * (0.6 if subscript else rng.uniform(0.9, 1.1))
+        (gw, _), _ = cv2.getTextSize(ch, font, s, thick)
+        dy = 0.35 * height if subscript else rng.normal(0, 0.05 * height)
+        glyphs.append((ch, s, gw, dy))
+    return glyphs
+
+
 def _ttf(text: str, height: float, font_path: str) -> np.ndarray:
+    """``text`` rendered with a handwriting font file, about ``height`` pixels tall."""
     size = max(8, int(height * 1.4))
     font = ImageFont.truetype(font_path, size)
     l, t, r, b = font.getbbox(text)
@@ -123,6 +131,7 @@ def _ttf(text: str, height: float, font_path: str) -> np.ndarray:
 
 
 def _distort(mask: np.ndarray, height: float, rng: np.random.Generator) -> np.ndarray:
+    """Make rendered text look handwritten: a random slant and tilt, then a smooth elastic wobble."""
     h, w = mask.shape
     # slant + small rotation
     shear = rng.normal(0.25, 0.15)
@@ -144,6 +153,7 @@ def _distort(mask: np.ndarray, height: float, rng: np.random.Generator) -> np.nd
 
 
 def _crop(mask: np.ndarray) -> np.ndarray:
+    """The mask cropped to its ink."""
     ys, xs = np.nonzero(mask > 12)
     if len(xs) == 0:
         return mask[:1, :1]
@@ -205,6 +215,7 @@ def random_label(rng: np.random.Generator) -> str:
 
 
 def random_sentence(rng: np.random.Generator) -> str:
+    """A sentence from the manuscripts (70%), or 3-7 of their words in random order."""
     if rng.random() < 0.7:
         return SENTENCES[int(rng.integers(0, len(SENTENCES)))]
     words = [w for s in SENTENCES for w in s.split()]

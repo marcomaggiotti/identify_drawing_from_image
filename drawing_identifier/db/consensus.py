@@ -79,28 +79,26 @@ def _parse_area(tokens: list[str], i: int) -> tuple[list[tuple], int]:
             inner, i = _parse_area(tokens, i + 1)
             items.append(("cut", inner))
         elif t == "[":
-            j = i + 1
-            names = []
-            while j < len(tokens) and tokens[j] != "]":
-                names.append(tokens[j])
-                j += 1
+            names, i = _until(tokens, i + 1, "]")
             if names and all(n.startswith("*") for n in names):
                 items.append(("def", [n[1:] for n in names]))
             else:
                 items.append(("coref", [n.lstrip("*") for n in names]))
-            i = j + 1
         elif t == "(":
-            j = i + 1
-            words = []
-            while j < len(tokens) and tokens[j] != ")":
-                words.append(tokens[j])
-                j += 1
+            words, i = _until(tokens, i + 1, ")")
             if words:
                 items.append(("spot", words[0], words[1:]))
-            i = j + 1
         else:
             i += 1  # stray token: ignored rather than failing the whole reading
     return items, i
+
+
+def _until(tokens: list[str], i: int, close: str) -> tuple[list[str], int]:
+    """The tokens from ``i`` up to the ``close`` token, and the index just after it."""
+    j = i
+    while j < len(tokens) and tokens[j] != close:
+        j += 1
+    return tokens[i:j], j + 1
 
 
 def _render(items: list[tuple], names: dict[str, str] | None) -> str:
@@ -214,43 +212,21 @@ def diagram_consensus(interps: list[Interpretation], params: ConsensusConfig | N
     params = params or ConsensusConfig()
     human = [i for i in interps if i.origin == "human" and (i.egif.strip() or i.structure.strip())]
     if human:
-        last = max(human, key=lambda i: i.at)
-        return Consensus(
-            value=last.egif or last.structure, status="confirmed", agreement=1.0, supporters=["human"],
-            method="human interpretation", details={"key": interpretation_key(last), "fol": last.fol},
-        )
+        return _human_interpretation(max(human, key=lambda i: i.at))
     usable = [(i, interpretation_key(i)) for i in interps if i.error is None]
     usable = [(i, k) for i, k in usable if k]
     if not usable:
         return Consensus(status="no_answer", method="no usable interpretation")
-    best_of_family: dict[str, tuple[Interpretation, str]] = {}
-    for i, k in usable:
-        f = tool_family(i.tool)
-        if f not in best_of_family or i.weight > best_of_family[f][0].weight:
-            best_of_family[f] = (i, k)
-    votes = sorted(best_of_family.values(), key=lambda ik: -ik[0].weight)
-    clusters: list[list[tuple[Interpretation, str]]] = []
-    for i, k in votes:
-        for c in clusters:
-            if similarity(c[0][1], k, params.case_sensitive) >= params.similarity:
-                c.append((i, k))
-                break
-        else:
-            clusters.append([(i, k)])
+    votes = _family_votes(usable)
+    clusters = _clusters(votes, params)
     total = sum(i.weight for i, _ in votes)
-    best = max(clusters, key=lambda c: (sum(i.weight for i, _ in c), len(c)))
-    share = sum(i.weight for i, _ in best) / total if total else 0.0
+    best = max(clusters, key=lambda c: (_weight(c), len(c)))
+    share = _weight(best) / total if total else 0.0
     winner = best[0][0]
     supporters = [i.tool for i, k in usable if any(similarity(k, bk, params.case_sensitive) >= params.similarity for _, bk in best)]
-    if len(votes) == 1:
-        status = "single"
-    elif len(best) >= params.min_agree and share >= params.agreement:
-        status = "consensus"
-    else:
-        status = "disputed"
     return Consensus(
         value=winner.egif or winner.structure,
-        status=status,
+        status=_status(len(votes), len(best), share, params),
         agreement=round(share, 4),
         supporters=supporters,
         method="clustered vote on canonical EGIF / structure",
@@ -258,9 +234,57 @@ def diagram_consensus(interps: list[Interpretation], params: ConsensusConfig | N
             "key": best[0][1],
             "fol": winner.fol,
             "families": len(votes),
-            "clusters": [{"key": c[0][1], "tools": [i.tool for i, _ in c], "weight": round(sum(i.weight for i, _ in c), 3)} for c in clusters],
+            "clusters": [{"key": c[0][1], "tools": [i.tool for i, _ in c], "weight": round(_weight(c), 3)} for c in clusters],
         },
     )
+
+
+KeyedVote = tuple[Interpretation, str]  # an interpretation and its comparison key
+
+
+def _human_interpretation(last: Interpretation) -> Consensus:
+    """A person's interpretation: it wins outright."""
+    return Consensus(
+        value=last.egif or last.structure, status="confirmed", agreement=1.0, supporters=["human"],
+        method="human interpretation", details={"key": interpretation_key(last), "fol": last.fol},
+    )
+
+
+def _family_votes(usable: list[KeyedVote]) -> list[KeyedVote]:
+    """One vote per tool family (its heaviest interpretation), heaviest first."""
+    best_of_family: dict[str, KeyedVote] = {}
+    for i, k in usable:
+        f = tool_family(i.tool)
+        if f not in best_of_family or i.weight > best_of_family[f][0].weight:
+            best_of_family[f] = (i, k)
+    return sorted(best_of_family.values(), key=lambda ik: -ik[0].weight)
+
+
+def _clusters(votes: list[KeyedVote], params: ConsensusConfig) -> list[list[KeyedVote]]:
+    """Votes grouped by similar keys; each vote joins the first cluster whose leader it resembles."""
+    clusters: list[list[KeyedVote]] = []
+    for i, k in votes:
+        for c in clusters:
+            if similarity(c[0][1], k, params.case_sensitive) >= params.similarity:
+                c.append((i, k))
+                break
+        else:
+            clusters.append([(i, k)])
+    return clusters
+
+
+def _weight(cluster: list[KeyedVote]) -> float:
+    """The total weight of a cluster's votes."""
+    return sum(i.weight for i, _ in cluster)
+
+
+def _status(n_votes: int, n_backers: int, share: float, params: ConsensusConfig) -> str:
+    """``single`` with one tool; ``consensus`` with enough backers and weight; else ``disputed``."""
+    if n_votes == 1:
+        return "single"
+    if n_backers >= params.min_agree and share >= params.agreement:
+        return "consensus"
+    return "disputed"
 
 
 def summarize_graph(g: DiagramGraph) -> dict[str, Any]:

@@ -24,11 +24,16 @@ NO_VLM = (
 )
 
 
+MAX_WORDS_SHOWN = 8  # words listed per diagram in the Diagrams tab
+
+
 def reading_graph(r: dict[str, Any]) -> DiagramGraph | None:
+    """The graph one VLM saw, rebuilt from its stored reading (None when it failed)."""
     return DiagramGraph.model_validate(r["graph"]) if r.get("graph") else None
 
 
 def reading_markdown(r: dict[str, Any]) -> str:
+    """One VLM's reading: its summary, what it saw and, for the merged one, what it changed."""
     role = "merged into the detections" if r.get("merged") else "second opinion, not merged"
     head = f"### `{r['model']}` · {role}"
     if r.get("error"):
@@ -41,23 +46,35 @@ def reading_markdown(r: dict[str, Any]) -> str:
     body = describe(vg)
     if body.strip():
         md.append(body)
-    f = r.get("fusion") or {}
-    if f:
-        md.append(
-            "**Merged into the detections:** "
-            f"{f.get('matched_shapes', 0)} shapes confirmed, {f.get('retyped', 0)} retyped, {f.get('added_shapes', 0)} added; "
-            f"{f.get('texts_filled', 0)} texts transcribed, {f.get('added_texts', 0)} added; {f.get('added_conns', 0)} connections added."
-        )
+    if r.get("fusion"):
+        md.append(_fusion_line(r["fusion"]))
     return "\n\n".join(md)
 
 
+def _fusion_line(f: dict[str, int]) -> str:
+    """How much of the merged VLM's answer changed the detections."""
+    return (
+        "**Merged into the detections:** "
+        f"{f.get('matched_shapes', 0)} shapes confirmed, {f.get('retyped', 0)} retyped, {f.get('added_shapes', 0)} added; "
+        f"{f.get('texts_filled', 0)} texts transcribed, {f.get('added_texts', 0)} added; {f.get('added_conns', 0)} connections added."
+    )
+
+
 def vlm_markdown(g: DiagramGraph) -> str:
+    """Every VLM's reading of the whole picture, or why there is none."""
     if not g.vlm_readings:
-        why = next((e.message for e in reversed(g.trace) if e.agent == "vlm_analyst"), None)
-        return NO_VLM if not why or "VLM" in why or "no VLM" in why else f"**No VLM interpretation:** {why}"
+        return _no_reading(g)
     n = len(g.vlm_readings)
     intro = f"{n} VLMs read the whole picture; the first one was merged into the detections.\n\n" if n > 1 else ""
     return intro + "\n\n---\n\n".join(reading_markdown(r) for r in g.vlm_readings)
+
+
+def _no_reading(g: DiagramGraph) -> str:
+    """Why no VLM read the page: the analyst's own message, or how to make a VLM available."""
+    why = next((e.message for e in reversed(g.trace) if e.agent == "vlm_analyst"), None)
+    if not why or "VLM" in why:  # "no VLM available" and the like: explain how to get one
+        return NO_VLM
+    return f"**No VLM interpretation:** {why}"
 
 
 def vlm_overlays(image_rgb: np.ndarray | None, g: DiagramGraph) -> list[tuple[np.ndarray, str]]:
@@ -90,6 +107,7 @@ DIAGRAMS_HINT = "Run an analysis to see each diagram on the page cropped on its 
 
 
 def diagram_caption(d: dict) -> str:
+    """A diagram crop's caption: its id and how many shapes and texts it holds."""
     parts = [d["id"]]
     if d.get("shape_ids"):
         parts.append(f"{len(d['shape_ids'])} shape(s)")
@@ -99,17 +117,22 @@ def diagram_caption(d: dict) -> str:
 
 
 def diagrams_markdown(g, enabled: bool = True) -> str:
+    """The list under the diagram crops: size, place, counts and the first words of each diagram."""
     if not enabled:
         return "Tick **Crop each diagram** to find the diagrams on the page and show each one here."
     if not g.diagrams:
         return "No diagram found on this page: no closed outline clearly taller than a line of text."
     texts = {t.id: t.text for t in g.texts}
     rows = [f"**{len(g.diagrams)} diagram(s)**, top to bottom. Each crop is saved as `<name>_diagram_<id>.png`.", ""]
-    for d in g.diagrams:
-        x0, y0, x1, y1 = d["bbox"]
-        words = [texts[t] for t in d.get("text_ids", []) if texts.get(t)]
-        line = f"- **{d['id']}** {x1 - x0}×{y1 - y0}px at ({x0}, {y0}): {len(d.get('shape_ids', []))} shape(s), {len(d.get('text_ids', []))} text(s)"
-        if words:
-            line += ": " + ", ".join(f"“{w}”" for w in words[:8])
-        rows.append(line)
+    rows += [_diagram_line(d, texts) for d in g.diagrams]
     return "\n".join(rows)
+
+
+def _diagram_line(d: dict, texts: dict[str, str]) -> str:
+    """One diagram as a list item, with the words read inside it."""
+    x0, y0, x1, y1 = d["bbox"]
+    words = [texts[t] for t in d.get("text_ids", []) if texts.get(t)]
+    line = f"- **{d['id']}** {x1 - x0}×{y1 - y0}px at ({x0}, {y0}): {len(d.get('shape_ids', []))} shape(s), {len(d.get('text_ids', []))} text(s)"
+    if words:
+        line += ": " + ", ".join(f"“{w}”" for w in words[:MAX_WORDS_SHOWN])
+    return line

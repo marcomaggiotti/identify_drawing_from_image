@@ -16,6 +16,8 @@ class TextBlob:
 
 
 def estimate_text_height(text_mask: np.ndarray, sw: float) -> float:
+    """Typical letter height on the page: the 60th percentile of the heights of the text pieces, ignoring specks
+    and long strokes. Falls back to a multiple of the stroke width when there is too little text."""
     n, _, stats, _ = cv2.connectedComponentsWithStats(text_mask.astype(np.uint8), connectivity=8)
     if n <= 1:
         return max(8.0, 6 * sw)

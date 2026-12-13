@@ -23,6 +23,7 @@ CUT_COLOR = (60, 60, 230)  # BGR red: text cut out as far from the drawings
 
 
 def _fit(img: np.ndarray, max_side: int = MAX_SIDE) -> np.ndarray:
+    """Shrink ``img`` so its longer side is at most ``max_side``; smaller images are returned unchanged."""
     h, w = img.shape[:2]
     s = max_side / max(h, w)
     if s >= 1:
@@ -35,6 +36,7 @@ def _bgr(img: np.ndarray) -> np.ndarray:
 
 
 def _caption(img: np.ndarray, text: str) -> np.ndarray:
+    """Add a band of paper above ``img`` with ``text`` written in it, sized to the image."""
     pad = max(28, img.shape[0] // 30)
     out = cv2.copyMakeBorder(img, pad, 0, 0, 0, cv2.BORDER_CONSTANT, value=PAPER)
     cv2.putText(out, text, (8, int(pad * 0.75)), cv2.FONT_HERSHEY_SIMPLEX, pad / 40, (80, 80, 80), max(1, pad // 20), cv2.LINE_AA)
@@ -42,6 +44,7 @@ def _caption(img: np.ndarray, text: str) -> np.ndarray:
 
 
 def _side_by_side(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Put two images next to each other at the same height, with a white gap between them."""
     h = max(a.shape[0], b.shape[0])
     a = cv2.resize(a, (max(1, int(a.shape[1] * h / a.shape[0])), h))
     b = cv2.resize(b, (max(1, int(b.shape[1] * h / b.shape[0])), h))
@@ -87,6 +90,8 @@ def _diagrams(ctx) -> np.ndarray | None:
 
 
 def _text_blocks(ctx) -> np.ndarray | None:
+    """Picture of the text-only step: the prose cut out onto blank paper with its blocks framed, or None before
+    that step ran."""
     from ..vision.text_blocks import text_only_view
 
     mask = ctx.artifacts.get("text_only_mask")
@@ -96,6 +101,7 @@ def _text_blocks(ctx) -> np.ndarray | None:
 
 
 def _overlay(ctx) -> np.ndarray | None:
+    """The detections found so far drawn on the page, or None before preprocessing produced a working image."""
     if ctx.prep is None:
         return None
     return render_overlay(ctx.image, ctx.graph)
@@ -122,6 +128,7 @@ def _jpeg_uri(img: np.ndarray) -> str:
 
 
 def _detail(cell: dict) -> str:
+    """Extra HTML lines under a cell: the EGIF and logic formula when the step produced them."""
     d = cell.get("data") or {}
     rows = []
     for key, label in (("egif", "EGIF"), ("fol", "FOL")):

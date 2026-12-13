@@ -41,6 +41,8 @@ def _odd(x: float) -> int:
 
 
 def fill_holes(mask: np.ndarray) -> np.ndarray:
+    """Fill the enclosed holes of a binary mask: flood the background from a corner, and everything the flood did
+    not reach is inside."""
     h, w = mask.shape
     ff = mask.copy()
     cv2.floodFill(ff, np.zeros((h + 2, w + 2), np.uint8), (0, 0), 255)
@@ -64,6 +66,8 @@ def kernel(frac: float, diag: float, tone: str | None = None) -> np.ndarray:
 
 
 def illum_flatfield(gray: np.ndarray, sigma_frac: float = 0.06) -> np.ndarray:
+    """Even out the lighting: divide by a strongly blurred copy of the page, so paper becomes a flat grey (128)
+    and ink stays dark."""
     g = gray.astype(np.float32)
     sigma = max(10.0, sigma_frac * max(gray.shape))
     bg = cv2.GaussianBlur(g, (0, 0), sigmaX=sigma, sigmaY=sigma)
@@ -75,6 +79,8 @@ def bin_adaptive(flat: np.ndarray, diag: float, block_frac: float = 0.027, C: in
 
 
 def bin_sauvola(flat: np.ndarray, diag: float, window_frac: float = 0.05, k: float = 0.2, R: float = 128.0) -> np.ndarray:
+    """Sauvola threshold: a pixel is ink when it is darker than its local mean, lowered where the local contrast
+    is low."""
     img = flat.astype(np.float32)
     w = _odd(window_frac * diag)
     mean = cv2.boxFilter(img, -1, (w, w), normalize=True, borderType=cv2.BORDER_REFLECT)
@@ -84,12 +90,15 @@ def bin_sauvola(flat: np.ndarray, diag: float, window_frac: float = 0.05, k: flo
 
 
 def bin_tophat(gray: np.ndarray, diag: float, tone: str, kernel_frac: float = 0.02) -> np.ndarray:
+    """Black top-hat threshold: subtract the page from its morphological closing, which keeps thin dark strokes,
+    then Otsu."""
     bg = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, kernel(kernel_frac, diag, tone))
     _, bw = cv2.threshold(cv2.subtract(bg, gray), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     return bw
 
 
 def _drop_specks(bw: np.ndarray, min_area: int) -> np.ndarray:
+    """Remove the connected ink pieces smaller than ``min_area`` pixels."""
     n, lab, stats, _ = cv2.connectedComponentsWithStats(bw, 8)
     keep = stats[:, cv2.CC_STAT_AREA] >= min_area
     keep[0] = False
@@ -97,6 +106,7 @@ def _drop_specks(bw: np.ndarray, min_area: int) -> np.ndarray:
 
 
 def _border(bw: np.ndarray, m: int) -> np.ndarray:
+    """Clear an ``m``-pixel margin around the image, where scanner edges and shadows sit."""
     bw[:m] = 0
     bw[-m:] = 0
     bw[:, :m] = 0
@@ -138,6 +148,8 @@ class Trace:
 
 
 def raw_family() -> list[Trace]:
+    """The traces for raw scans: each binarisation (adaptive, Sauvola, top-hat) is paired with its gap-bridging
+    and acceptance settings."""
     ff = illum_flatfield
 
     def mk(fn):
@@ -154,6 +166,8 @@ def raw_family() -> list[Trace]:
 
 
 def clean_family(thresh: int = 200) -> list[Trace]:
+    """The traces for clean, already binarised pages: a fixed threshold, then bridging or blob filling at three
+    strengths."""
     def mk():
         return lambda g, d, t: postprocess_clean(binarize_clean(g, thresh), d)
 
@@ -181,6 +195,9 @@ class Candidate:
 
 
 def _ellipse_inlier(contour: np.ndarray, tol: float = 0.18):
+    """Fit an ellipse to a contour and measure the share of contour points lying near it (within ``tol`` of the
+    radius). Returns centre, axes, angle and that share, or None when the contour is too short or the fit
+    degenerate."""
     if len(contour) < 15:
         return None
     (cx, cy), (MA, ma), ang = cv2.fitEllipse(contour)
@@ -196,6 +213,9 @@ def _ellipse_inlier(contour: np.ndarray, tol: float = 0.18):
 
 
 def _cand(c, lo, hi, tr: Trace, cover_lo, cover_hi) -> Candidate | None:
+    """Turn a contour into an oval candidate when its area is in range, it fits an ellipse closely enough, its
+    elongation is acceptable and it covers between ``cover_lo`` and ``cover_hi`` of the fitted ellipse; else
+    None."""
     a = cv2.contourArea(c)
     if a < lo or a > hi:
         return None
@@ -212,6 +232,9 @@ def _cand(c, lo, hi, tr: Trace, cover_lo, cover_hi) -> Candidate | None:
 
 
 def run_trace(gray: np.ndarray, diag: float, tone: str, tr: Trace) -> list[Candidate]:
+    """Run one trace on a page and return its oval candidates. 'bridge' mode thickens the ink to close gaps in
+    outlines and tests every contour; 'fillblob' mode fills closed regions and tests the outline of each one
+    that is not a solid blob."""
     area_tot = gray.shape[0] * gray.shape[1]
     lo, hi = tr.min_area_frac * area_tot, tr.max_area_frac * area_tot
     bw = tr.make_bw(gray, diag, tone)
@@ -304,6 +327,7 @@ class OvalDetection:
     bsupport: float = 0.0
 
     def polygon(self, n: int = 72, offset=(0.0, 0.0)) -> list[tuple[float, float]]:
+        """The ellipse as ``n`` outline points, shifted by ``offset``."""
         (cx, cy), (MA, ma) = self.center, self.axes
         th = math.radians(self.angle)
         ct, st = math.cos(th), math.sin(th)
@@ -316,6 +340,7 @@ class OvalDetection:
 
 
 def _raster(center, axes, angle, ox, oy, sc, grid):
+    """A filled ellipse on a ``grid`` x ``grid`` raster with origin (ox, oy) and scale ``sc``."""
     m = np.zeros((grid, grid), np.uint8)
     cv2.ellipse(m, (int((center[0] - ox) * sc), int((center[1] - oy) * sc)), (max(1, int(axes[0] / 2 * sc)), max(1, int(axes[1] / 2 * sc))), angle, 0, 360, 255, -1)
     return m > 0
@@ -334,6 +359,7 @@ def ellipse_iou(a, b, grid: int = 64) -> float:
 
 
 def _point_in_ellipse(p, det, scale: float = 1.0) -> bool:
+    """True when the point lies inside the ellipse scaled by ``scale``."""
     th = math.radians(det.angle)
     ct, st = math.cos(th), math.sin(th)
     dx, dy = p[0] - det.center[0], p[1] - det.center[1]
@@ -356,44 +382,69 @@ def boundary_support(center, axes, angle, ink_dil: np.ndarray, n: int = 180) -> 
 
 
 def aggregate(cands: list[Candidate], pol: AggPolicy, ink_dil: np.ndarray | None = None) -> list[OvalDetection]:
-    cands = sorted(cands, key=lambda c: -c.inlier)
+    """Vote: candidates that overlap are one oval; an oval is kept when enough traces agree on it with
+    a good fit, or when one trace fits it very well and the ink confirms its outline. Ovals inside a
+    larger one are marked as not external. Largest first."""
+    detections = [d for d in (_detection(cluster, pol, ink_dil) for cluster in _clusters(cands, pol.overlap_min)) if d is not None]
+    detections.sort(key=lambda d: -d.area)
+    _mark_nested(detections)
+    return detections
+
+
+def _clusters(cands: list[Candidate], overlap_min: float) -> list[list[Candidate]]:
+    """Greedy clustering, best fit first: each candidate joins the first cluster whose leader it overlaps."""
     clusters: list[list[Candidate]] = []
-    for c in cands:
-        for cl in clusters:
-            if ellipse_iou(c, cl[0]) >= pol.overlap_min:
-                cl.append(c)
+    for c in sorted(cands, key=lambda c: -c.inlier):
+        for cluster in clusters:
+            if ellipse_iou(c, cluster[0]) >= overlap_min:
+                cluster.append(c)
                 break
         else:
             clusters.append([c])
-    dets: list[OvalDetection] = []
-    for cl in clusters:
-        traces = sorted({m.trace for m in cl})
-        families = sorted({m.family for m in cl})
-        agree = len(traces)
-        mean_inl = float(np.mean([m.inlier for m in cl]))
-        conf = pol.w_agree * min(1.0, agree / max(pol.agree_sat, 1)) + pol.w_fit * mean_inl + (pol.family_bonus if len(families) > 1 else 0.0)
-        rep = max(cl, key=lambda m: m.inlier)
-        bs = 0.0
-        if ink_dil is not None:
-            # a bridged blob's contours run just outside / inside the stroke; the cluster's median
-            # axes sit on the stroke itself, so take the better of the two
-            med = (float(np.median([m.axes[0] for m in cl])), float(np.median([m.axes[1] for m in cl])))
-            bs = max(boundary_support(rep.center, rep.axes, rep.angle, ink_dil), boundary_support(rep.center, med, rep.angle, ink_dil))
-        consensus_ok = agree >= pol.min_agree and conf >= pol.conf_thr
-        solo_ok = rep.inlier >= pol.solo_inlier and bs >= pol.solo_bsupport
-        if not (consensus_ok or solo_ok):
-            continue
-        if ink_dil is not None and bs < pol.bsupport_min:
-            continue
-        dets.append(OvalDetection(rep.center, rep.axes, rep.angle, rep.area, round(min(conf, 1.0), 3), agree, families, traces, mean_inlier=round(mean_inl, 3), bsupport=round(bs, 3)))
-    dets.sort(key=lambda d: -d.area)
+    return clusters
+
+
+def _detection(cluster: list[Candidate], pol: AggPolicy, ink_dil: np.ndarray | None) -> OvalDetection | None:
+    """The oval a cluster stands for, or None when the vote and the ink do not support it."""
+    traces = sorted({m.trace for m in cluster})
+    families = sorted({m.family for m in cluster})
+    agree = len(traces)
+    mean_inlier = float(np.mean([m.inlier for m in cluster]))
+    confidence = pol.w_agree * min(1.0, agree / max(pol.agree_sat, 1)) + pol.w_fit * mean_inlier + (pol.family_bonus if len(families) > 1 else 0.0)
+    best = max(cluster, key=lambda m: m.inlier)
+    support = _outline_support(cluster, best, ink_dil)
+    by_consensus = agree >= pol.min_agree and confidence >= pol.conf_thr
+    by_one_trace = best.inlier >= pol.solo_inlier and support >= pol.solo_bsupport
+    if not (by_consensus or by_one_trace):
+        return None
+    if ink_dil is not None and support < pol.bsupport_min:
+        return None
+    return OvalDetection(
+        best.center, best.axes, best.angle, best.area, round(min(confidence, 1.0), 3), agree, families, traces,
+        mean_inlier=round(mean_inlier, 3), bsupport=round(support, 3),
+    )
+
+
+def _outline_support(cluster: list[Candidate], best: Candidate, ink_dil: np.ndarray | None) -> float:
+    """How much of the oval's outline lies on ink (0 without an ink mask).
+
+    A bridged blob's contours run just outside / inside the stroke; the cluster's median axes sit on
+    the stroke itself, so the better of the two is taken.
+    """
+    if ink_dil is None:
+        return 0.0
+    median_axes = (float(np.median([m.axes[0] for m in cluster])), float(np.median([m.axes[1] for m in cluster])))
+    return max(boundary_support(best.center, best.axes, best.angle, ink_dil), boundary_support(best.center, median_axes, best.angle, ink_dil))
+
+
+def _mark_nested(detections: list[OvalDetection]) -> None:
+    """Ovals whose centre lies well inside a larger one are not external (detections largest first)."""
     externals: list[OvalDetection] = []
-    for d in dets:
+    for d in detections:
         if any(_point_in_ellipse(d.center, e, scale=0.75) for e in externals):
             d.external = False
         else:
             externals.append(d)
-    return dets
 
 
 # ---------------------------------------------------------------- page level
@@ -466,6 +517,8 @@ def reward(dets: list[OvalDetection], gt: list[dict], iou_match: float = 0.5, ex
 
 
 def sample_policy(rng: random.Random) -> AggPolicy:
+    """Draw a random aggregation policy from ``SEARCH_SPACE``; the agreement counts are integers, the other
+    fields floats."""
     kw = {}
     for f in AggPolicy.FIELDS:
         lo, hi = SEARCH_SPACE[f]
