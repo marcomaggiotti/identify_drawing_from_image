@@ -99,6 +99,7 @@ def vlm_view(g: DiagramGraph) -> DiagramGraph:
 
 
 def _yolo_lines(objs: list[dict], w: int, h: int) -> list[str]:
+    """YOLO segmentation label lines: class id, then the polygon in 0..1 image coordinates."""
     lines = []
     for o in objs:
         pts = np.asarray(o["polygon"], float)
@@ -109,68 +110,114 @@ def _yolo_lines(objs: list[dict], w: int, h: int) -> list[str]:
 
 
 def _area(poly) -> float:
+    """Area of a polygon (shoelace formula)."""
     p = np.asarray(poly, float)
     x, y = p[:, 0], p[:, 1]
     return float(0.5 * abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
 
 
+SPLITS = ("train", "val")
+JPEG_QUALITY = 92
+OCR_CROP_PAD = 0.15  # padding round a text crop, as a share of its height
+MIN_OCR_CROP_SIDE = 4
+SEED_STRIDE = 1_000_003  # sample i of dataset seed s gets seed s * SEED_STRIDE + i
+MAX_WORKERS = 8
+PROGRESS_STEPS = 20  # progress lines printed per dataset
+
+
 def _one(args) -> dict:
+    """Generate one sample and write it in every requested format; returns its record.
+
+    ``args`` is one job tuple (idx, seed, split, out_dir, formats, config as a dict), so it
+    can be sent to a worker process."""
     idx, seed, split, out_dir, formats, cfg_dict = args
-    cfg = SynthConfig(**cfg_dict)
-    img, g = generate_sample(seed, cfg)
-    out = Path(out_dir)
-    name = f"syn_{idx:06d}"
-    g.image.path = f"images/{split}/{name}.jpg"
-    cv2.imwrite(str(out / "images" / split / f"{name}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 92])
-    (out / "annotations" / split / f"{name}.json").write_text(g.to_json(include_trace=False), encoding="utf-8")
-    h, w = img.shape[:2]
+    img, g = generate_sample(seed, SynthConfig(**cfg_dict))
+    sample = _Sample(Path(out_dir), split, f"syn_{idx:06d}", img, g)
+    sample.write_page()
     objs = detector_objects(g)
-    rec: dict = {"idx": idx, "name": name, "split": split, "width": w, "height": h, "seed": seed}
+    rec: dict = {"idx": idx, "name": sample.name, "split": split, "width": sample.w, "height": sample.h, "seed": seed}
     if "yolo" in formats:
-        (out / "labels" / split / f"{name}.txt").write_text("\n".join(_yolo_lines(objs, w, h)) + "\n", encoding="utf-8")
+        sample.write_yolo_labels(objs)
     if "coco" in formats:
-        rec["coco"] = [
-            {
-                "category_id": CLASS_ID[o["class"]] + 1,
-                "segmentation": [[round(float(v), 1) for v in np.asarray(o["polygon"]).ravel()]],
-                "bbox": [round(o["bbox"][0], 1), round(o["bbox"][1], 1), round(o["bbox"][2] - o["bbox"][0], 1), round(o["bbox"][3] - o["bbox"][1], 1)],
-                "area": round(_area(o["polygon"]), 1),
-                "iscrowd": 0,
-                "attributes": {k: o[k] for k in ("text", "crossed_out") if k in o},
-            }
-            for o in objs
-        ]
+        rec["coco"] = [_coco_annotation(o) for o in objs]
     if "vlm" in formats:
-        target = graph_to_vlm_target(vlm_view(g))
-        rec["vlm"] = {
-            "id": name,
-            "images": [g.image.path],
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": "<image>\n" + analysis_prompt()},
-                {"role": "assistant", "content": json.dumps(target, ensure_ascii=False, separators=(",", ":"))},
-            ],
-        }
+        rec["vlm"] = _vlm_sample(sample.name, g)
     if "ocr" in formats:
-        rows = []
-        for t in g.texts:
-            if not t.text:
-                continue
-            x0, y0, x1, y1 = (int(round(v)) for v in t.bbox.xyxy)
-            pad = max(3, int(0.15 * (y1 - y0)))
-            crop = img[max(0, y0 - pad) : min(h, y1 + pad), max(0, x0 - pad) : min(w, x1 + pad)]
-            if crop.size == 0 or crop.shape[0] < 4 or crop.shape[1] < 4:
-                continue
-            # undo a 90-degree page rotation so the handwriting in the crop is upright
-            if g.image.content_rotation == 90:
-                crop = cv2.rotate(crop, cv2.ROTATE_90_COUNTERCLOCKWISE)
-            elif g.image.content_rotation == 270:
-                crop = cv2.rotate(crop, cv2.ROTATE_90_CLOCKWISE)
-            fn = f"{name}_{t.id}.png"
-            cv2.imwrite(str(out / "ocr" / split / fn), crop)
-            rows.append(f"{split}/{fn}\t{t.text}\t{int(t.crossed_out)}")
-        rec["ocr"] = rows
+        rec["ocr"] = sample.write_ocr_crops()
     return rec
+
+
+class _Sample:
+    """One generated page and the files written for it under ``out/<kind>/<split>/<name>``."""
+
+    def __init__(self, out: Path, split: str, name: str, img: np.ndarray, g: DiagramGraph):
+        """Keep the page and its ground truth; the graph's image path is set to where the page goes."""
+        self.out, self.split, self.name, self.img, self.g = out, split, name, img, g
+        self.h, self.w = img.shape[:2]
+        g.image.path = f"images/{split}/{name}.jpg"
+
+    def write_page(self) -> None:
+        """The page as JPEG and its full ground truth as DiagramGraph JSON."""
+        cv2.imwrite(str(self.out / "images" / self.split / f"{self.name}.jpg"), self.img, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+        (self.out / "annotations" / self.split / f"{self.name}.json").write_text(self.g.to_json(include_trace=False), encoding="utf-8")
+
+    def write_yolo_labels(self, objs: list[dict]) -> None:
+        """The YOLO segmentation label file of the page."""
+        path = self.out / "labels" / self.split / f"{self.name}.txt"
+        path.write_text("\n".join(_yolo_lines(objs, self.w, self.h)) + "\n", encoding="utf-8")
+
+    def write_ocr_crops(self) -> list[str]:
+        """One upright PNG crop per transcribed text; returns the TSV rows (path, text, crossed out)."""
+        rows = []
+        for t in self.g.texts:
+            crop = self._text_crop(t) if t.text else None
+            if crop is None:
+                continue
+            fn = f"{self.name}_{t.id}.png"
+            cv2.imwrite(str(self.out / "ocr" / self.split / fn), crop)
+            rows.append(f"{self.split}/{fn}\t{t.text}\t{int(t.crossed_out)}")
+        return rows
+
+    def _text_crop(self, t) -> np.ndarray | None:
+        """The text's padded crop, turned so the handwriting is upright; ``None`` when too small."""
+        x0, y0, x1, y1 = (int(round(v)) for v in t.bbox.xyxy)
+        pad = max(3, int(OCR_CROP_PAD * (y1 - y0)))
+        crop = self.img[max(0, y0 - pad) : min(self.h, y1 + pad), max(0, x0 - pad) : min(self.w, x1 + pad)]
+        if crop.size == 0 or crop.shape[0] < MIN_OCR_CROP_SIDE or crop.shape[1] < MIN_OCR_CROP_SIDE:
+            return None
+        # undo a 90-degree page rotation so the handwriting in the crop is upright
+        if self.g.image.content_rotation == 90:
+            return cv2.rotate(crop, cv2.ROTATE_90_COUNTERCLOCKWISE)
+        if self.g.image.content_rotation == 270:
+            return cv2.rotate(crop, cv2.ROTATE_90_CLOCKWISE)
+        return crop
+
+
+def _coco_annotation(o: dict) -> dict:
+    """One detector object as a COCO instance-segmentation annotation (ids are added later)."""
+    x0, y0, x1, y1 = o["bbox"]
+    return {
+        "category_id": CLASS_ID[o["class"]] + 1,
+        "segmentation": [[round(float(v), 1) for v in np.asarray(o["polygon"]).ravel()]],
+        "bbox": [round(x0, 1), round(y0, 1), round(x1 - x0, 1), round(y1 - y0, 1)],
+        "area": round(_area(o["polygon"]), 1),
+        "iscrowd": 0,
+        "attributes": {k: o[k] for k in ("text", "crossed_out") if k in o},
+    }
+
+
+def _vlm_sample(name: str, g: DiagramGraph) -> dict:
+    """A chat sample to fine-tune a VLM: the analysis prompt and the JSON answer the agents expect."""
+    target = graph_to_vlm_target(vlm_view(g))
+    return {
+        "id": name,
+        "images": [g.image.path],
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": "<image>\n" + analysis_prompt()},
+            {"role": "assistant", "content": json.dumps(target, ensure_ascii=False, separators=(",", ":"))},
+        ],
+    }
 
 
 def generate_dataset(
@@ -183,69 +230,25 @@ def generate_dataset(
     workers: int | None = None,
     progress: bool = True,
 ) -> dict:
+    """Generate ``n`` synthetic pages into ``out_dir`` in the requested formats; returns the summary.
+
+    The first ``val_fraction`` of the samples form the validation split. Samples are made in
+    ``workers`` processes (one: in this process); each sample's seed depends only on ``seed``
+    and its index, so the dataset is the same whatever the number of workers.
+    """
     out = Path(out_dir)
     formats = tuple(formats)
     cfg = cfg or SynthConfig()
     if cfg.fonts_dir and not Path(cfg.fonts_dir).is_dir():
         cfg.fonts_dir = None
-    for split in ("train", "val"):
-        (out / "images" / split).mkdir(parents=True, exist_ok=True)
-        (out / "annotations" / split).mkdir(parents=True, exist_ok=True)
-        if "yolo" in formats:
-            (out / "labels" / split).mkdir(parents=True, exist_ok=True)
-        if "ocr" in formats:
-            (out / "ocr" / split).mkdir(parents=True, exist_ok=True)
-    n_val = max(1, int(round(n * val_fraction))) if (n > 1 and val_fraction > 0) else 0
-    jobs = [(i + 1, seed * 1_000_003 + i, "val" if i < n_val else "train", str(out), formats, asdict(cfg)) for i in range(n)]
-    workers = workers or max(1, min(8, (os.cpu_count() or 2)))
-    recs: list[dict] = []
-    if workers == 1:
-        it = map(_one, jobs)
-    else:
-        ex = ProcessPoolExecutor(max_workers=workers)
-        it = ex.map(_one, jobs, chunksize=4)
-    for k, r in enumerate(it, 1):
-        recs.append(r)
-        if progress and (k % max(1, n // 20) == 0 or k == n):
-            print(f"  generated {k}/{n}", flush=True)
-    if workers != 1:
-        ex.shutdown()
-    recs.sort(key=lambda r: r["idx"])
-
+    _make_dirs(out, formats)
+    n_val = _validation_size(n, val_fraction)
+    jobs = [(i + 1, seed * SEED_STRIDE + i, "val" if i < n_val else "train", str(out), formats, asdict(cfg)) for i in range(n)]
+    recs = _run_jobs(jobs, workers or max(1, min(MAX_WORKERS, (os.cpu_count() or 2))), progress)
     if "yolo" in formats:
-        names = "\n".join(f"  {i}: {c}" for i, c in enumerate(DETECTOR_CLASSES))
-        val_dir = "images/val" if n_val else "images/train"
-        (out / "data.yaml").write_text(
-            f"# synthetic hand-drawn diagrams (drawing_identifier)\npath: {out.resolve()}\ntrain: images/train\nval: {val_dir}\nnames:\n{names}\n",
-            encoding="utf-8",
-        )
-    for split in ("train", "val"):
-        part = [r for r in recs if r["split"] == split]
-        if "coco" in formats:
-            images, anns = [], []
-            aid = 1
-            for r in part:
-                images.append({"id": r["idx"], "file_name": f"images/{split}/{r['name']}.jpg", "width": r["width"], "height": r["height"]})
-                for a in r["coco"]:
-                    anns.append({"id": aid, "image_id": r["idx"], **a})
-                    aid += 1
-            coco = {
-                "info": {"description": "drawing_identifier synthetic hand drawings", "version": "1.0"},
-                "images": images,
-                "annotations": anns,
-                "categories": [{"id": i + 1, "name": c} for i, c in enumerate(DETECTOR_CLASSES)],
-            }
-            (out / f"coco_{split}.json").write_text(json.dumps(coco), encoding="utf-8")
-        if "vlm" in formats:
-            with open(out / f"vlm_{split}.jsonl", "w", encoding="utf-8") as fh:
-                for r in part:
-                    fh.write(json.dumps(r["vlm"], ensure_ascii=False) + "\n")
-        if "ocr" in formats:
-            with open(out / "ocr" / f"{split}.tsv", "w", encoding="utf-8") as fh:
-                fh.write("path\ttext\tcrossed_out\n")
-                for r in part:
-                    for row in r["ocr"]:
-                        fh.write(row + "\n")
+        _write_yolo_dataset_file(out, n_val)
+    for split in SPLITS:
+        _write_split_indexes(out, split, [r for r in recs if r["split"] == split], formats)
     summary = {
         "out_dir": str(out),
         "n_train": sum(1 for r in recs if r["split"] == "train"),
@@ -258,3 +261,70 @@ def generate_dataset(
     return summary
 
 
+def _make_dirs(out: Path, formats: tuple[str, ...]) -> None:
+    """The per-split folders the requested formats write into."""
+    kinds = ["images", "annotations"] + [k for k, f in (("labels", "yolo"), ("ocr", "ocr")) if f in formats]
+    for split in SPLITS:
+        for kind in kinds:
+            (out / kind / split).mkdir(parents=True, exist_ok=True)
+
+
+def _validation_size(n: int, val_fraction: float) -> int:
+    """How many samples go to validation: at least one when there is more than one sample."""
+    return max(1, int(round(n * val_fraction))) if (n > 1 and val_fraction > 0) else 0
+
+
+def _run_jobs(jobs: list[tuple], workers: int, progress: bool) -> list[dict]:
+    """Run the sample jobs (in worker processes unless ``workers`` is 1); records sorted by index."""
+    n = len(jobs)
+    recs: list[dict] = []
+    ex = ProcessPoolExecutor(max_workers=workers) if workers != 1 else None
+    results = ex.map(_one, jobs, chunksize=4) if ex else map(_one, jobs)
+    for k, r in enumerate(results, 1):
+        recs.append(r)
+        if progress and (k % max(1, n // PROGRESS_STEPS) == 0 or k == n):
+            print(f"  generated {k}/{n}", flush=True)
+    if ex:
+        ex.shutdown()
+    return sorted(recs, key=lambda r: r["idx"])
+
+
+def _write_yolo_dataset_file(out: Path, n_val: int) -> None:
+    """The ultralytics ``data.yaml`` (validation falls back to the training images when empty)."""
+    names = "\n".join(f"  {i}: {c}" for i, c in enumerate(DETECTOR_CLASSES))
+    val_dir = "images/val" if n_val else "images/train"
+    (out / "data.yaml").write_text(
+        f"# synthetic hand-drawn diagrams (drawing_identifier)\npath: {out.resolve()}\ntrain: images/train\nval: {val_dir}\nnames:\n{names}\n",
+        encoding="utf-8",
+    )
+
+
+def _write_split_indexes(out: Path, split: str, part: list[dict], formats: tuple[str, ...]) -> None:
+    """One split's index files: COCO JSON, VLM chat JSONL and the OCR TSV, as requested."""
+    if "coco" in formats:
+        (out / f"coco_{split}.json").write_text(json.dumps(_coco_index(split, part)), encoding="utf-8")
+    if "vlm" in formats:
+        with open(out / f"vlm_{split}.jsonl", "w", encoding="utf-8") as fh:
+            for r in part:
+                fh.write(json.dumps(r["vlm"], ensure_ascii=False) + "\n")
+    if "ocr" in formats:
+        with open(out / "ocr" / f"{split}.tsv", "w", encoding="utf-8") as fh:
+            fh.write("path\ttext\tcrossed_out\n")
+            for r in part:
+                for row in r["ocr"]:
+                    fh.write(row + "\n")
+
+
+def _coco_index(split: str, part: list[dict]) -> dict:
+    """The COCO file of one split: images, annotations numbered from 1, categories."""
+    images, anns = [], []
+    for r in part:
+        images.append({"id": r["idx"], "file_name": f"images/{split}/{r['name']}.jpg", "width": r["width"], "height": r["height"]})
+        for a in r["coco"]:
+            anns.append({"id": len(anns) + 1, "image_id": r["idx"], **a})
+    return {
+        "info": {"description": "drawing_identifier synthetic hand drawings", "version": "1.0"},
+        "images": images,
+        "annotations": anns,
+        "categories": [{"id": i + 1, "name": c} for i, c in enumerate(DETECTOR_CLASSES)],
+    }

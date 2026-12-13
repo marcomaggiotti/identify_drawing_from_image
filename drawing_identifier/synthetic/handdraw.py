@@ -24,12 +24,14 @@ def smooth_noise(t: np.ndarray, rng: np.random.Generator, octaves: int = 3, base
 
 
 def _rot(points: np.ndarray, angle_deg: float, center) -> np.ndarray:
+    """Points turned by ``angle_deg`` degrees about ``center``."""
     a = math.radians(angle_deg)
     R = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
     return (points - center) @ R.T + center
 
 
 def _densify(poly: np.ndarray, step: float, closed: bool = True) -> np.ndarray:
+    """The polyline with points added every ``step`` pixels along each segment."""
     pts = np.vstack([poly, poly[:1]]) if closed else poly
     out = []
     for a, b in zip(pts[:-1], pts[1:]):
