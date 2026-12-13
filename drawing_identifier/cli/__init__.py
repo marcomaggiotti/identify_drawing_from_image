@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import logging
 
-from . import analysis, data, evaluation, training
+from . import analysis, data, database, evaluation, training
 from .common import config_from, config_overrides
 
 __all__ = ["build_parser", "main", "config_from", "config_overrides"]
@@ -21,7 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="drawid", description="Agentic identification of hand drawings: shapes, nesting, connections and text.")
     ap.add_argument("-v", "--verbose", action="count", default=0)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for area in (analysis, evaluation, data, training):
+    for area in (analysis, evaluation, data, database, training):
         area.register(sub)
     return ap
 

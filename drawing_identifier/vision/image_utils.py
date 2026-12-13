@@ -258,6 +258,17 @@ class ImagePolisher:
 
 # --- loading and orientation -------------------------------------------------------------
 
+@dataclass(frozen=True)
+class OrientationParams:
+    """How :func:`estimate_rotation` decides that a page lies on its side."""
+
+    vertical_ratio: float = 2.0  # turn the page when upright word blobs outweigh flat ones this many times
+    word_max_sw: float = 18.0  # ink pieces smaller than this (x stroke width) are letters / words
+    word_min_px: int = 25  # ...and never less than this many pixels
+    word_merge_sw: float = 2.5  # letters closer than this (x stroke width) merge into one word blob
+    elongation: float = 2.0  # a blob this many times wider than tall is a flat word (or taller: upright)
+
+
 ROTATIONS = {
     0: None,
     90: cv2.ROTATE_90_CLOCKWISE,
@@ -294,14 +305,15 @@ def _small_components(ink: np.ndarray, max_dim: int) -> np.ndarray:
     return keep[lab]
 
 
-def text_direction_ratio(ink: np.ndarray, sw: float) -> float:
+def text_direction_ratio(ink: np.ndarray, sw: float, p: OrientationParams | None = None) -> float:
     """Ink mass of vertically elongated word blobs / horizontally elongated ones.
 
     Words written left-to-right form wide blobs once letters are merged, so a
     ratio well above 1 means the page is lying on its side.
     """
-    text = _small_components(ink, max_dim=int(max(25, 18 * sw)))
-    r = max(2, int(round(2.5 * sw)))
+    p = p or OrientationParams()
+    text = _small_components(ink, max_dim=int(max(p.word_min_px, p.word_max_sw * sw)))
+    r = max(2, int(round(p.word_merge_sw * sw)))
     blobs = cv2.dilate(text.astype(np.uint8), disk(r))
     n, _, st, _ = cv2.connectedComponentsWithStats(blobs, connectivity=8)
     if n <= 1:
@@ -309,12 +321,12 @@ def text_direction_ratio(ink: np.ndarray, sw: float) -> float:
     w = st[1:, cv2.CC_STAT_WIDTH].astype(float)
     h = st[1:, cv2.CC_STAT_HEIGHT].astype(float)
     a = st[1:, cv2.CC_STAT_AREA].astype(float)
-    hor = (a * (w > 2 * h)).sum()
-    ver = (a * (h > 2 * w)).sum()
+    hor = (a * (w > p.elongation * h)).sum()
+    ver = (a * (h > p.elongation * w)).sum()
     return float((ver + 1.0) / (hor + 1.0))
 
 
-def estimate_rotation(ink: np.ndarray, sw: float) -> tuple[int, float]:
+def estimate_rotation(ink: np.ndarray, sw: float, p: OrientationParams | None = None) -> tuple[int, float]:
     """Classical orientation guess: (clockwise rotation to apply, confidence 0..1).
 
     Only distinguishes horizontal from vertical writing; telling 90 from 270 (or
@@ -322,7 +334,8 @@ def estimate_rotation(ink: np.ndarray, sw: float) -> tuple[int, float]:
     for. Without a VLM a vertical page is turned 90 degrees clockwise, the usual
     microfilm convention (both rotated examples in examples/images need it).
     """
-    ratio = text_direction_ratio(ink, sw)
-    if ratio > 2.0:
+    p = p or OrientationParams()
+    ratio = text_direction_ratio(ink, sw, p)
+    if ratio > p.vertical_ratio:
         return 90, float(min(1.0, np.log(ratio) / np.log(20)))
     return 0, float(min(1.0, np.log(1.0 / max(ratio, 1e-6)) / np.log(20)))

@@ -12,7 +12,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from ..config import AppConfig, load_config
+from ..config import AppConfig, config_with, load_config
 from ..export.formats import describe, to_dot, to_mermaid
 from ..export.render import render_overlay
 from ..prompts import PLANNER_PROMPT, SYSTEM_PROMPT
@@ -231,6 +231,7 @@ class Orchestrator:
 
     def analyze(self, image: str | Path | np.ndarray, source: str | None = None, mode: str | None = None) -> AnalysisResult:
         t0 = time.time()
+        self._settings_used: dict[str, dict[str, Any]] = {}
         if isinstance(image, (str, Path)):
             source = source or str(image)
             img = load_image(str(image))
@@ -265,11 +266,20 @@ class Orchestrator:
         return AnalysisResult(ctx.graph, ctx)
 
     # ---------------------------------------------------------------- helpers
-    def _run(self, ctx: AnalysisContext, name: str, **params: Any) -> AgentReport:
+    def _run(self, ctx: AnalysisContext, name: str, settings: dict[str, Any] | None = None, **params: Any) -> AgentReport:
+        """Run one agent. ``settings`` ({"preprocess.max_side": 1200, ...}) change the config for this run only:
+        a workflow node keeps its own tool settings (Workflow tab -> Tools)."""
         ctx.step += 1
         agent = self.agents[name]
-        log.info("[%d] %s %s", ctx.step, name, params or "")
-        rep = agent(ctx, **params)
+        log.info("[%d] %s %s%s", ctx.step, name, params or "", f" settings={settings}" if settings else "")
+        base = agent.config
+        if settings:
+            agent.config = config_with(base, settings)
+            self._settings_used[name] = settings
+        try:
+            rep = agent(ctx, **params)
+        finally:
+            agent.config = base
         log.info("     -> %s", rep.summary)
         return rep
 
@@ -281,7 +291,7 @@ class Orchestrator:
             if not node.enabled:
                 continue
             if node.agent == "verifier":
-                self._verification_loop(ctx, node.params.get("max_rounds"))
+                self._verification_loop(ctx, node.params.get("max_rounds"), node.params.get("settings"))
                 continue
             agent = self.agents[node.agent]
             if not agent.ready(ctx):
@@ -291,16 +301,21 @@ class Orchestrator:
                 continue
             self._run(ctx, node.agent, **node.params)
 
-    def _verification_loop(self, ctx: AnalysisContext, max_rounds: int | None = None) -> None:
+    def _again(self, ctx: AnalysisContext, name: str, **params: Any) -> AgentReport:
+        """Re-run an agent with the tool settings its workflow step last used."""
+        return self._run(ctx, name, settings=self._settings_used.get(name), **params)
+
+    def _verification_loop(self, ctx: AnalysisContext, max_rounds: int | None = None, settings: dict | None = None) -> None:
         verifier = self.agents["verifier"]
-        if "stop" in ctx.facts or not verifier.can_run() or not self.config.verifier.enabled:
+        cfg = config_with(self.config, settings).verifier if settings else self.config.verifier
+        if "stop" in ctx.facts or not verifier.can_run() or not cfg.enabled:
             return
-        rounds = self.config.verifier.max_rounds if max_rounds is None else int(max_rounds)
+        rounds = cfg.max_rounds if max_rounds is None else int(max_rounds)
         for _ in range(max(0, rounds)):
             if not verifier.ready(ctx):
                 return
-            self._run(ctx, "verifier")
-            self._run(ctx, "topology")
+            self._run(ctx, "verifier", settings=settings)
+            self._again(ctx, "topology")
             if "verified" in ctx.facts:
                 return
             requests, ctx.requests = ctx.requests, []
@@ -309,13 +324,13 @@ class Orchestrator:
 
     def _handle_request(self, ctx: AnalysisContext, r: str) -> None:
         if r == "shapes":
-            self._run(ctx, "shapes", mode="merge", relax=True)
+            self._again(ctx, "shapes", mode="merge", relax=True)
         elif r == "connections":
-            self._run(ctx, "connections")
-            self._run(ctx, "text_layout")  # connectors and text share the leftover ink
+            self._again(ctx, "connections")
+            self._again(ctx, "text_layout")  # connectors and text share the leftover ink
         elif r == "text_reader" and self.agents["text_reader"].can_run():
-            self._run(ctx, "text_reader", force=True)
-        self._run(ctx, "topology")
+            self._again(ctx, "text_reader", force=True)
+        self._again(ctx, "topology")
 
     def _default_next(self, ctx: AnalysisContext) -> str | None:
         gave_up = {r.agent for r in ctx.reports if r.skipped}  # skipped/failed once: do not insist
@@ -392,15 +407,15 @@ class Orchestrator:
         g = ctx.graph
         if "stop" not in ctx.facts and "shapes" in ctx.facts:
             if self.agents["topology"].ready(ctx):
-                self._run(ctx, "topology")
+                self._again(ctx, "topology")
         g.renumber()
         if g.eg is not None:
             # the reading refers to shape/text ids and may predate the verifier: redo it on the final graph
-            self._run(ctx, "eg", force=True)
+            self._again(ctx, "eg", force=True)
         if "text_blocks" in ctx.facts or g.text_blocks:
-            self._run(ctx, "text_blocks")  # block ids refer to the renumbered text ids
+            self._again(ctx, "text_blocks")  # block ids refer to the renumbered text ids
         if "diagrams" in ctx.facts or g.diagrams:
-            self._run(ctx, "diagrams")  # so do the ids listed per diagram
+            self._again(ctx, "diagrams")  # so do the ids listed per diagram
         if not g.summary and (g.shapes or g.texts):
             g.summary = describe(g).splitlines()[0]
         vlms = sorted({a.vlm.name for a in self.agents.values() if a.vlm is not None})

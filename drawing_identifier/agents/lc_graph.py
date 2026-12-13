@@ -54,6 +54,8 @@ def build_graph(orc: "Orchestrator", ctx: "AnalysisContext", workflow: "Workflow
     """Compile ``workflow`` into a LangGraph ``StateGraph`` acting on ``ctx``."""
     from langgraph.graph import END, START, StateGraph
 
+    from ..config import config_with
+
     order = [n for n in workflow.order() if n.enabled]
     sg = StateGraph(StepState)
 
@@ -73,7 +75,8 @@ def build_graph(orc: "Orchestrator", ctx: "AnalysisContext", workflow: "Workflow
         return run
 
     def verify(node):
-        cfg = orc.config.verifier
+        settings = node.params.get("settings")
+        cfg = config_with(orc.config, settings).verifier if settings else orc.config.verifier
         max_rounds = cfg.max_rounds if node.params.get("max_rounds") is None else int(node.params["max_rounds"])
 
         def run(state: StepState) -> StepState:
@@ -81,8 +84,8 @@ def build_graph(orc: "Orchestrator", ctx: "AnalysisContext", workflow: "Workflow
             rounds = state.get("rounds", 0)
             if "stop" in ctx.facts or not v.can_run() or not cfg.enabled or not v.ready(ctx) or rounds >= max_rounds:
                 return {"verified": True, "rounds": 0}
-            orc._run(ctx, "verifier")
-            orc._run(ctx, "topology")
+            orc._run(ctx, "verifier", settings=settings)
+            orc._again(ctx, "topology")
             rounds += 1
             done = "verified" in ctx.facts or rounds >= max_rounds
             return {"verified": done, "rounds": 0 if done else rounds, "steps": state.get("steps", 0) + 1}

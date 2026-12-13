@@ -160,3 +160,14 @@ consensus:
   allow_remote: true      # false = never escalate to cloud models
   max_tier: 5             # 0 local OCR, 1 local VLM <=4B, 2 local VLM >4B, 3 cheap cloud, 4 mid cloud, 5 top cloud
   per_engine: false       # true = add one engine at a time instead of a whole tier
+
+# The drawings database (Database tab, `drawid db ...`): files, diagrams, text zones, every
+# tool's reading / interpretation and the consensus. Shaped for Azure Cosmos DB (partition key
+# /fileId); `drawid db push` copies it there once COSMOS_ENDPOINT and COSMOS_KEY are set.
+database:
+  url: sqlite:data/db/drawings.sqlite
+  blobs: data/db/blobs
+  save_analyses: true
+  store_graphs: true
+  cosmos_database: drawings
+  cosmos_container: items

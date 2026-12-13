@@ -24,7 +24,7 @@
 .wf-edge.sel { stroke: #2f80ed; stroke-width: 3.2; }
 .wf-edge.temp { stroke: #2f80ed; stroke-dasharray: 5 4; }
 .wf-edge-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
-.wf-panel { width: 270px; flex: none; border: 1px solid var(--border-color-primary, #cbd2d9); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.wf-panel { width: 340px; flex: none; max-height: 560px; overflow: auto; border: 1px solid var(--border-color-primary, #cbd2d9); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .wf-panel label { font-weight: 600; margin-top: 4px; }
 .wf-title { font-size: 16px; font-weight: 700; }
 .wf-desc, .wf-ph { color: var(--body-text-color-subdued, #52606d); }
@@ -38,3 +38,24 @@
 .wf-help { font-size: 12px; color: var(--body-text-color-subdued, #52606d); margin-top: 6px; }
 /* gradio restyles every checkbox (appearance: none); use the native one inside the editor */
 .wf-check input[type="checkbox"] { appearance: auto; -webkit-appearance: checkbox; background: none; width: 16px; height: 16px; margin: 0 6px 0 0; accent-color: #2f80ed; }
+.wf-tool { border: 1px solid var(--border-color-primary, #cbd2d9); border-radius: 8px; padding: 6px 8px; }
+.wf-tool > summary { cursor: pointer; display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; list-style-position: inside; }
+.wf-tool-name { font-family: ui-monospace, Consolas, monospace; font-weight: 700; font-size: 12px; }
+.wf-tool-kind { font-size: 11px; color: var(--body-text-color-subdued, #52606d); }
+.wf-tool-count { margin-left: auto; font-size: 11px; color: var(--body-text-color-subdued, #52606d); }
+.wf-tool-count.mod { color: #2f80ed; font-weight: 600; }
+.wf-tool-sum { margin: 4px 0; }
+.wf-tool-file, .wf-tool-note { font-size: 11px; color: var(--body-text-color-subdued, #52606d); }
+.wf-tool-file { font-family: ui-monospace, Consolas, monospace; }
+.wf-set { margin: 6px 0 2px; padding-left: 6px; border-left: 3px solid transparent; }
+.wf-set.mod { border-left-color: #2f80ed; }
+.wf-set-top { display: flex; align-items: center; gap: 6px; }
+.wf-set-name { font-family: ui-monospace, Consolas, monospace; font-size: 12px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wf-set-in { width: 120px; border: 1px solid var(--border-color-primary, #cbd2d9); border-radius: 5px; padding: 2px 6px; font: inherit; font-size: 12px; background: var(--input-background-fill, #fff); color: inherit; }
+.wf-set-in[type="checkbox"] { width: 16px; height: 16px; appearance: auto; -webkit-appearance: checkbox; accent-color: #2f80ed; }
+.wf-set-reset { border: none; background: none; cursor: pointer; color: var(--body-text-color-subdued, #52606d); padding: 0 2px; visibility: hidden; }
+.wf-set.mod .wf-set-reset { visibility: visible; }
+.wf-set-help { font-size: 11px; color: var(--body-text-color-subdued, #52606d); }
+.wf-code > summary { cursor: pointer; font-size: 12px; color: #2f80ed; margin-top: 6px; }
+.wf-code pre { max-height: 320px; overflow: auto; font-size: 11px; line-height: 1.35; background: var(--background-fill-secondary, #f5f7fa); border-radius: 6px; padding: 6px; margin: 4px 0 0; white-space: pre; }
+.wf-panel > * { flex-shrink: 0; }

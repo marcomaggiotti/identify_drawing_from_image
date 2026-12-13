@@ -20,8 +20,12 @@ def _resource(name: str) -> str:
     return resources.files("drawing_identifier").joinpath(f"resources/{name}").read_text(encoding="utf-8")
 
 
-def editor_js(catalog: dict | None = None) -> str:
-    return _resource("workflow_editor.js").replace("__CATALOG__", json.dumps(catalog or agent_catalog()))
+def editor_js(catalog: dict | None = None, tools: dict | None = None) -> str:
+    from .step_tools import step_tools
+
+    js = _resource("workflow_editor.js").replace("__CATALOG__", json.dumps(catalog or agent_catalog()))
+    # "</" inside the source code must not close an inline <script>
+    return js.replace("__TOOLS__", json.dumps(tools if tools is not None else step_tools()).replace("</", "<\\/"))
 
 
 def check(value: str) -> tuple[str, str, str | None]:
