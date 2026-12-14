@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import logging
 import os
 import re
@@ -55,6 +56,29 @@ def scaled_size(w: int, h: int, max_side: int | None) -> tuple[int, int]:
     if max_side and max(w, h) > max_side:
         r = max_side / max(w, h)
         return max(1, round(w * r)), max(1, round(h * r))
+    return w, h
+
+
+def sent_dimensions(w: int, h: int, profile: Any) -> tuple[int, int]:
+    """(w, h) of the image a backend sends for a ``w`` x ``h`` image: shrunk to ``max_image_side``,
+    enlarged to ``min_image_side`` when smaller (a small crop is hard to read), then, for models whose
+    processor resizes what it gets (``pixel_multiple``, ``max_pixels``: Qwen2.5-VL), put on that grid
+    the way the processor would (its smart_resize), so the model sees exactly the image we sent and
+    a pixel in its answer is a pixel of that image."""
+    w, h = scaled_size(w, h, getattr(profile, "max_image_side", None))
+    low = getattr(profile, "min_image_side", None)
+    if low and max(w, h) < low:
+        r = low / max(w, h)
+        w, h = max(1, round(w * r)), max(1, round(h * r))
+    m, cap = getattr(profile, "pixel_multiple", None), getattr(profile, "max_pixels", None)
+    if m:
+        w, h = max(m, round(w / m) * m), max(m, round(h / m) * m)
+        if cap and w * h > cap:  # as Qwen's smart_resize: shrink by the area ratio, rounding down
+            beta = math.sqrt(w * h / cap)
+            w, h = max(m, math.floor(w / beta / m) * m), max(m, math.floor(h / beta / m) * m)
+    elif cap and w * h > cap:
+        beta = math.sqrt(w * h / cap)
+        w, h = max(1, math.floor(w / beta)), max(1, math.floor(h / beta))
     return w, h
 
 
@@ -197,14 +221,23 @@ class VLMBackend(ABC):
         return os.environ.get(env) if env else None
 
     def prepare_images(self, images: Sequence[ImageLike]) -> list[Image.Image]:
-        """The images as sent: converted to PIL and shrunk to the profile's ``max_image_side``."""
-        return [resize_max_side(to_pil(im), self.profile.max_image_side) for im in images]
+        """The images as sent: converted to PIL and sized by :func:`sent_dimensions` (shrunk to the profile's
+        ``max_image_side``; for Qwen2.5-VL also enlarged when small and put on its 28-pixel grid)."""
+        out = []
+        for im in images:
+            pil = to_pil(im)
+            size = sent_dimensions(*pil.size, self.profile)
+            if size != pil.size:
+                big = size[0] * size[1] > pil.size[0] * pil.size[1]
+                pil = pil.resize(size, Image.BICUBIC if big else Image.LANCZOS)
+            out.append(pil)
+        return out
 
     def sent_size(self, image) -> tuple[int, int]:
         """(width, height) of the copy of an image array this backend actually sends; answers given
         in pixels refer to that size."""
         h, w = image.shape[:2]
-        return scaled_size(w, h, self.profile.max_image_side)
+        return sent_dimensions(w, h, self.profile)
 
     # -------------------------------------------------------------- abstract
     @abstractmethod

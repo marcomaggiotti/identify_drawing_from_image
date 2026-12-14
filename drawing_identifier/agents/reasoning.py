@@ -12,7 +12,6 @@ import numpy as np
 from ..export.render import render_overlay
 from ..prompts import (
     SYSTEM_PROMPT,
-    VERIFY_PROMPT,
     ModelFrame,
     analysis_prompt,
     as_bool,
@@ -21,6 +20,7 @@ from ..prompts import (
     parse_shape_type,
     parse_vlm_graph,
     ref_id,
+    verify_prompt,
 )
 from ..schema import (
     BBox,
@@ -521,7 +521,8 @@ class VerifierAgent(Agent):
         if not self.config.verifier.enabled:
             return AgentReport(self.name, "disabled in config", skipped=True)
         g = ctx.graph
-        prompt = VERIFY_PROMPT.format(analysis=_analysis_json(g))
+        fmt, sent = self.vlm.profile.bbox_format, self.vlm.sent_size(ctx.image)
+        prompt = verify_prompt(_analysis_json(g, fmt, sent), fmt)  # the analysis in the model's own coordinates
         images = [ctx.image, render_overlay(ctx.image, g)]
         try:
             ans = self.vlm.generate_json(prompt, images, system=SYSTEM_PROMPT)
@@ -531,7 +532,7 @@ class VerifierAgent(Agent):
             return AgentReport(self.name, f"VLM call failed: {e.__class__.__name__}", skipped=True)
         if not isinstance(ans, dict):
             ans = {}
-        changes = apply_corrections(g, ans, self.vlm.profile.bbox_format, self.vlm.sent_size(ctx.image))
+        changes = apply_corrections(g, ans, fmt, sent)
         ctx.feedback.append(ans)
         _record_summary_and_issues(g, ans)
         reruns = _requested_reruns(ans)
@@ -546,9 +547,10 @@ class VerifierAgent(Agent):
         )
 
 
-def _analysis_json(g: DiagramGraph) -> str:
-    """The current analysis in the answer format, without the summary, cut to ``MAX_ANALYSIS_CHARS``."""
-    target = graph_to_vlm_target(g)
+def _analysis_json(g: DiagramGraph, fmt: str = "xyxy_1000", sent: tuple[int, int] | None = None) -> str:
+    """The current analysis in the answer format and the model's coordinates, without the summary, cut to
+    ``MAX_ANALYSIS_CHARS``."""
+    target = graph_to_vlm_target(g, fmt=fmt, sent=sent)
     target.pop("summary", None)
     analysis = json.dumps(target, separators=(",", ":"))
     if len(analysis) > MAX_ANALYSIS_CHARS:

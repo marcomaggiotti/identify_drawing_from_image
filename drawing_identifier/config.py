@@ -22,6 +22,12 @@ class VLMProfile(BaseModel):
     max_image_side: int = 1568
     max_images_per_call: int = 8
     bbox_format: str = "xyxy_1000"  # xyxy_1000 | yxyx_1000 | xyxy_pixels
+    # The size of the image the model really sees. Some processors resize what they are given
+    # (Qwen2.5-VL: sides rounded to multiples of 28, at most ~1 megapixel); a model answering in
+    # pixels answers in *that* image's pixels, so the backend sends an image already of that size.
+    pixel_multiple: int | None = None  # round both sides to a multiple of this
+    max_pixels: int | None = None  # at most this many pixels (width x height)
+    min_image_side: int | None = None  # enlarge smaller images (a small diagram crop) to this longer side
     timeout: float = 180.0
     # consensus ordering: inferred from provider/model/base_url when left unset
     local: bool | None = None  # runs on your own hardware (hf, ollama, localhost servers)
@@ -29,6 +35,30 @@ class VLMProfile(BaseModel):
     cost_rank: float | None = None  # relative price: 0 free/local, 1 cheap ... 5 most expensive
     weight: float | None = None  # vote weight in the consensus (default from the tier)
     extra: dict[str, Any] = Field(default_factory=dict)
+
+    def model_post_init(self, _context: Any) -> None:
+        """Qwen2.5-VL answers boxes in pixels of the image its processor made (sides rounded to multiples
+        of 28, at most 1280 x 28 x 28 pixels), whatever the prompt asks: Qwen2-VL used a 0-1000 grid, 2.5
+        switched to absolute pixels. Read as 0-1000 those answers land too close to the top-left corner,
+        by far on a small diagram crop. So a Qwen2.5-VL profile uses pixels and sends an image of
+        exactly that size, unless the profile sets these itself. A fine-tuned adapter (``extra.adapter_path``)
+        keeps the 0-1000 grid it was trained on."""
+        if not _is_qwen25_vl(self.model) or self.extra.get("adapter_path"):
+            return
+        for field, value in QWEN25_VL_FRAME.items():
+            if field not in self.model_fields_set:
+                setattr(self, field, value)
+
+
+# How Qwen2.5-VL sees an image (its processor's smart_resize with Ollama's and vLLM's defaults),
+# applied to every Qwen2.5-VL profile that does not set these (see VLMProfile.model_post_init).
+QWEN25_VL_FRAME = {"bbox_format": "xyxy_pixels", "pixel_multiple": 28, "max_pixels": 28 * 28 * 1280, "min_image_side": 640}
+
+
+def _is_qwen25_vl(model: str) -> bool:
+    """Whether the model name is a Qwen2.5-VL ("qwen2.5vl:7b", "Qwen/Qwen2.5-VL-3B-Instruct", ...)."""
+    m = model.lower().replace("-", "").replace("_", "")
+    return "qwen2.5vl" in m
 
 
 class OrchestratorConfig(BaseModel):

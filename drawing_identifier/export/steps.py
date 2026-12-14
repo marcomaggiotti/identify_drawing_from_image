@@ -137,9 +137,51 @@ def _detail(cell: dict) -> str:
     return "".join(rows)
 
 
-def steps_html(snapshots: list[dict], title: str | None = None) -> str:
-    """Notebook-style HTML: one cell per step, its summary and the page after it."""
-    if not snapshots:
+def _running_cell(agent: str | None, detail: str | None) -> str:
+    """The cell of the step still running, like Jupyter's ``In [*]``: the agent's name (when known) and what it is on."""
+    what = f"<b>{html.escape(agent)}</b>" if agent else "<b>starting</b>"
+    on = f' <span style="color:#888">· {html.escape(detail)}</span>' if detail else ""
+    return (
+        '<div style="display:flex;gap:10px;margin:0 0 14px 0">'
+        '<div style="min-width:64px;text-align:right;font-family:monospace;color:#1f6feb;padding-top:6px">In&nbsp;[*]:</div>'
+        '<div style="flex:1;border-left:3px solid #f0a020;padding:4px 10px;background:rgba(240,160,32,0.08)">'
+        f'<div style="font-family:monospace">{what}{on}</div>'
+        '<div style="margin-top:2px;color:#888">running… the cell fills in when the step is done; '
+        "the analysis goes on until every step has run (Stop ends it).</div></div></div>"
+    )
+
+
+def _status_line(n_done: int, running: str | bool | None, detail: str | None, note: str | None) -> str:
+    """One line under the title saying where the analysis is, so it is seen without scrolling to the
+    last cell: the step running now and how many are done, or the closing note."""
+    if note:
+        text, color = note, "#d1242f"
+    else:
+        agent = running if isinstance(running, str) else "starting"
+        text = f"In [*]: {agent}" + (f" · {detail}" if detail else "") + f" running… {n_done} step(s) done; new cells appear below."
+        color = "#f0a020"
+    return f'<div style="margin:0 0 12px 0;padding:4px 10px;border-left:3px solid {color};font-family:monospace">{html.escape(text)}</div>'
+
+
+def _note_cell(note: str) -> str:
+    """A closing line under the cells, e.g. that the analysis was stopped."""
+    return (
+        '<div style="margin:0 0 14px 74px;padding:6px 10px;border-left:3px solid #d1242f;background:rgba(209,36,47,0.07)">'
+        f"{html.escape(note)}</div>"
+    )
+
+
+def steps_html(
+    snapshots: list[dict], title: str | None = None, running: str | bool | None = None, detail: str | None = None,
+    note: str | None = None,
+) -> str:
+    """Notebook-style HTML: one cell per step, its summary and the page after it.
+
+    While an analysis runs (the UI's live notebook) ``running`` adds an ``In [*]`` cell for the step
+    in progress (the agent's name, or True before the first agent starts) with ``detail``, what it is
+    on; ``note`` adds a closing line, e.g. that the analysis was stopped.
+    """
+    if not snapshots and not running and not note:
         return "<p>Run an analysis to see the page after every step.</p>"
     cells = []
     for i, c in enumerate(snapshots, 1):
@@ -159,7 +201,13 @@ def steps_html(snapshots: list[dict], title: str | None = None) -> str:
             f' <span style="color:#888">· {c.get("seconds", 0):.2f}s</span></div>'
             f'<div style="margin-top:2px">{html.escape(c.get("summary", ""))}</div>{_detail(c)}{pic}</div></div>'
         )
+    if running:
+        cells.append(_running_cell(running if isinstance(running, str) else None, detail))
+    if note:
+        cells.append(_note_cell(note))
     head = f"<h3>{html.escape(title)}</h3>" if title else ""
+    if running or note:
+        head += _status_line(len(snapshots), running, detail, note)
     return f'<div style="max-width:1150px">{head}{"".join(cells)}</div>'
 
 
