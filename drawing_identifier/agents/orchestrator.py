@@ -37,6 +37,7 @@ from .perception import (
     TriageAgent,
 )
 from .reasoning import TextReaderAgent, VerifierAgent, VLMAnalystAgent
+from .scope import diagrams_ran
 
 log = logging.getLogger(__name__)
 
@@ -487,13 +488,17 @@ class Orchestrator:
 
     def _redo_id_dependent_steps(self, ctx: AnalysisContext) -> None:
         """The existential-graph reading, the text blocks and the diagrams list shape and text ids,
-        which renumbering changed (and the reading may predate the verifier)."""
+        which renumbering changed (and the reading may predate the verifier).
+
+        The diagrams are found early (before the readers) in the default workflow, so they are found
+        again whenever that step ran: the VLM and the verifier may have changed the graph since.
+        """
         g = ctx.graph
         if g.eg is not None:
             self.rerun(ctx, "eg", force=True)
         if "text_blocks" in ctx.facts or g.text_blocks:
             self.rerun(ctx, "text_blocks")
-        if "diagrams" in ctx.facts or g.diagrams:
+        if "diagrams" in ctx.facts or g.diagrams or diagrams_ran(ctx):
             self.rerun(ctx, "diagrams")
 
     def _vlms_used(self) -> list[str]:

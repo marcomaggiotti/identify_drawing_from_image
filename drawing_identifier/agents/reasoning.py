@@ -33,7 +33,9 @@ from ..schema import (
     TextItem,
     TextPlacement,
 )
+from .. import progress
 from .base import Agent, AgentReport, AnalysisContext
+from .scope import UNREAD_KEY, UNREAD_OUTSIDE, in_zones, reading_zones
 
 log = logging.getLogger(__name__)
 
@@ -54,9 +56,10 @@ DEFAULT_READING_CONFIDENCE = 0.7  # for engines that give no confidence
 class TextReaderAgent(Agent):
     name = "text_reader"
     description = (
-        "Read (transcribe) the handwriting in every text region: with the agent's VLM, a local OCR "
+        "Read (transcribe) the handwriting in the text regions: with the agent's VLM, a local OCR "
         "(Tesseract / EasyOCR / TrOCR), or a consensus cascade that starts with local and small engines "
-        "and escalates to bigger / cloud models only for the regions they disagree on."
+        "and escalates to bigger / cloud models only for the regions they disagree on. With text.scope "
+        "diagrams (the default) only the text in the diagrams is read; the prose only when asked."
     )
     requires = ("text_regions",)
     provides = ("text_read",)
@@ -73,23 +76,47 @@ class TextReaderAgent(Agent):
         return True
 
     def run(self, ctx: AnalysisContext, force: bool = False, ids: list[str] | None = None, **_: Any) -> AgentReport:
-        """Read the texts that still need it with the configured engine or the consensus cascade."""
-        todo = self._texts_to_read(ctx.graph, force, ids)
+        """Read the texts that still need it with the configured engine or the consensus cascade.
+
+        With ``text.scope: diagrams`` the texts outside the diagrams are left unread (marked so, and
+        counted in the report); texts asked for by id are always read.
+        """
+        todo, outside = self._texts_to_read(ctx, force, ids)
         if not todo:
-            return AgentReport(self.name, "nothing to read")
+            return AgentReport(self.name, "nothing to read" + _outside_note(outside), {"outside": outside})
         crops = {t.id: self._crop(ctx.image, t, ctx.th) for t in todo}
         if self.config.text.ocr == "consensus":
-            return self._run_consensus(todo, crops)
-        return self._run_single_engine(todo, crops)
+            rep = self._run_consensus(todo, crops)
+        else:
+            rep = self._run_single_engine(todo, crops)
+        rep.summary += _outside_note(outside)
+        rep.data["outside"] = outside
+        return rep
 
-    def _texts_to_read(self, g: DiagramGraph, force: bool, ids: list[str] | None) -> list[TextItem]:
-        """Unread or unsure texts (all of them with ``force``, except those the verifier corrected),
-        or exactly ``ids``; inside shapes first, then near, then free, top to bottom."""
-        todo = [t for t in g.texts if (force and "verifier" not in t.source) or not t.text or t.confidence < TRUSTED_READING]
+    def _texts_to_read(self, ctx: AnalysisContext, force: bool, ids: list[str] | None) -> tuple[list[TextItem], int]:
+        """The texts to read now, and how many were left out because they are outside the diagrams.
+
+        Unread or unsure texts (all of them with ``force``, except those the verifier corrected), or
+        exactly ``ids``; with ``text.scope: diagrams`` only those in a diagram's box (an explicit
+        ``ids`` list is read whatever the scope). Inside shapes first, then near, then free, top to
+        bottom. A text left out gets ``attributes["unread"]`` saying why, so the views can tell
+        "not read on purpose" from "could not be read".
+        """
+        g = ctx.graph
         if ids:
-            todo = [t for t in g.texts if t.id in set(ids)]
+            todo, outside = [t for t in g.texts if t.id in set(ids)], []
+        else:
+            todo = [t for t in g.texts if (force and "verifier" not in t.source) or not t.text or t.confidence < TRUSTED_READING]
+            zones = reading_zones(ctx, self.config)
+            outside = [] if zones is None else [t for t in todo if not in_zones(t.bbox, zones)]
+            todo = [t for t in todo if t not in outside]
+        for t in outside:
+            if not t.text:
+                t.attributes[UNREAD_KEY] = UNREAD_OUTSIDE
+        for t in todo:
+            t.attributes.pop(UNREAD_KEY, None)  # it is being read now
         todo.sort(key=lambda t: (READ_ORDER[t.placement], t.bbox.y, t.bbox.x))
-        return todo[: self.config.text.max_items]
+        return todo[: self.config.text.max_items], len(outside)
 
     def _crop(self, img: np.ndarray, t: TextItem, th: float) -> np.ndarray:
         """The text's box with a margin, enlarged to at least ``MIN_CROP_HEIGHT`` px."""
@@ -168,6 +195,13 @@ class TextReaderAgent(Agent):
         )
 
 
+def _outside_note(outside: int) -> str:
+    """The report's note on the texts left unread because they are outside the diagrams."""
+    if not outside:
+        return ""
+    return f"; {outside} text(s) outside the diagrams not read (text.scope: page reads them)"
+
+
 def _apply_reading(t: TextItem, r, tag: str) -> bool:
     """Take one engine's reading of a text; True when it gave text."""
     if r is None or not r.ok:
@@ -216,7 +250,11 @@ def _failed_reading(model: str, error: Exception) -> dict:
 
 class VLMAnalystAgent(Agent):
     name = "vlm_analyst"
-    description = "Ask the VLM for a holistic reading of the whole drawing (shapes, texts, connections) and fuse it with the geometric detections: confirms types, adds missed elements, provides transcriptions."
+    description = (
+        "Ask the VLM for a holistic reading of the drawing (shapes, texts, connections) and fuse it with the "
+        "geometric detections: confirms types, adds missed elements, provides transcriptions. With text.scope "
+        "diagrams (the default) the VLM is shown each diagram's crop, not the whole page."
+    )
     requires = ("text_regions",)
     provides = ("vlm_analysis",)
     uses_vlm = True
@@ -224,66 +262,126 @@ class VLMAnalystAgent(Agent):
 
     others: list = []  # other available VLMs that also read the page (set by the orchestrator)
 
-    def _read(self, vlm, ctx: AnalysisContext) -> DiagramGraph:
-        """One VLM's reading of the whole page, as a graph in page pixels."""
-        g = ctx.graph
-        fmt = vlm.profile.bbox_format
-        data = vlm.generate_json(analysis_prompt(fmt), [ctx.image], system=SYSTEM_PROMPT, max_tokens=vlm.profile.max_tokens)
-        return parse_vlm_graph(data, g.image.width, g.image.height, fmt, source="vlm", sent_size=vlm.sent_size(ctx.image))
-
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
-        """Merge the main VLM's reading into the detections; the other VLMs' readings are kept beside it."""
+        """Merge the main VLM's reading into the detections; the other VLMs' readings are kept beside it.
+
+        What the VLMs are shown follows ``text.scope``: each diagram's crop (the default), or the
+        whole page. When the diagrams step ran and found no diagram, there is nothing to show them.
+        """
         if not self.config.vlm_analyst.enabled:
             return AgentReport(self.name, "disabled in config", skipped=True)
         ctx.graph.vlm_readings = []
-        merged = self._merge_main_reading(ctx)
-        self._add_second_opinions(ctx)
-        return self._report(ctx.graph, merged)
+        zones = self._zones(ctx)
+        if zones == []:
+            return AgentReport(self.name, "no diagram on the page: nothing for the VLM to read (text.scope: page shows it the whole page)", skipped=True)
+        merged = self._merge_main_reading(ctx, zones)
+        self._add_second_opinions(ctx, zones)
+        return self._report(ctx.graph, merged, zones)
 
-    def _merge_main_reading(self, ctx: AnalysisContext) -> tuple[DiagramGraph, dict] | None:
+    def _zones(self, ctx: AnalysisContext) -> list[dict] | None:
+        """The diagrams to show the VLMs, largest first and at most ``vlm_analyst.max_diagrams`` of
+        them; None to show the whole page (see agents/scope.py)."""
+        zones = reading_zones(ctx, self.config)
+        if zones is None:
+            return None
+        by_size = sorted(zones, key=lambda d: (d["bbox"][2] - d["bbox"][0]) * (d["bbox"][3] - d["bbox"][1]), reverse=True)
+        return by_size[: max(0, int(self.config.vlm_analyst.max_diagrams))]
+
+    def _read(self, vlm, ctx: AnalysisContext, zones: list[dict] | None) -> tuple[DiagramGraph, dict]:
+        """One VLM's reading as a graph in page pixels, and how it was read (for the views).
+
+        With ``zones`` the VLM reads each diagram's crop on its own and the answers are joined into
+        one graph (moved back to their place on the page); without, it reads the whole page.
+        """
+        if zones is None:
+            return self._read_image(vlm, ctx.image), {"scope": "page"}
+        return self._read_diagrams(vlm, ctx, zones)
+
+    def _read_image(self, vlm, image: np.ndarray) -> DiagramGraph:
+        """The VLM's reading of one image (the page or a crop), in that image's pixels."""
+        h, w = image.shape[:2]
+        fmt = vlm.profile.bbox_format
+        data = vlm.generate_json(analysis_prompt(fmt), [image], system=SYSTEM_PROMPT, max_tokens=vlm.profile.max_tokens)
+        return parse_vlm_graph(data, w, h, fmt, source="vlm", sent_size=vlm.sent_size(image))
+
+    def _read_diagrams(self, vlm, ctx: AnalysisContext, zones: list[dict]) -> tuple[DiagramGraph, dict]:
+        """Read every diagram's crop and join the answers into one graph on the page.
+
+        A crop whose answer cannot be used is listed in ``failed`` and the others still count; only
+        when every crop failed is the reading unusable (the first error is raised). The summaries
+        are kept per diagram ("D1: ...").
+        """
+        g = DiagramGraph()
+        g.image.width, g.image.height = ctx.image.shape[1], ctx.image.shape[0]
+        summaries: list[str] = []
+        failed: list[dict] = []
+        errors: list[Exception] = []
+        for n, d in enumerate(zones, 1):
+            progress.emit("detail", text=f"{d['id']} ({n}/{len(zones)})")
+            x0, y0, x1, y1 = (int(v) for v in d["bbox"])
+            try:
+                part = self._read_image(vlm, ctx.image[y0:y1, x0:x1])
+            except Exception as e:
+                log.warning("vlm_analyst (%s) could not read %s: %s", vlm.name, d["id"], e)
+                failed.append({"diagram": d["id"], "error": f"{e.__class__.__name__}: {e}"[:300]})
+                errors.append(e)
+                continue
+            part.shift(x0, y0)
+            g.absorb(part)
+            if part.summary:
+                summaries.append(f"{d['id']}: {part.summary}")
+            if g.is_drawing is None:
+                g.is_drawing = part.is_drawing
+        if errors and len(errors) == len(zones):
+            raise errors[0]
+        g.summary = " ".join(summaries) or None
+        return g, {"scope": "diagrams", "diagrams": [d["id"] for d in zones], "failed": failed}
+
+    def _merge_main_reading(self, ctx: AnalysisContext, zones: list[dict] | None) -> tuple[DiagramGraph, dict] | None:
         """The main VLM's reading fused into the detections, with its summary; None when unusable.
 
         Its own view of the page (its ids, before fusion) is kept to show beside the detections.
         """
         g = ctx.graph
         try:
-            vg = self._read(self.vlm, ctx)
+            vg, how = self._read(self.vlm, ctx, zones)
             stats = fuse(g, vg)
         except Exception as e:
             log.warning("vlm_analyst failed: %s", e)
             g.vlm_readings.append(_failed_reading(self.vlm.name, e))
             return None
-        g.vlm_readings.append({"model": self.vlm.name, "merged": True, "fusion": stats, "graph": vg.model_dump(mode="json", exclude={"trace"})})
+        g.vlm_readings.append({"model": self.vlm.name, "merged": True, "fusion": stats, **how, "graph": vg.model_dump(mode="json", exclude={"trace"})})
         if vg.summary:
             g.summary = vg.summary
         if g.is_drawing is None and vg.is_drawing is not None:
             g.is_drawing = vg.is_drawing
         return vg, stats
 
-    def _add_second_opinions(self, ctx: AnalysisContext) -> None:
-        """The other VLMs' readings, shown side by side, not merged."""
+    def _add_second_opinions(self, ctx: AnalysisContext, zones: list[dict] | None) -> None:
+        """The other VLMs' readings (of the same diagrams or page), shown side by side, not merged."""
         g = ctx.graph
         for other in self.others:
             try:
-                og = self._read(other, ctx)
-                g.vlm_readings.append({"model": other.name, "merged": False, "graph": og.model_dump(mode="json", exclude={"trace"})})
+                og, how = self._read(other, ctx, zones)
+                g.vlm_readings.append({"model": other.name, "merged": False, **how, "graph": og.model_dump(mode="json", exclude={"trace"})})
             except Exception as e:
                 log.warning("vlm_analyst (%s) failed: %s", other.name, e)
                 g.vlm_readings.append(_failed_reading(other.name, e))
 
-    def _report(self, g: DiagramGraph, merged: tuple[DiagramGraph, dict] | None) -> AgentReport:
-        """What the VLM saw and what the fusion changed."""
-        extra = f"; {len(self.others)} other VLM(s) also read the page" if self.others else ""
+    def _report(self, g: DiagramGraph, merged: tuple[DiagramGraph, dict] | None, zones: list[dict] | None) -> AgentReport:
+        """What the VLM saw (of which diagrams) and what the fusion changed."""
+        extra = f"; {len(self.others)} other VLM(s) also read it" if self.others else ""
+        where = "the whole page" if zones is None else f"{len(zones)} diagram crop(s)"
         if merged is None:
-            return AgentReport(self.name, f"VLM answer unusable{extra}", {"readings": len(g.vlm_readings)}, skipped=True)
+            return AgentReport(self.name, f"VLM answer unusable ({where}){extra}", {"readings": len(g.vlm_readings)}, skipped=True)
         vg, stats = merged
         return AgentReport(
             self.name,
-            "VLM saw {vs} shapes / {vt} texts / {vc} connections; fused: {matched_shapes} matched, {added_shapes} shapes added, {retyped} retyped, {texts_filled} texts transcribed, {added_texts} texts added, {added_conns} connections added".format(
-                vs=len(vg.shapes), vt=len(vg.texts), vc=len(vg.connections), **stats
+            "VLM read {where}: {vs} shapes / {vt} texts / {vc} connections; fused: {matched_shapes} matched, {added_shapes} shapes added, {retyped} retyped, {texts_filled} texts transcribed, {added_texts} texts added, {added_conns} connections added".format(
+                where=where, vs=len(vg.shapes), vt=len(vg.texts), vc=len(vg.connections), **stats
             )
             + extra,
-            {**stats, "readings": len(g.vlm_readings)},
+            {**stats, "readings": len(g.vlm_readings), "crops": 0 if zones is None else len(zones)},
         )
 
 

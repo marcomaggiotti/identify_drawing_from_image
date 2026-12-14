@@ -77,6 +77,7 @@ class TextConfig(BaseModel):
     regions: str = "morph"  # morph (ink grouping) | craft (CRAFT word detector, needs easyocr)
     near_scale: float = 2.5
     ocr: str = "vlm"  # vlm | consensus | tesseract | easyocr | trocr | <engine id> | none
+    scope: str = "diagrams"  # diagrams: read only the text in the diagrams (the VLM sees each diagram's crop) | page: the prose too
     batch_size: int = 6
     crop_pad: int = 6
     max_items: int = 150
@@ -108,10 +109,14 @@ class DiagramsConfig(ToggleConfig):
     min_area_lines2: float = 16.0  # smallest enclosed area of a figure
     grow_lines: float = 1.5  # how far round a figure its labels and lines are taken in
     pad_lines: float = 0.4  # margin round each crop
+    whole_drawing: bool = True  # take in the whole drawing: lines leaving a figure, outlines round it (never cut)
+    frame_lines: float = 1.5  # how far round a figure an outline drawn round it is looked for
+    split_lines: float = 1.0  # split a diagram where empty paper this wide runs right across it (0 = never)
 
 
 class AnalystConfig(ToggleConfig):
     compare: str = "all"  # with default_vlm auto: also read the page with the other available VLMs (all | local | none)
+    max_diagrams: int = 12  # with text.scope diagrams: crops sent to each VLM at most (the largest diagrams first)
 
 
 class VerifierConfig(BaseModel):

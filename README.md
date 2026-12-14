@@ -19,9 +19,9 @@ Classical computer vision does the geometry, a **pluggable VLM** of your choice 
 
 1. **Clean the page**: crop it out of the scanner frame, fix the rotation, binarise the ink and optionally drop paragraphs of prose.
 2. **Find the geometry** with classical CV (plus, as options, a YOLO detector trained on synthetic pages and an oval ensemble): the shapes, the lines and arrows between them, and where text is written.
-3. **Work out the structure**: what is nested in what, which text is inside or near which shape, and what each line end touches.
-4. **Ask a VLM** for an overall reading and merge it with the geometry. Any provider can be used, including none.
-5. **Read every text** with a local-first consensus: free local OCR first, then small and large local VLMs, then the cloud, moving up a tier only while engines disagree.
+3. **Work out the structure**: what is nested in what, which text is inside or near which shape, what each line end touches, and where each separate diagram is.
+4. **Ask a VLM** for its reading of each diagram (its crop) and merge it with the geometry. Any provider can be used, including none.
+5. **Read the text in the diagrams** with a local-first consensus: free local OCR first, then small and large local VLMs, then the cloud, moving up a tier only while engines disagree. The prose around the diagrams is read only when asked.
 6. **Verify**: the VLM checks a numbered overlay of the detections and corrects it.
 7. **Output** a JSON graph, an overlay image, DOT / Mermaid, a text description and a searchable index.
 
@@ -262,11 +262,37 @@ The [`freehand/`](freehand/) folder runs a [FreeHand](https://github.com/microso
 
 ## Each diagram, cropped
 
-The `diagrams` step finds each separate diagram on the page and crops it; the Analyse tab's **Diagrams** tab shows them one by one (tick or untick **Crop each diagram**), and each crop is saved as `<name>_diagram_D1.png`, `_D2`, ... The list is in the JSON as `diagrams`, with the shapes, texts and lines inside each.
+The `diagrams` step finds each separate diagram on the page and crops it; the Analyse tab's **Diagrams** tab shows them as a grid of previews (tick or untick **Crop each diagram**), and each crop is saved as `<name>_diagram_D1.png`, `_D2`, ... The list is in the JSON as `diagrams`, with the shapes, texts and lines inside each.
 
-A diagram starts from a closed outline (an oval, a box, a cut) clearly bigger than a line of text, then takes in the labels and lines round it. Outlines are found directly in the ink, also in fainter pencil, so a thin or low-resolution oval the shape detector misses still counts; shapes the detector did find are used too. Sizes are measured in text-line heights, so the settings (`diagrams:` in the config) work at any resolution.
+A diagram starts from a closed outline (an oval, a box, a cut) clearly bigger than a line of text, or an outline left open (cut by the page edge), then takes in the labels and lines round it. Outlines are found directly in the ink, also in fainter pencil, so a thin or low-resolution oval the shape detector misses still counts; shapes the detector did find are used too. Sizes are measured in text-line heights, so the settings (`diagrams:` in the config) work at any resolution.
 
-Example: on `examples/images/two_diagrams_rotated.png`, a low-resolution page turned 90°, the two "man / wounded" ovals come out as D1 and D2, upright, with their labels and without the prose around them. Known limits: an oval whose outline is broken in the scan is missed (`oval_with_sentence.png`), and ruled boxes or heavily overwritten prose can come out as small extra diagrams.
+**A crop never cuts the drawing** (`diagrams.whole_drawing`, on by default). Each diagram takes in:
+- everything drawn connected to its outline: a line of identity leaving the cut and the word written at its end, a second box joined by a heavy line;
+- every outline drawn round it, so a nested figure comes with all its outer cuts and frames. A dashed or broken frame counts when its strokes run along at least three sides (within `frame_lines` of the figure) and is followed past the corners; a single stroke running the whole height of one side counts too;
+- every line the line step found that starts inside it, or a heavy line that crosses it.
+
+Prose next to a diagram is not taken in: its words are short and never run along a vertical side. The page's straight rules (a margin rule, the scan's border, strokes longer than 60% of the page) do not join a figure to the rest of the page, though a figure drawn across the margin rule stays whole. Diagrams whose crops then overlap by half become one.
+
+**Two figures are never cropped as one.** A shape from the shape step starts a diagram only when ink really runs along its outline, so a phantom rectangle pieced together from the sides of two figures side by side (and a dotted rule above them) cannot join them. As a last step, a diagram is split wherever empty paper at least one line height wide (`diagrams.split_lines`) runs right across it, ignoring dots and lines running through the whole crop; each side must hold a figure of its own, so a label stays with its figure. A line of identity drawn from one figure to the other leaves no such gap, so a graph drawn as two joined parts stays one diagram.
+
+Example: on `examples/images/two_diagrams_rotated.png`, a low-resolution page turned 90°, the two "man / wounded" ovals come out as D1 and D2, upright, with their labels and without the prose around them. On `examples/images/rotated_nested_rectangles.jpg` the four figures come out whole, the big one with all four of its frames, two of them drawn as broken strokes. Known limits: an oval whose outline is broken in the scan is missed (`oval_with_sentence.png`); ruled boxes or heavily overwritten prose can come out as small extra diagrams; and a line too faint to survive binarisation, which the line step also misses, cannot hold two parts of a figure together (the "rejects" oval next to D4 on `logic_universal_color.webp`).
+
+**Each diagram's segments lead to their detections.** Click a preview and the diagram is shown below it, enlarged (up to 4× on a low-resolution page, so small writing is legible), with only its own segments drawn on it: the shapes, lines and texts found in it. The same segments are listed beside the picture. Click one in the picture, or pick it from the list, and the **Detections** tab opens with that detection pointed out in magenta on the page (the rest faded) and its details below:
+- a shape: how sure the detector is and which one found it, what it is inside and how deep, what it contains, the text inside and near it, and the lines touching or crossing it;
+- a line: what each end touches (and whether it has an arrow head), what it crosses, its labels;
+- a text: its reading, or why it was not read, each engine's reading and the consensus, and where it is written (inside a shape, on a line, near one, or free).
+
+**← Back to diagram D1** returns to the Diagrams tab, and **Show all** clears the highlight. When a click falls on several detections, the smallest one under it wins: a word before the oval it is written in, the oval's outline before the region it encloses. Detections lying exactly on top of each other can be reached through the list. A click on empty paper changes nothing.
+
+## Reading the diagrams first
+
+By default only the text in the diagrams is read (`text.scope: diagrams`). Reading handwriting is the slow part of an analysis, and most of the writing on a manuscript page is prose. So the diagrams are found right after the shapes and lines, before anything reads handwriting, and then:
+- the text reader transcribes only the texts lying in a diagram's box. The others are left unread, marked `"unread": "outside the diagrams ..."` in the JSON;
+- the VLM is shown each diagram's crop on its own, not the whole page: at most `vlm_analyst.max_diagrams` (12), the largest first. Its answers are put back in place on the page. It sees each diagram larger, and it cannot place lines of prose inside a figure. A crop whose answer cannot be used does not lose the others.
+
+To read the prose as well, tick **Read the text outside the diagrams too** in the Analyse tab, or run `drawid analyze page.jpg --read-all-text` (`text.scope: page`). A single zone can also be read on its own in the Database tab. When the diagrams step is switched off (untick **Crop each diagram**), the whole page is read as before. When no diagram is found on a page, nothing is read.
+
+On the example pages, the default reads 9 of the 68 text regions on `two_diagrams_rotated.png`, 15 of 72 on `robber_policeman_graph.jpg` and 34 of 92 on `logic_universal_color.webp`. The broken oval on `oval_with_sentence.png` is not found, so nothing is read there unless asked.
 
 ## The page after every step
 
@@ -276,7 +302,7 @@ The **Steps** tab in the Analyse tab shows the analysis like a notebook: one cel
 
 - **Agents tab:** one row per agent, with its step in the workflow from the Workflow tab (`off` when switched off there), the facts it needs and gives, which VLM it would use with the current config, and its parameters. Click a row for details: which agents feed it and which use its output, what re-running it makes stale, and its config section.
 - **Edit this agent (Agents tab):** pick an agent, then switch its step on or off, choose its VLM, and change its parameters and its tools' settings in the table (each row shows the default and what it does). **Apply to the workflow** writes them into the workflow that Analyse runs, the same graph as the Workflow tab. Only values that differ from the default are stored. Agents with several steps, such as `topology`, can be edited one step at a time or all together. The VLM choice is the Analyse tab's per-agent VLM. **Reset** puts the agent back to its defaults.
-- **VLM interpretation (Analyse tab):** the `vlm_analyst` agent reads the whole picture at once. Its own answer is kept in `vlm_readings` in the JSON and shown under the detections, before it is merged with them: the model, its summary of the page, the shapes, texts and connections it saw (drawn on the page), and how much of it was merged. When no model is chosen (`auto`), every available VLM reads the picture and each reading is shown side by side; only the first is merged. Set `vlm_analyst.compare: local` to skip the paid cloud models for these second opinions, or `none` to ask only one model.
+- **VLM interpretation (Analyse tab):** the `vlm_analyst` agent reads each diagram's crop (the whole picture with `text.scope: page`, see "Reading the diagrams first"). Its own answer is kept in `vlm_readings` in the JSON and shown under the detections, before it is merged with them: the model, its summary of the page, the shapes, texts and connections it saw (drawn on the page), and how much of it was merged. When no model is chosen (`auto`), every available VLM reads the picture and each reading is shown side by side; only the first is merged. Set `vlm_analyst.compare: local` to skip the paid cloud models for these second opinions, or `none` to ask only one model.
 
 ## Editing the workflow graphically
 

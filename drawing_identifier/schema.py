@@ -277,6 +277,64 @@ class DiagramGraph(BaseModel):
                 if ep.text_id and ep.text_id not in text_ids:
                     ep.text_id = None
 
+    # --------------------------------------------------------------- moving and joining
+    def shift(self, dx: float, dy: float) -> None:
+        """Move every element by ``(dx, dy)`` pixels, in place.
+
+        A graph read from a crop of the page has the crop's coordinates; shifting it by the crop's
+        top-left corner puts it back on the page.
+        """
+
+        def moved(p: Point) -> Point:
+            """The point moved by the offset."""
+            return (p[0] + dx, p[1] + dy)
+
+        for s in self.shapes:
+            s.bbox = BBox(x=s.bbox.x + dx, y=s.bbox.y + dy, w=s.bbox.w, h=s.bbox.h)
+            s.polygon = [moved(p) for p in s.polygon]
+        for t in self.texts:
+            t.bbox = BBox(x=t.bbox.x + dx, y=t.bbox.y + dy, w=t.bbox.w, h=t.bbox.h)
+        for c in self.connections:
+            c.path = [moved(p) for p in c.path]
+            for ep in c.endpoints:
+                ep.point = moved(ep.point)
+
+    def scale_by(self, k: float) -> None:
+        """Multiply every coordinate by ``k``, in place (a graph drawn on an enlarged picture)."""
+
+        def scaled(p: Point) -> Point:
+            """The point scaled."""
+            return (p[0] * k, p[1] * k)
+
+        for s in self.shapes:
+            s.bbox = BBox(x=s.bbox.x * k, y=s.bbox.y * k, w=s.bbox.w * k, h=s.bbox.h * k)
+            s.polygon = [scaled(p) for p in s.polygon]
+        for t in self.texts:
+            t.bbox = BBox(x=t.bbox.x * k, y=t.bbox.y * k, w=t.bbox.w * k, h=t.bbox.h * k)
+        for c in self.connections:
+            c.path = [scaled(p) for p in c.path]
+            for ep in c.endpoints:
+                ep.point = scaled(ep.point)
+
+    def absorb(self, other: "DiagramGraph") -> dict[str, str]:
+        """Add a copy of another graph's shapes, texts and connections, with fresh ids.
+
+        Used to join the readings of several crops into one graph: each crop's model numbers its
+        items from 1, so every item gets the next free id here and every reference inside the copy
+        (parents, labels, line ends) follows it. ``other`` is not changed. Returns old id -> new id.
+        """
+        part = other.model_copy(deep=True)
+        prefixes = (("S", part.shapes), ("T", part.texts), ("C", part.connections))
+        new_ids = {item.id: self.next_id(prefix) for prefix, items in prefixes for item in items}
+        part._rename_references(new_ids)
+        for _, items in prefixes:
+            for item in items:
+                item.id = new_ids[item.id]
+        self.shapes += part.shapes
+        self.texts += part.texts
+        self.connections += part.connections
+        return new_ids
+
     # --------------------------------------------------------------- id utils
     def next_id(self, prefix: str) -> str:
         """Fresh id, never reusing a number (ids of removed elements may still be referenced).

@@ -1,7 +1,8 @@
-"""Each VLM's interpretation of the whole picture, and the text-only blocks, shown in the Analyse tab.
+"""Each VLM's interpretation of the drawing, and the text-only blocks, shown in the Analyse tab.
 
-The ``vlm_analyst`` agent asks the VLM to read the full drawing at once; that answer is merged
-into the geometric detections. With ``default_vlm: auto`` (no model chosen) every other available
+The ``vlm_analyst`` agent asks the VLM to read each diagram's crop (``text.scope: diagrams``, the
+default) or the whole page (``text.scope: page``); that answer is merged into the geometric
+detections. With ``default_vlm: auto`` (no model chosen) every other available
 VLM reads the page too (``vlm_analyst.compare``). All answers are kept unmerged in
 ``graph.vlm_readings``.
 """
@@ -12,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from .agents.scope import UNREAD_KEY
 from .export.formats import describe
 from .export.render import render_overlay
 from .schema import DiagramGraph
@@ -40,6 +42,8 @@ def reading_markdown(r: dict[str, Any]) -> str:
         return f"{head}\n\nIts answer could not be used: `{r['error']}`"
     vg = reading_graph(r)
     md = [head]
+    if r.get("scope") == "diagrams":
+        md.append(_crops_line(r))
     if vg.summary:
         md.append(f"> {vg.summary}")
     md.append(f"It saw **{len(vg.shapes)}** shapes, **{len(vg.texts)}** texts and **{len(vg.connections)}** connections.")
@@ -49,6 +53,15 @@ def reading_markdown(r: dict[str, Any]) -> str:
     if r.get("fusion"):
         md.append(_fusion_line(r["fusion"]))
     return "\n\n".join(md)
+
+
+def _crops_line(r: dict[str, Any]) -> str:
+    """Which diagram crops the VLM was shown, and those whose answer could not be used."""
+    shown = ", ".join(r.get("diagrams", [])) or "none"
+    line = f"Shown each diagram's crop on its own: {shown}."
+    for f in r.get("failed", []):
+        line += f"\n\n{f['diagram']}: its answer could not be used: `{f['error']}`"
+    return line
 
 
 def _fusion_line(f: dict[str, int]) -> str:
@@ -61,17 +74,20 @@ def _fusion_line(f: dict[str, int]) -> str:
 
 
 def vlm_markdown(g: DiagramGraph) -> str:
-    """Every VLM's reading of the whole picture, or why there is none."""
+    """Every VLM's reading of the diagrams (or of the whole picture), or why there is none."""
     if not g.vlm_readings:
         return _no_reading(g)
     n = len(g.vlm_readings)
-    intro = f"{n} VLMs read the whole picture; the first one was merged into the detections.\n\n" if n > 1 else ""
+    what = "the diagrams (each crop on its own)" if any(r.get("scope") == "diagrams" for r in g.vlm_readings) else "the whole picture"
+    intro = f"{n} VLMs read {what}; the first one was merged into the detections.\n\n" if n > 1 else ""
     return intro + "\n\n---\n\n".join(reading_markdown(r) for r in g.vlm_readings)
 
 
 def _no_reading(g: DiagramGraph) -> str:
     """Why no VLM read the page: the analyst's own message, or how to make a VLM available."""
     why = next((e.message for e in reversed(g.trace) if e.agent == "vlm_analyst"), None)
+    if why and why.startswith("no diagram on the page"):
+        return f"**No VLM interpretation:** {why}. Tick *Read the text outside the diagrams too* to show it the whole page."
     if not why or "VLM" in why:  # "no VLM available" and the like: explain how to get one
         return NO_VLM
     return f"**No VLM interpretation:** {why}"
@@ -97,9 +113,20 @@ def text_blocks_markdown(g: DiagramGraph) -> str:
     lines = [f"**{len(g.text_blocks)} text-only block(s)**: writing with no drawing in it (prose, formulas)."]
     for b in g.text_blocks:
         x0, y0, x1, y1 = b["bbox"]
-        read = f": {b['text']}" if b.get("text") else (" (not read yet: choose a text reader)" if b.get("text_ids") else "")
-        lines.append(f"- **{b['id']}** at ({x0}, {y0})–({x1}, {y1}){read}")
+        lines.append(f"- **{b['id']}** at ({x0}, {y0})–({x1}, {y1}){_block_reading(g, b)}")
     return "\n".join(lines)
+
+
+def _block_reading(g: DiagramGraph, b: dict) -> str:
+    """What was read in a text-only block, or why nothing was."""
+    if b.get("text"):
+        return f": {b['text']}"
+    if not b.get("text_ids"):
+        return ""
+    texts = [g.text(t) for t in b["text_ids"]]
+    if any(t is not None and t.attributes.get(UNREAD_KEY) for t in texts):
+        return " (not read: outside the diagrams; tick *Read the text outside the diagrams too*)"
+    return " (not read yet: choose a text reader)"
 
 
 # ----------------------------------------------------------------------------- diagrams

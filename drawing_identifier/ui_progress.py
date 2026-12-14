@@ -20,6 +20,7 @@ class ProgressTracker:
         self.total = total
         self.done = 0
         self.agent: str | None = None
+        self.detail: str | None = None  # what the running agent is on, e.g. the diagram a VLM is reading
         self.waiting: dict[str, float] = {}  # model / engine -> start time
         self.engines: set[str] = set()  # waiting entries that are benchmark engines (they name their model already)
         self.finished: list[str] = []
@@ -45,10 +46,16 @@ class ProgressTracker:
     def _on_agent_start(self, d: dict) -> None:
         """An agent started: its name is shown."""
         self.agent = d.get("agent")
+        self.detail = None
 
     def _on_agent_end(self, d: dict) -> None:
         """An agent finished: one more step done."""
         self.done += 1
+        self.detail = None
+
+    def _on_detail(self, d: dict) -> None:
+        """The running agent said what it is on (e.g. "D2 (2/5)"): shown after its name."""
+        self.detail = d.get("text") or None
 
     def _on_engine_start(self, d: dict) -> None:
         """A benchmark engine started: its timer starts."""
@@ -79,6 +86,7 @@ class ProgressTracker:
         "plan": _on_plan,
         "agent_start": _on_agent_start,
         "agent_end": _on_agent_end,
+        "detail": _on_detail,
         "engine_start": _on_engine_start,
         "vlm_start": _on_vlm_start,
         "vlm_end": lambda self, d: self._on_call_end(d, engine=False),
@@ -91,7 +99,7 @@ class ProgressTracker:
         with self._lock:
             parts = [self.label]
             if self.agent:
-                parts.append(f"{self.agent} {self._step()}".strip())
+                parts.append(f"{self.agent} {self._step()}".strip() + (f" {self.detail}" if self.detail else ""))
             if self.waiting:
                 parts.append("waiting for " + self._waiting(time.time()))
             elif self.finished:

@@ -334,7 +334,8 @@ class DiagramsAgent(Agent):
         ink = prep.page_ink
         lh = line_height(None, ink, prep.stroke_width)  # from the ink: text items can be whole lines
         p = DiagramParams(
-            faint_gray=cfg.faint_gray, min_area_lines2=cfg.min_area_lines2, grow_lines=cfg.grow_lines, pad_lines=cfg.pad_lines
+            faint_gray=cfg.faint_gray, min_area_lines2=cfg.min_area_lines2, grow_lines=cfg.grow_lines, pad_lines=cfg.pad_lines,
+            whole_drawing=cfg.whole_drawing, frame_lines=cfg.frame_lines, split_lines=cfg.split_lines,
         )
         found = find_diagrams(ink, prep.stroke_width, lh, g, p, gray=prep.gray)
         g.diagrams = [d.to_dict() for d in found]

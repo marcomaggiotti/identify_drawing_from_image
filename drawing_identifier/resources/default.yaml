@@ -118,6 +118,9 @@ text:
   regions: morph          # morph | craft (CRAFT word detector via easyocr; better on joined cursive)
   near_scale: 2.5         # "near" distance in text heights
   ocr: vlm                # vlm | consensus | trocr | tesseract | easyocr | none
+  # diagrams: read only the text in the diagrams, and show the VLM each diagram's crop, not the page;
+  # page: read the prose around the diagrams too (slower). Without the diagrams step, the page is read.
+  scope: diagrams
   batch_size: 6           # crops per VLM call (sheet mode for single-image VLMs)
   crop_pad: 6
   max_items: 150          # cap on text regions read per image (shape labels first)
@@ -128,6 +131,7 @@ vlm_analyst:
   # for its reading of the whole picture (shown side by side; only the first one is merged).
   # all | local (skip cloud APIs) | none
   compare: all
+  max_diagrams: 12        # with text.scope: diagrams, crops sent to each VLM at most (largest first)
 
 verifier:
   enabled: true
@@ -140,6 +144,9 @@ diagrams:                 # crop each separate diagram on the page (Analyse tab:
   min_area_lines2: 16     # smallest enclosed area of a figure, in squared text-line heights
   grow_lines: 1.5         # how far round a figure its labels and lines are taken in
   pad_lines: 0.4          # margin round each crop
+  whole_drawing: true     # take in the whole drawing: lines leaving a figure, outlines round it (never cut)
+  frame_lines: 1.5        # how far round a figure an outline drawn round it (also dashed) is looked for
+  split_lines: 1.0        # split a diagram where empty paper this wide runs right across it (0 = never)
 
 eg:
   enabled: auto           # auto = when the page has at least one closed curve; true | false
