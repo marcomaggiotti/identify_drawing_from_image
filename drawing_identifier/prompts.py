@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from .schema import (
     BBox,
@@ -87,10 +87,12 @@ shapes are outlined and labelled S<n>, connections are drawn as polylines labell
 Current analysis (JSON):
 {analysis}
 
+Coordinates, in the analysis above and in your answer: {coords}
+
 Find mistakes and return ONLY a JSON object (no comments) with these keys; use [] or {{}} when nothing changes:
 - "remove_shapes": ids of detections that are not real shapes (letters, page border...), e.g. ["S3"]
 - "retype_shapes": wrong shape types, e.g. {{"S2": "rectangle"}}
-- "add_shapes": clearly visible shapes that were missed, e.g. [{{"type": "ellipse", "bbox": [x0, y0, x1, y1]}}] with bbox normalised 0-1000
+- "add_shapes": clearly visible shapes that were missed, e.g. [{{"type": "ellipse", "bbox": [x0, y0, x1, y1]}}] in those coordinates
 - "text_corrections": wrong or missing transcriptions, e.g. {{"T4": "loves"}}
 - "remove_texts": e.g. ["T9"]
 - "remove_connections": e.g. ["C2"]
@@ -118,6 +120,27 @@ Return ONLY JSON: {{"action": "<agent name or finish>", "params": {{}}, "reason"
 
 
 # ----------------------------------------------------------------- coordinates
+def verify_prompt(analysis: str, bbox_format: str = "xyxy_1000") -> str:
+    """The verifier's request, stating the coordinates the analysis is shown in and the answer must use."""
+    return VERIFY_PROMPT.format(analysis=analysis, coords=COORDS.get(bbox_format, COORDS["xyxy_1000"]))
+
+
+def to_model_point(x: float, y: float, w: int, h: int, fmt: str = "xyxy_1000", sent: tuple[int, int] | None = None) -> list[int]:
+    """A page pixel point in a model's coordinates: the inverse of :func:`from_model_point`."""
+    sx, sy = _scale_for(fmt, w, h, sent)
+    a, b = int(round(x / sx)), int(round(y / sy))
+    return [b, a] if fmt == "yxyx_1000" else [a, b]
+
+
+def to_model_box(b: BBox, w: int, h: int, fmt: str = "xyxy_1000", sent: tuple[int, int] | None = None) -> list[int]:
+    """A page pixel box in a model's coordinates: the inverse of :func:`from_model_box`."""
+    x0, y0, x1, y1 = b.xyxy
+    (ax, ay), (bx, by) = to_model_point(x0, y0, w, h, "xyxy_1000" if fmt == "yxyx_1000" else fmt, sent), to_model_point(
+        x1, y1, w, h, "xyxy_1000" if fmt == "yxyx_1000" else fmt, sent
+    )
+    return [ay, ax, by, bx] if fmt == "yxyx_1000" else [ax, ay, bx, by]
+
+
 def to_norm_box(b: BBox, w: int, h: int) -> list[int]:
     """Convert a pixel box to the 0-1000 coordinates the prompts use, independent of the image size."""
     x0, y0, x1, y1 = b.xyxy
@@ -237,38 +260,44 @@ def parse_shape_type(value: Any) -> ShapeType:
 MODEL_CONFIDENCE = 0.6  # confidence given to items a VLM reported
 
 
-def graph_to_vlm_target(g: DiagramGraph, w: int | None = None, h: int | None = None, max_path_points: int = 6) -> dict:
-    """The graph as the JSON a VLM is asked to answer with (boxes on a 0-1000 grid), e.g. as a
-    fine-tuning target or to show the verifier what the analysis found."""
+def graph_to_vlm_target(
+    g: DiagramGraph, w: int | None = None, h: int | None = None, max_path_points: int = 6,
+    fmt: str = "xyxy_1000", sent: tuple[int, int] | None = None,
+) -> dict:
+    """The graph as the JSON a VLM is asked to answer with, e.g. as a fine-tuning target (boxes on a
+    0-1000 grid) or to show the verifier what the analysis found (in that model's coordinates:
+    ``fmt``, and ``sent``, the size of the image it sees, for pixel formats)."""
     w = w or g.image.width
     h = h or g.image.height
+    box = lambda b: to_model_box(b, w, h, fmt, sent)  # noqa: E731 - one conversion for every item
+    point = lambda x, y: to_model_point(x, y, w, h, fmt, sent)  # noqa: E731
     return {
         "is_drawing": True if g.is_drawing is None else g.is_drawing,
-        "shapes": [_shape_target(s, w, h) for s in g.shapes],
-        "texts": [_text_target(t, w, h) for t in g.texts],
-        "connections": [_connection_target(c, w, h, max_path_points) for c in g.connections],
+        "shapes": [_shape_target(s, box) for s in g.shapes],
+        "texts": [_text_target(t, box) for t in g.texts],
+        "connections": [_connection_target(c, point, max_path_points) for c in g.connections],
         "summary": g.summary or "",
     }
 
 
-def _shape_target(s: Shape, w: int, h: int) -> dict:
-    """One shape in the answer format."""
-    return {"id": s.id, "type": s.type.value, "bbox": to_norm_box(s.bbox, w, h), "parent": s.parent_id, "crossed_out": s.crossed_out}
+def _shape_target(s: Shape, box: Callable) -> dict:
+    """One shape in the answer format (``box`` converts its box to the model's coordinates)."""
+    return {"id": s.id, "type": s.type.value, "bbox": box(s.bbox), "parent": s.parent_id, "crossed_out": s.crossed_out}
 
 
-def _text_target(t: TextItem, w: int, h: int) -> dict:
+def _text_target(t: TextItem, box: Callable) -> dict:
     """One text item in the answer format."""
     return {
         "id": t.id,
         "text": t.text or "",
-        "bbox": to_norm_box(t.bbox, w, h),
+        "bbox": box(t.bbox),
         "inside": t.inside_shape_id,
         "near": list(t.near_shape_ids),
         "crossed_out": t.crossed_out,
     }
 
 
-def _connection_target(c: Connection, w: int, h: int, max_path_points: int) -> dict:
+def _connection_target(c: Connection, point: Callable, max_path_points: int) -> dict:
     """One connection in the answer format, its path thinned to at most ``max_path_points`` points."""
     pts = c.path or [ep.point for ep in c.endpoints]
     if len(pts) > max_path_points:
@@ -279,7 +308,7 @@ def _connection_target(c: Connection, w: int, h: int, max_path_points: int) -> d
         "type": c.type.value,
         "heavy": c.heavy,
         "ends": [ep.text_id or ep.shape_id for ep in c.endpoints],
-        "path": [[int(round(1000 * x / w)), int(round(1000 * y / h))] for x, y in pts],
+        "path": [point(x, y) for x, y in pts],
     }
 
 
