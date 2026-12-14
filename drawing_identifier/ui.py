@@ -53,14 +53,44 @@ def build_app(config_path: str | None = None):
         workflow = build_workflow_tab(gr)
         build_agents_tab(gr, config_path, workflow, dict(zip(AGENT_SLOTS, controls.agent_dd)))
         build_database_tab(gr, config_path)
-        controls.go.click(
-            _analysis_handler(gr, config_path),
-            [*controls.settings(), workflow, *controls.agent_dd],
-            views.outputs(),
-            show_progress_on=[views.overlay, views.text_img],
-        )
+        _connect_analysis(gr, config_path, controls, views, workflow)
         DiagramSegments(gr, views).connect()
     return app
+
+
+def _connect_analysis(gr, config_path: str | None, controls, views, workflow) -> None:
+    """Wire Analyse and Stop. While an analysis runs, Analyse is disabled (one run per tab at a time)
+    and Stop enabled; the analysis fills the Steps notebook as it goes (a generator handler), and
+    the buttons are put back however it ends."""
+
+    def buttons(running: bool):
+        """Analyse / Stop as they should be while running or idle."""
+        return lambda: (gr.update(interactive=not running), gr.update(interactive=running))
+
+    pair = [controls.go, controls.stop]
+    controls.go.click(buttons(True), None, pair, queue=False).then(
+        _analysis_handler(gr, config_path),
+        [*controls.settings(), workflow, *controls.agent_dd],
+        [*views.outputs(), views.tabs],
+        show_progress_on=[views.overlay, views.text_img],
+    ).then(buttons(False), None, pair, queue=False)
+    controls.stop.click(_stop_handler(gr), None, None, queue=False)
+
+
+def _stop_handler(gr):
+    """The Stop button's handler: stop the analysis of this browser tab at its next step."""
+
+    def stop(request=None):
+        """Ask this tab's running analysis to stop; say so in a toast."""
+        from .ui_live import request_stop
+
+        if request_stop(getattr(request, "session_hash", None)):
+            gr.Info("Stopping: the steps done so far stay in the Steps tab. A VLM or OCR call already running finishes first, in the background.")
+        else:
+            gr.Info("No analysis is running.")
+
+    stop.__annotations__["request"] = gr.Request  # Gradio passes the request (its session hash names the tab)
+    return stop
 
 
 class _AnalyseControls(Components):
@@ -81,10 +111,13 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
     choices = ["auto", "none"] + profiles + ["custom"]
     # filepath + image_mode None: the uploaded file as it is (name, bytes, colour mode) for the database
     image = gr.Image(type="filepath", image_mode=None, label="Drawing", sources=["upload", "clipboard"])  # no webcam
-    go = gr.Button("Analyse", variant="primary")  # right under the drawing, before the options
+    with gr.Row():  # right under the drawing, before the options
+        go = gr.Button("Analyse", variant="primary", scale=3)
+        stop = gr.Button("■ Stop", variant="stop", scale=1, interactive=False)  # enabled while an analysis runs
     c = _AnalyseControls(
         image=image,
         go=go,
+        stop=stop,
         vlm=gr.Dropdown(choices, value=base_cfg.default_vlm if base_cfg.default_vlm in choices else "auto", label="VLM for all agents (auto = every available VLM reads the picture)"),
         custom=gr.Textbox(label="custom VLM spec", placeholder="ollama:qwen2.5vl:7b  |  openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1"),
     )
@@ -167,7 +200,7 @@ def _result_views(gr) -> _ResultViews:
                 label="The page without the text far from the drawings (tick 'Cut out text far from the drawings')",
                 interactive=False,
             )
-        with gr.Tab("Steps", id="steps"):
+        with gr.Tab("Steps (notebook)", id="steps"):  # fills in step by step while the analysis runs
             v.steps = gr.HTML(steps_html([]), js_on_load=STEPS_ZOOM_JS)  # click a picture to zoom
     v.shown = gr.State(None)  # the last analysis (page and graph), for the diagram view
     v.picked = gr.State(None)  # the diagram (and segment) picked in the Diagrams tab
@@ -234,22 +267,84 @@ class _AnalyseChoices:
 
 
 def _analysis_handler(gr, config_path: str | None):
-    """The Analyse button's handler; Gradio passes the values in :class:`_AnalyseChoices` order."""
+    """The Analyse button's handler; Gradio passes the values in :class:`_AnalyseChoices` order.
 
-    def run(*values, progress=gr.Progress()):
-        """Analyse the uploaded drawing with the chosen settings and fill every result view."""
+    A generator: every value it yields fills the result views (``_ResultViews.OUTPUTS``) and then
+    the result tabs. While the analysis runs it yields only the Steps notebook, one cell more each
+    time a step is done (the other views are left as they are, ``gr.skip()``); at the end it yields
+    every view.
+    """
+
+    def run(request, *values, progress=gr.Progress()):
+        """Analyse the uploaded drawing with the chosen settings, showing the notebook as it grows. ``request``
+        comes first because Gradio passes the request only to a positional parameter."""
         choices = _AnalyseChoices.from_values(values)
         if choices.image is None:
-            return _empty_views(gr, "Upload an image first.")
+            yield (*_empty_views(gr, "Upload an image first."), gr.skip())
+            return
         try:
             cfg = _analysis_config(config_path, choices)
         except _InvalidWorkflow as e:
-            return _empty_views(gr, f"**The workflow in the Workflow tab is invalid:** {e}")
-        res = _analyse(cfg, choices.image, progress)
+            yield (*_empty_views(gr, f"**The workflow in the Workflow tab is invalid:** {e}"), gr.skip())
+            return
+        live = _start_analysis(cfg, choices.image, progress)
+        with _registered(request, live):
+            yield _live_views(gr, live, open_steps=True)  # show the notebook from the first step
+            for _ in live.changes():
+                yield _live_views(gr, live)
+        if not live.done or live.stopped:  # Stop pressed: show what is done, do not wait for the running call
+            yield _stopped_views(gr, live)
+            return
+        if live.error is not None:
+            raise live.error
+        res = live.result
         md = (_save_to_database(cfg, res, choices.image) if choices.save_db else "") + _analysis_markdown(res)
-        return _views_of(gr, res, md, bool(choices.crop_diagrams))
+        yield (*_views_of(gr, res, md, bool(choices.crop_diagrams)), gr.skip())
 
+    run.__annotations__["request"] = gr.Request  # Gradio passes the request: its session hash names the tab for Stop
     return run
+
+
+def _registered(request, live):
+    """Make ``live`` the analysis the Stop button of the request's browser tab stops."""
+    from .ui_live import registered
+
+    return registered(getattr(request, "session_hash", None), live)
+
+
+def _start_analysis(cfg, image, progress):
+    """Start the analysis of the uploaded file on a background thread; returns its :class:`~drawing_identifier.ui_live.LiveRun`,
+    which reports each step and VLM wait to the progress bar and collects the notebook cells."""
+    from .agents import Orchestrator
+    from .ui_live import LiveRun
+    from .ui_progress import ProgressTracker
+
+    bgr = _upload_bgr(image)
+    source = Path(image).name if isinstance(image, str) else "upload"
+    return LiveRun(ProgressTracker(progress, "Analysing")).start(lambda: Orchestrator(cfg).analyze(bgr, source=source))
+
+
+def _live_views(gr, live, open_steps: bool = False) -> tuple:
+    """While the analysis runs: the notebook so far (with the running step) and nothing else changed.
+    ``open_steps`` also brings the Steps tab to the front, at the start of the run."""
+    from .export.steps import steps_html
+
+    cells, running, detail = live.snapshot()
+    skip = [gr.skip()] * len(_ResultViews.OUTPUTS)
+    skip[_ResultViews.OUTPUTS.index("steps")] = steps_html(cells, "The page after every step (running…)", running=running or True, detail=detail)
+    return (*skip, gr.Tabs(selected="steps") if open_steps else gr.skip())
+
+
+def _stopped_views(gr, live) -> tuple:
+    """After Stop: every view emptied except the notebook, which keeps the steps done so far."""
+    from .export.steps import steps_html
+
+    cells, running, _ = live.snapshot()
+    left = f" The step that was running ({running}) was abandoned." if running else ""
+    note = f"⏹ Stopped by you after {len(cells)} step(s).{left} Press Analyse to start again."
+    views = list(_empty_views(gr, f"**{note}** The steps done so far are in the **Steps** tab."))
+    views[_ResultViews.OUTPUTS.index("steps")] = steps_html(cells, "The page after every step (stopped)", note=note)
+    return (*views, gr.skip())
 
 
 class _InvalidWorkflow(Exception):
@@ -270,17 +365,6 @@ def _analysis_config(config_path: str | None, choices: _AnalyseChoices):
     except WorkflowError as e:
         raise _InvalidWorkflow(str(e)) from e
     return load_config(config_path, choices.overrides(wf))
-
-
-def _analyse(cfg, image, progress):
-    """Run the analysis on the uploaded file, reporting each step and VLM wait to the progress bar."""
-    from .agents import Orchestrator
-    from .progress import listening
-    from .ui_progress import ProgressTracker
-
-    tracker = ProgressTracker(progress, "Analysing")
-    with tracker, listening(tracker):
-        return Orchestrator(cfg).analyze(_upload_bgr(image), source=Path(image).name if isinstance(image, str) else "upload")
 
 
 def _upload_bgr(image) -> np.ndarray:

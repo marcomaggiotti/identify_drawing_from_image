@@ -144,9 +144,9 @@ class Agent:
             except Exception:
                 log.debug("no snapshot for %s", self.name, exc_info=True)
         data = {k: v for k, v in rep.data.items() if k in ("egif", "fol")}
-        ctx.snapshots.append(
-            {"agent": self.name, "summary": rep.summary, "seconds": rep.seconds, "skipped": rep.skipped, "data": data, "image": img}
-        )
+        cell = {"agent": self.name, "summary": rep.summary, "seconds": rep.seconds, "skipped": rep.skipped, "data": data, "image": img}
+        ctx.snapshots.append(cell)
+        progress.emit("step_done", cell=cell)  # the UI's live notebook shows the cell right away
 
     def run(self, ctx: AnalysisContext, **params: Any) -> AgentReport:  # pragma: no cover - abstract
         raise NotImplementedError
