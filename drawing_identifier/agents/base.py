@@ -144,7 +144,12 @@ class Agent:
             except Exception:
                 log.debug("no snapshot for %s", self.name, exc_info=True)
         data = {k: v for k, v in rep.data.items() if k in ("egif", "fol")}
-        cell = {"agent": self.name, "summary": rep.summary, "seconds": rep.seconds, "skipped": rep.skipped, "data": data, "image": img}
+        from ..export.step_notes import step_points
+
+        cell = {
+            "agent": self.name, "summary": rep.summary, "points": step_points(self.name, ctx, rep),  # what the step did, as bullets
+            "seconds": rep.seconds, "skipped": rep.skipped, "data": data, "image": img,
+        }
         ctx.snapshots.append(cell)
         progress.emit("step_done", cell=cell)  # the UI's live notebook shows the cell right away
 

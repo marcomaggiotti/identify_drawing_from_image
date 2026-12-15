@@ -190,6 +190,15 @@ def _note_cell(note: str) -> str:
     )
 
 
+def _points(cell: dict) -> str:
+    """What the step did, as a bullet list under its summary (see :mod:`.step_notes`)."""
+    points = cell.get("points") or []
+    if not points:
+        return ""
+    items = "".join(f"<li>{html.escape(p)}</li>" for p in points)
+    return f'<ul style="margin:4px 0 0 0;padding-left:20px;font-size:0.93em;line-height:1.45">{items}</ul>'
+
+
 def steps_html(
     snapshots: list[dict], title: str | None = None, running: str | bool | None = None, detail: str | None = None,
     note: str | None = None,
@@ -218,7 +227,7 @@ def steps_html(
             f'<div style="flex:1;border-left:3px solid {"#bbb" if skipped else "#1f6feb"};padding:4px 10px;background:rgba(127,127,127,0.06)">'
             f'<div style="font-family:monospace"><b>{html.escape(c["agent"])}</b>'
             f' <span style="color:#888">· {c.get("seconds", 0):.2f}s</span></div>'
-            f'<div style="margin-top:2px">{html.escape(c.get("summary", ""))}</div>{_detail(c)}{pic}</div></div>'
+            f'<div style="margin-top:2px">{html.escape(c.get("summary", ""))}</div>{_points(c)}{_detail(c)}{pic}</div></div>'
         )
     if running:
         cells.append(_running_cell(running if isinstance(running, str) else None, detail))
