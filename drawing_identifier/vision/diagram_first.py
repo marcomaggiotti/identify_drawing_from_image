@@ -450,3 +450,17 @@ def channel_masks(ink: np.ndarray, regions: list[Region]) -> tuple[np.ndarray, n
         inside[y0:y1, x0:x1] = True
     ink = ink.astype(bool)
     return ink & inside, ink & ~inside
+
+
+def cut_out(image: np.ndarray, keep: np.ndarray, sw: float) -> np.ndarray:
+    """The page with only the ink in ``keep`` left on clean white paper.
+
+    Each kept stroke is copied from the page with a rim of about a stroke width, so its soft
+    edges stay as scanned; everything else (the text set aside, stains, the paper's grain)
+    becomes white. Used for the "diagrams only" pictures.
+    """
+    grow = max(3, int(round(1.5 * sw)) | 1)
+    near = cv2.dilate(keep.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (grow, grow))) > 0
+    out = np.full_like(image, 255)
+    out[near] = image[near]
+    return out

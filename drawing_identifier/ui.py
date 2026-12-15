@@ -199,7 +199,7 @@ def _result_views(gr) -> _ResultViews:
             v.diagrams_md = gr.Markdown(DIAGRAMS_HINT)
         with gr.Tab("Drawings only", id="drawings_only"):
             v.drawings_img = gr.Image(
-                label="The page without the text far from the drawings (tick 'Cut out text far from the drawings')",
+                label="Only the diagrams: everything not recognised as diagram is cut out",
                 interactive=False,
             )
         with gr.Tab("Steps (notebook)", id="steps"):  # fills in step by step while the analysis runs
