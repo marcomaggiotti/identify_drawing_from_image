@@ -6,6 +6,8 @@ in :func:`drawing_identifier.ui._result_views`:
 
 * a thumbnail in the gallery picks a diagram: its picture, with every segment drawn and numbered,
   is shown large, with the list of its segments beside it;
+* under it, how every VLM checked that diagram: the readings compared side by side and their
+  consensus (the ``diagram_check`` step);
 * a click on a segment in the picture (or on its name in the list) goes to that detection: the
   Detections tab opens with it pointed out in magenta on the page and its details below, with a
   button back to the diagram and one to show every detection again.
@@ -19,6 +21,7 @@ from typing import Any
 import numpy as np
 
 from .schema import DiagramGraph
+from .ui_vlm import diagram_check_markdown
 from .ui_segments import detection_markdown, diagram_segments, diagram_view, page_view, segment_at, view_zoom
 
 NOTHING_HERE = "Nothing here: click on a shape, a line or a text, or pick it in the list beside the picture."
@@ -36,13 +39,13 @@ class DiagramSegments:
     """The handlers of the diagram view. ``gr`` is the Gradio module, ``v`` the result views."""
 
     # what the Analyse button sets after the other result views (in ui._ResultViews.OUTPUTS)
-    ANALYSIS_OUTPUTS = ("diagram_img", "segments", "detection_md", "back_btn", "all_btn", "shown", "picked")
+    ANALYSIS_OUTPUTS = ("diagram_img", "segments", "check_md", "detection_md", "back_btn", "all_btn", "shown", "picked")
     # what picking a diagram in the gallery changes
-    PICK = ("diagram_img", "segments", "picked", "overlay", "detection_md", "back_btn", "all_btn")
+    PICK = ("diagram_img", "segments", "check_md", "picked", "overlay", "detection_md", "back_btn", "all_btn")
     # what going to a detection changes
-    GO = ("tabs", "overlay", "detection_md", "back_btn", "all_btn", "diagram_img", "segments", "picked")
+    GO = ("tabs", "overlay", "detection_md", "back_btn", "all_btn", "diagram_img", "segments", "check_md", "picked")
     # what showing every detection again changes
-    ALL = ("overlay", "detection_md", "back_btn", "all_btn", "diagram_img", "segments", "picked")
+    ALL = ("overlay", "detection_md", "back_btn", "all_btn", "diagram_img", "segments", "check_md", "picked")
 
     def __init__(self, gr, v: Any = None):
         """Keep Gradio and the result views (``v`` is only needed to :meth:`connect`)."""
@@ -87,21 +90,21 @@ class DiagramSegments:
         hidden = gr.update(visible=False)
         shown = None if image is None or g is None else Shown(image, g)
         if shown is None or not g.diagrams:
-            return None, gr.update(choices=[], value=None, label="Segments of this diagram"), "", hidden, hidden, shown, None
+            return None, gr.update(choices=[], value=None, label="Segments of this diagram"), "", "", hidden, hidden, shown, None
         pick = {"diagram": 0, "segment": None}
-        img, seg = self._diagram(shown, pick)
-        return img, seg, "", hidden, hidden, shown, pick
+        img, seg, check = self._diagram(shown, pick)
+        return img, seg, check, "", hidden, hidden, shown, pick
 
     def on_gallery(self, shown: Shown | None, pick: dict | None, index: int) -> tuple:
         """A thumbnail was clicked (``PICK`` order): show that diagram and its segments; the
         Detections view shows every detection again."""
         gr = self.gr
         if shown is None or not 0 <= index < len(shown.graph.diagrams):
-            return gr.update(), gr.update(), pick, gr.update(), gr.update(), gr.update(), gr.update()
+            return gr.update(), gr.update(), gr.update(), pick, gr.update(), gr.update(), gr.update(), gr.update()
         pick = {"diagram": index, "segment": None}
-        img, seg = self._diagram(shown, pick)
+        img, seg, check = self._diagram(shown, pick)
         hidden = gr.update(visible=False)
-        return img, seg, pick, page_view(shown.image, shown.graph), "", hidden, hidden
+        return img, seg, check, pick, page_view(shown.image, shown.graph), "", hidden, hidden
 
     def on_click(self, shown: Shown | None, pick: dict | None, x: float, y: float) -> tuple:
         """The diagram's picture was clicked at ``(x, y)`` of the (enlarged) picture: go to the
@@ -127,10 +130,10 @@ class DiagramSegments:
         gr = self.gr
         hidden = gr.update(visible=False)
         if shown is None:
-            return gr.update(), "", hidden, hidden, gr.update(), gr.update(), pick
+            return gr.update(), "", hidden, hidden, gr.update(), gr.update(), gr.update(), pick
         pick = None if pick is None else {**pick, "segment": None}
-        img, seg = self._diagram(shown, pick) if pick is not None else (gr.update(), gr.update())
-        return page_view(shown.image, shown.graph), "", hidden, hidden, img, seg, pick
+        img, seg, check = self._diagram(shown, pick) if pick is not None else (gr.update(), gr.update(), gr.update())
+        return page_view(shown.image, shown.graph), "", hidden, hidden, img, seg, check, pick
 
     def on_back(self):
         """Back to the Diagrams tab (where the diagram still shows the segment picked)."""
@@ -144,7 +147,7 @@ class DiagramSegments:
         g = shown.graph
         d = g.diagrams[pick["diagram"]]
         pick = {**pick, "segment": ref}
-        img, seg = self._diagram(shown, pick)
+        img, seg, check = self._diagram(shown, pick)
         return (
             gr.Tabs(selected="detections"),
             page_view(shown.image, g, ref),
@@ -153,19 +156,21 @@ class DiagramSegments:
             gr.update(visible=True),
             img,
             seg,
+            check,
             pick,
         )
 
     def _diagram(self, shown: Shown, pick: dict) -> tuple:
-        """The picked diagram's picture and its segment list, with the picked segment pointed out."""
+        """The picked diagram's picture, its segment list (the picked segment pointed out) and how
+        the VLMs checked it."""
         g = shown.graph
         d = g.diagrams[pick["diagram"]]
         ref = pick.get("segment")
         img = diagram_view(shown.image, g, d, ref)
         seg = self.gr.update(choices=diagram_segments(g, d), value=ref, label=f"Segments of {d['id']} (click one to go to it)")
-        return img, seg
+        return img, seg, diagram_check_markdown(d)
 
     def _unchanged(self, pick: dict | None) -> tuple:
         """Nothing changes (``GO`` order); the picked state is given back as it is."""
         u = self.gr.update
-        return u(), u(), u(), u(), u(), u(), u(), pick
+        return u(), u(), u(), u(), u(), u(), u(), u(), pick

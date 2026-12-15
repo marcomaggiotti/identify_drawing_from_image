@@ -173,6 +173,13 @@ class AnalystConfig(ToggleConfig):
     max_diagrams: int = 12  # with text.scope diagrams: crops sent to each VLM at most (the largest diagrams first)
 
 
+class DiagramCheckConfig(ToggleConfig):
+    """Each VLM checks the reading of each diagram (``agents/check.py``) and the readings are compared."""
+
+    compare: str = "all"  # with default_vlm auto: every available VLM checks (all | local | none = only one)
+    max_diagrams: int = 12  # diagrams checked at most (the largest first)
+
+
 class VerifierConfig(BaseModel):
     enabled: bool = True
     max_rounds: int = 2
@@ -223,6 +230,7 @@ class AppConfig(BaseModel):
     text: TextConfig = Field(default_factory=TextConfig)
     vlm_analyst: AnalystConfig = Field(default_factory=AnalystConfig)
     verifier: VerifierConfig = Field(default_factory=VerifierConfig)
+    diagram_check: DiagramCheckConfig = Field(default_factory=DiagramCheckConfig)
     consensus: ConsensusConfig = Field(default_factory=ConsensusConfig)
     eg: EGConfig = Field(default_factory=EGConfig)
     diagrams: DiagramsConfig = Field(default_factory=DiagramsConfig)

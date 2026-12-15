@@ -140,6 +140,14 @@ STEP_TOOLS: dict[str, list[Tool]] = {
         _t("eg:to_egif", "Writes the graph in EGIF."),
         _t("eg:to_fol", "Writes the graph as first-order logic."),
     ],
+    "diagram_check": [
+        _t("agents.check:check_picture", "Shows each VLM the diagram as drawn beside what the pipeline found on it."),
+        _t("agents.check:describe_reading", "Tells the VLM the pipeline's reading: shapes, lines, words and EGIF."),
+        _t("agents.check:DiagramCheckAgent.run", "Asks every VLM in use to check every diagram (largest first).",
+           "diagram_check.enabled", "diagram_check.compare", "diagram_check.max_diagrams"),
+        _t("agents.check:compare_diagram", "Compares the readings (pipeline, each VLM, each check) and votes on them.",
+           "consensus.min_agree", "consensus.agreement", "consensus.similarity"),
+    ],
     "text_blocks": [
         _t("vision.text_blocks:find_text_only", "Removes the diagram ink and long strokes and groups the remaining writing into blocks."),
         _t("vision.text_blocks:text_only_view", "Draws the text-only ink cut out on blank paper."),

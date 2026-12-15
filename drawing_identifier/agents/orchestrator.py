@@ -25,6 +25,7 @@ from ..eg import egif_file
 from .. import progress
 from . import lc_graph
 from .base import Agent, AgentReport, AnalysisContext
+from .check import DiagramCheckAgent
 from .logic import ExistentialGraphAgent
 from .perception import (
     ConnectionAgent,
@@ -56,6 +57,7 @@ AGENT_CLASSES: list[type[Agent]] = [
     ExistentialGraphAgent,
     TextBlocksAgent,
     DiagramsAgent,
+    DiagramCheckAgent,
 ]
 
 # the built-in analysis order (the default workflow without the verification loop)
@@ -113,8 +115,6 @@ class AnalysisResult:
         After ``separate`` it is the diagram channel itself, cut out cleanly; after the older
         ``preprocess.clean_prose`` cut, the text is wiped with the surrounding paper.
         """
-        from ..vision.diagram_first import cut_out
-
         mask = self.context.artifacts.get("far_text_mask")
         if mask is None:
             return None
@@ -235,7 +235,8 @@ class Orchestrator:
             self.registry.add_overrides(overrides)
         self.agents = self._make_agents()
         self.planner_vlm = self.registry.for_agent("planner")
-        self.agents["vlm_analyst"].others = self._comparison_vlms()
+        self.agents["vlm_analyst"].others = self._comparison_vlms("vlm_analyst", self.config.vlm_analyst.compare)
+        self.agents["diagram_check"].others = self._comparison_vlms("diagram_check", self.config.diagram_check.compare)
         self.workflow = self._load_workflow()
 
     def _make_agents(self) -> dict[str, Agent]:
@@ -255,13 +256,14 @@ class Orchestrator:
             raise WorkflowError("invalid workflow: " + "; ".join(errors))
         return workflow
 
-    def _comparison_vlms(self) -> list[VLMBackend]:
-        """No model chosen (auto) -> the other available VLMs also read the whole picture."""
-        mode = (self.config.vlm_analyst.compare or "none").lower()
+    def _comparison_vlms(self, agent: str, compare: str | None) -> list[VLMBackend]:
+        """No model chosen for ``agent`` (auto) -> the other available VLMs also answer, so the
+        answers can be compared: ``all`` of them, only the ``local`` ones, or ``none``."""
+        mode = (compare or "none").lower()
         reg = self.registry
-        if mode not in ("all", "local") or reg.has_overrides or self.config.vlm_for("vlm_analyst").lower() != "auto":
+        if mode not in ("all", "local") or reg.has_overrides or self.config.vlm_for(agent).lower() != "auto":
             return []
-        main = self.agents["vlm_analyst"].vlm
+        main = self.agents[agent].vlm
         out = []
         for name in reg.available_auto():
             b = reg.get(name)
@@ -510,6 +512,7 @@ class Orchestrator:
             self.rerun(ctx, "text_blocks")
         if "diagrams" in ctx.facts or g.diagrams or diagrams_ran(ctx):
             self.rerun(ctx, "diagrams")
+            self.agents["diagram_check"].compare_again(ctx)  # the VLMs' checks, back on the new diagram list
 
     def _vlms_used(self) -> list[str]:
         """The names of the VLMs the agents (and the planner, in planner mode) use."""

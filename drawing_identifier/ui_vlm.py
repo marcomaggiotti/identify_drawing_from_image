@@ -140,6 +140,8 @@ def diagram_caption(d: dict) -> str:
         parts.append(f"{len(d['shape_ids'])} shape(s)")
     if d.get("text_ids"):
         parts.append(f"{len(d['text_ids'])} text(s)")
+    if d.get("check"):
+        parts.append(CHECK_BADGE.get(d["check"]["consensus"]["status"], "checked"))
     return " · ".join(parts)
 
 
@@ -162,4 +164,69 @@ def _diagram_line(d: dict, texts: dict[str, str]) -> str:
     line = f"- **{d['id']}** {x1 - x0}×{y1 - y0}px at ({x0}, {y0}): {len(d.get('shape_ids', []))} shape(s), {len(d.get('text_ids', []))} text(s)"
     if words:
         line += ": " + ", ".join(f"“{w}”" for w in words[:MAX_WORDS_SHOWN])
+    if d.get("check"):
+        line += f" · VLM check: {CHECK_BADGE.get(d['check']['consensus']['status'], 'checked')}"
     return line
+
+
+# --------------------------------------------------------------------------- the VLM check of a diagram
+CHECK_BADGE = {  # short form of the consensus status, for captions
+    "confirmed": "✅ confirmed",
+    "consensus": "✅ readings agree",
+    "single": "⚠️ one reading",
+    "disputed": "⚠️ readings disagree",
+    "best_effort": "⚠️ weak agreement",
+    "no_answer": "— no usable reading",
+}
+VERDICT_ICON = {"correct": "✅ correct", "partly": "🟡 partly", "wrong": "❌ wrong"}
+TOOL_LABEL = {"pipeline": "pipeline (the agents' detections)", "vlm": "VLM reading", "vlm-check": "VLM check"}
+NO_CHECK = (
+    "No VLM check for this diagram: the `diagram_check` step needs a VLM (choose one, or keep `auto` with a "
+    "local model such as Ollama `qwen2.5vl:3b`). With `auto` every available VLM checks every diagram."
+)
+
+
+def diagram_check_markdown(d: dict | None) -> str:
+    """How every reading of one diagram compares: the consensus, a table of the readings (pipeline,
+    each VLM reading, each VLM check), the differences, and each VLM's comments."""
+    if d is None:
+        return ""
+    check = d.get("check")
+    if not check:
+        return NO_CHECK
+    from .ui_database import STATUS_TEXT
+
+    c = check["consensus"]
+    out = [f"#### VLM check of {d['id']}: checked by {', '.join(check['checked_by']) or 'no VLM'}", ""]
+    status = STATUS_TEXT.get(c["status"], c["status"])
+    out.append(f"**Readings compared:** {status}" + (f" ({c['agreement']:.0%} of the votes)" if c.get("value") else ""))
+    if c.get("value"):
+        out += ["", f"**Agreed reading:** `{c['value']}`"]
+        if c.get("details", {}).get("fol"):
+            out += ["", f"**Logic:** {c['details']['fol']}"]
+    out += ["", "| reading | EGIF | cuts | words | verdict | backs the agreed reading |", "|---|---|---|---|---|---|"]
+    out += [_check_row(r) for r in check.get("rows", [])]
+    if check["differences"]:
+        out += ["", "**Where the VLMs disagree with the pipeline**", *[f"- {x}" for x in check["differences"][:20]]]
+    comments = [f"- **{a['model']}**: {a['comment']}" for a in check["checks"] if a.get("comment")]
+    if comments:
+        out += ["", "<details><summary>What each VLM says the diagram means</summary>", "", *comments, "", "</details>"]
+    return "\n".join(out)
+
+
+def _check_row(r: dict) -> str:
+    """One reading as a table row; a failed one shows its error instead."""
+    head, _, model = r["tool"].partition(":")
+    name = f"{TOOL_LABEL.get(head, head)}{f' · {model}' if model else ''}"
+    if r.get("error"):
+        return f"| {name} | ⚠️ {_cell(r['error'])[:120]} | | | | |"
+    egif = f"`{_cell(r['egif'])}`" if r.get("egif") else ("*saw nothing*" if "saw nothing" in (r.get("note") or "") else "—")
+    cuts = "—" if r.get("cuts") is None else str(r["cuts"])
+    words = _cell(", ".join(r.get("words", [])[:MAX_WORDS_SHOWN])) or "—"
+    verdict = VERDICT_ICON.get(r.get("verdict") or "", "—")
+    return f"| {name} | {egif} | {cuts} | {words} | {verdict} | {'✅' if r.get('agrees') else '·'} |"
+
+
+def _cell(s: str) -> str:
+    """Text safe inside a Markdown table cell."""
+    return str(s).replace("|", "\\|").replace("\n", " ")

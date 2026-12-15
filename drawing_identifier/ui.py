@@ -196,6 +196,7 @@ def _result_views(gr) -> _ResultViews:
                     elem_id="diagram-view",
                 )
                 v.segments = gr.Radio([], label="Segments of this diagram", scale=1)
+            v.check_md = gr.Markdown("")  # how every VLM checked the picked diagram, readings compared
             v.diagrams_md = gr.Markdown(DIAGRAMS_HINT)
         with gr.Tab("Drawings only", id="drawings_only"):
             v.drawings_img = gr.Image(
