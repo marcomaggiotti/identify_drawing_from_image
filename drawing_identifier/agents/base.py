@@ -47,7 +47,13 @@ class AnalysisContext:
 
     @property
     def image(self) -> np.ndarray:
+        """The working image the steps see: after ``separate``, the diagrams only on white paper."""
         return self.prep.image if self.prep is not None else self.original
+
+    @property
+    def page_image(self) -> np.ndarray:
+        """The whole working page, prose included (the text steps and the page views)."""
+        return self.prep.page_image if self.prep is not None else self.original
 
     @property
     def sw(self) -> float:

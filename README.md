@@ -263,10 +263,12 @@ The first two steps after preprocessing find the diagrams and set the rest of th
 
    The regions are shown in the Steps notebook with why each counts, and saved as `page.diagram_regions` and `page.diagram_reasons`.
 2. **Separate** keeps the ink in those regions (plus a margin, `separate.margin_lines`) as the **diagram channel**. A line leaving a diagram is kept whole when most of it lies inside, and a piece of ink that is a figure by itself (a closed or open outline) is always kept, framed or not. Everything else is the **text channel**. When triage finds no diagram, nothing is cut.
-3. The **diagrams** step uses the triage regions as seeds, and works on the diagram channel only.
-4. The **text channel** is still there: `text_layout` adds its lines as text items marked `channel: text` (read with "Read the text outside the diagrams too"), the **Text only** view and `text_blocks` show it, and the logic reader never makes them part of a graph.
+   From then on the **working image itself is the diagrams only** on white paper: the shapes, lines, VLMs, text reader, diagram crops, the Detections view and every picture in the Steps notebook see the diagrams and nothing else. The whole page is kept (`prep.page_image`) for the text steps and the page views.
+3. The **shapes** step adds the ovals triage found that the shape detector missed (drawn open, broken, or as two arcs), as ellipses marked `source: triage`, so they count as cuts of the existential graph.
+4. The **diagrams** step uses the triage regions as seeds, and works on the diagram channel only.
+5. The **text channel** is still there: `text_layout` adds its lines as text items marked `channel: text` (read with "Read the text outside the diagrams too"), the **Text only** view and `text_blocks` show it, and the logic reader never makes them part of a graph.
 
-The Analyse tab's **Remove the text not related to the diagrams** checkbox turns this on or off (on by default; `drawid analyze --keep-all-ink`, or `separate.enabled: false`, turns it off). The slider sets the margin round each diagram. The **Drawings only** view (`<name>_drawings_only.png`) shows the page with the text channel filled in with the paper colour. The older cut by distance from the shapes (`preprocess.clean_prose`) is still there for old configs.
+The Analyse tab's **Remove the text not related to the diagrams** checkbox turns this on or off (on by default; `drawid analyze --keep-all-ink`, or `separate.enabled: false`, turns it off). The slider sets the margin round each diagram. The **Drawings only** view (`<name>_drawings_only.png`) shows the diagrams only, on white paper; the triage cell of the Steps notebook shows it right after the diagrams are recognised. The older cut by distance from the shapes (`preprocess.clean_prose`) is still there for old configs.
 
 Every threshold is in `DiagramFirstParams` and can be changed per run with `triage.diagram_first` in the config, or in the Workflow tab's tool panel for the `triage` step.
 

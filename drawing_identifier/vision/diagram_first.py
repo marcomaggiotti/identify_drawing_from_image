@@ -85,8 +85,16 @@ class Region:
         return [int(v) for v in self.box]
 
 
-def find_diagram_regions(ink: np.ndarray, sw: float, lh: float, p: DiagramFirstParams | None = None, gray: np.ndarray | None = None) -> list[Region]:
-    """The page's hand-drawn diagrams as regions, top to bottom (see the module docstring)."""
+def find_diagram_regions(
+    ink: np.ndarray, sw: float, lh: float, p: DiagramFirstParams | None = None, gray: np.ndarray | None = None,
+    ovals: list | None = None,
+) -> list[Region]:
+    """The page's hand-drawn diagrams as regions, top to bottom (see the module docstring).
+
+    ``ovals``, when given, receives every oval found as ``(box, outline)`` in page pixels: the
+    shape step uses them as cuts, since an oval drawn open or broken is no closed outline for
+    the shape detector.
+    """
     p = p or DiagramFirstParams()
     ink = ink.astype(bool)
     found: list[Region] = []
@@ -96,7 +104,10 @@ def find_diagram_regions(ink: np.ndarray, sw: float, lh: float, p: DiagramFirstP
             if _alone_on_its_line(box, ink, lh, p):  # a graph is written on a line of its own
                 found.append(Region(box, ["line of identity"]))
     if p.ovals:
-        found += [Region(_with_words(b, ink, lh, p), ["oval"]) for b in gapped_ovals(ink, sw, lh, p)]
+        found_ovals = gapped_oval_outlines(ink, sw, lh, p)
+        if ovals is not None:
+            ovals.extend(found_ovals)
+        found += [Region(_with_words(b, ink, lh, p), ["oval"]) for b, _ in found_ovals]
     if p.loops:
         from .diagrams import DiagramParams, loop_seeds
 
@@ -253,12 +264,57 @@ def _extend(cols: np.ndarray, start: int, step: int, first_gap: float, gap: floa
 
 # ----------------------------------------------------------------------------- 2. ovals from arcs
 def gapped_ovals(ink: np.ndarray, sw: float, lh: float, p: DiagramFirstParams) -> list[Box]:
-    """Boxes of ovals traced by arcs, gaps allowed (see the module docstring). Searched on a copy
-    scaled to ``work_lh``; the boxes are returned in page pixels."""
+    """Boxes of ovals traced by arcs, gaps allowed (see the module docstring), in page pixels."""
+    return [b for b, _ in gapped_oval_outlines(ink, sw, lh, p)]
+
+
+SAME_OVAL_IOU = 0.6  # two arc groups tracing ovals this alike found the same oval
+
+
+def gapped_oval_outlines(ink: np.ndarray, sw: float, lh: float, p: DiagramFirstParams) -> list[tuple[Box, list[tuple[float, float]]]]:
+    """Ovals traced by arcs, gaps allowed, as ``(box, outline)`` in page pixels; the outline is the
+    closed convex curve through the arcs (it bridges the gaps). Searched on a copy scaled to
+    ``work_lh``; the same oval reached from several of its arcs is kept once."""
     s = min(1.0, p.work_lh / max(lh, 1.0))
     small = ink if s >= 1.0 else cv2.resize(ink.astype(np.uint8), None, fx=s, fy=s, interpolation=cv2.INTER_AREA) > 0
     finder = _OvalFinder(small, max(1.0, sw * s), lh * s, p)
-    return [tuple(int(round(v / s)) for v in b) for b in finder.ovals()]
+    out: list[tuple[Box, list[tuple[float, float]]]] = []
+    for fit in sorted(finder.ovals(), key=lambda f: -f["cover"]):
+        box = tuple(int(round(v / s)) for v in fit["box"])
+        outline = [(round(float(x) / s, 1), round(float(y) / s, 1)) for x, y in fit["hull"]]
+        if any(_box_iou(box, b) >= SAME_OVAL_IOU or _shares_outline(outline, o, 2.0 * sw) for b, o in out):
+            continue
+        out.append((box, outline))
+    return out
+
+
+SHARED_OUTLINE = 0.3  # an oval with this much of its outline on another's is made of that one's arcs
+
+
+def _shares_outline(a: list, b: list, tol: float) -> bool:
+    """Whether outline ``a`` runs along outline ``b`` for a good part of its length: a small "oval"
+    closed by the end of a bigger one and a stroke crossing it (a margin rule) is not an oval of its
+    own. A real oval drawn inside another stays clear of the outer outline."""
+    poly = np.array(b, np.float32).reshape(-1, 1, 2)
+    pts = np.array(a, np.float32)
+    if len(pts) < 3:
+        return False
+    # sample the outline evenly, not only at the hull's corners
+    closed = np.vstack([pts, pts[:1]])
+    seg = np.diff(closed, axis=0)
+    n = np.maximum(1, (np.hypot(seg[:, 0], seg[:, 1]) / max(tol, 1.0)).astype(int))
+    samples = np.vstack([closed[i] + seg[i] * (np.arange(k)[:, None] / k) for i, k in enumerate(n)])
+    near = [abs(cv2.pointPolygonTest(poly, (float(x), float(y)), True)) <= tol for x, y in samples]
+    return float(np.mean(near)) >= SHARED_OUTLINE
+
+
+def _box_iou(a: Box, b: Box) -> float:
+    """Intersection over union of two ``(x0, y0, x1, y1)`` boxes."""
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
 
 
 class _OvalFinder:
@@ -270,8 +326,8 @@ class _OvalFinder:
         self.arcs = _skeleton_arcs(ink, p.arc_min_lines * lh)
         self.boxes = [cv2.boundingRect(a) for a in self.arcs]
 
-    def ovals(self) -> list[Box]:
-        """Every ellipse some group of arcs traces well enough, as boxes (overlapping ones merged later)."""
+    def ovals(self) -> list[dict]:
+        """Every oval some group of arcs traces well enough: ``{box, hull, cover}`` (duplicates kept)."""
         out = []
         for i in range(len(self.arcs)):
             best = self._grow_group(i)
@@ -285,10 +341,10 @@ class _OvalFinder:
         g = self.p.oval_near_lines * self.lh
         return [j for j, (X, Y, W, H) in enumerate(self.boxes) if j != i and X < x + w + g and X + W > x - g and Y < y + h + g and Y + H > y - g]
 
-    def _grow_group(self, i: int) -> Box | None:
+    def _grow_group(self, i: int) -> dict | None:
         """Start from arc ``i`` and add, one at a time, the neighbouring arc that most raises the
         ellipse's coverage while every arc still lies on it; return the final ellipse's box when it
-        passes the tests, else None."""
+        passes the tests (as the fit: box, outline, coverage), else None."""
         group, best = [i], self._fit([i])
         candidates = self._neighbours(i)
         while len(group) < self.p.oval_max_group:
@@ -303,7 +359,7 @@ class _OvalFinder:
                 break
             group.append(step[0])
             best = step[1]
-        return best["box"] if best is not None and self._passes(best) else None
+        return best if best is not None and self._passes(best) else None
 
     def _fit(self, group: list[int]) -> dict | None:
         """The closed convex outline through the group's arcs (their convex hull) and how well they
@@ -343,7 +399,7 @@ class _OvalFinder:
         ring = np.column_stack(np.nonzero(curve == 0)[::-1])  # every pixel of the outline (x, y)
         near = to_own[ring[:, 1], ring[:, 0]] <= 2.5 * self.sw
         sides = _side_cover(ring + [ox, oy], near, (cx, cy), ang if rw >= rh else ang + 90, major)
-        return {"box": (x, y, x + w, y + h), "cover": float(near.mean()), "sides": sides}
+        return {"box": (x, y, x + w, y + h), "hull": hull, "cover": float(near.mean()), "sides": sides}
 
     def _passes(self, fit: dict) -> bool:
         """The group's arcs trace enough of the outline: both long sides and at least one end (an

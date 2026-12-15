@@ -98,8 +98,8 @@ class AnalysisResult:
             if prep is None:
                 return np.full_like(self.context.image, 255)
             ink = prep.page_ink
-            mask = find_text_only(prep.image, ink, prep.stroke_width, self.graph).mask
-        return text_only_view(self.context.image, mask, self.graph.text_blocks, frame=frame)
+            mask = find_text_only(prep.page_image, ink, prep.stroke_width, self.graph).mask
+        return text_only_view(self.context.page_image, mask, self.graph.text_blocks, frame=frame)
 
     def diagram_crops(self) -> list[tuple[dict, np.ndarray]]:
         """Each diagram found on the page with its crop of the (upright) working image."""
@@ -119,11 +119,11 @@ class AnalysisResult:
         if mask is None:
             return None
         if "separated" in self.context.facts:
-            return cut_out(self.context.image, self.context.prep.ink, self.context.sw)
+            return self.context.image  # after separate the working image is the diagrams only
         sw = self.context.sw
         grow = max(3, int(round(3 * sw)) | 1)
         cut = cv2.dilate(mask.astype(np.uint8), np.ones((grow, grow), np.uint8)) > 0
-        img = self.context.image
+        img = self.context.page_image
         # the paper around the strokes: a max filter wipes out dark ink, a blur smooths it
         k = max(9, int(round(8 * sw)) | 1)
         paper = cv2.GaussianBlur(cv2.dilate(img, np.ones((k, k), np.uint8)), (k, k), 0)
@@ -147,7 +147,7 @@ class AnalysisResult:
         }
         paths["json"].write_text(self.graph.to_json(include_trace=include_trace), encoding="utf-8")
         cv2.imwrite(str(paths["overlay"]), self.overlay())
-        cv2.imwrite(str(paths["working"]), self.context.image)
+        cv2.imwrite(str(paths["working"]), self.context.page_image)
         paths["dot"].write_text(to_dot(self.graph), encoding="utf-8")
         paths["mermaid"].write_text(to_mermaid(self.graph), encoding="utf-8")
         self._save_optional_views(out, stem, paths)

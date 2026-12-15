@@ -84,7 +84,8 @@ class TextReaderAgent(Agent):
         todo, outside = self._texts_to_read(ctx, force, ids)
         if not todo:
             return AgentReport(self.name, "nothing to read" + _outside_note(outside), {"outside": outside})
-        crops = {t.id: self._crop(ctx.image, t, ctx.th) for t in todo}
+        # a text of the text channel (prose, read when asked) is cut from the whole page
+        crops = {t.id: self._crop(ctx.page_image if t.attributes.get("channel") == "text" else ctx.image, t, ctx.th) for t in todo}
         if self.config.text.ocr == "consensus":
             rep = self._run_consensus(todo, crops)
         else:
@@ -294,7 +295,7 @@ class VLMAnalystAgent(Agent):
         one graph (moved back to their place on the page); without, it reads the whole page.
         """
         if zones is None:
-            return self._read_image(vlm, ctx.image), {"scope": "page"}
+            return self._read_image(vlm, ctx.page_image), {"scope": "page"}
         return self._read_diagrams(vlm, ctx, zones)
 
     def _read_image(self, vlm, image: np.ndarray) -> DiagramGraph:

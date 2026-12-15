@@ -16,7 +16,8 @@ def test_every_step_says_what_it_did():
     assert any("2 diagram region(s)" in p for p in cells["triage"]["points"])
     assert any("Text channel" in p for p in cells["separate"]["points"])
     assert any(p.startswith("D1:") for p in cells["diagrams"]["points"])
-    assert cells["eg"]["skipped"] and cells["eg"]["points"] == []  # a skipped step: its summary says why
+    # the oval drawn open is found by triage and becomes a cut, so the graph is read
+    assert any(p.startswith("EGIF: ") for p in cells["eg"]["points"])
     html = steps_html(res.context.snapshots)
     assert "<li>Loaded the scan: 563×703 px.</li>" in html
 

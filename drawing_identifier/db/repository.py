@@ -305,7 +305,7 @@ class DrawingDB:
         ctx = result.context
         file = self.add_file(source if source is not None else ctx.original, name)
         info = g.image
-        page_img = ctx.image
+        page_img = ctx.page_image  # the whole page: zones can be selected on the prose too
         ph, pw = page_img.shape[:2]
         crop = [info.crop.x, info.crop.y, info.crop.w, info.crop.h] if info.crop else None
         file.page = PageRef(blob=self.blobs.put_image(page_img), width=pw, height=ph, rotation=int(info.rotation or 0), crop=crop, scale=float(info.scale or 1.0))
