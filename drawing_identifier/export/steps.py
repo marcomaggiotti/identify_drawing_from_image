@@ -77,13 +77,15 @@ def _triage(ctx) -> np.ndarray | None:
     keep = diagram_channel(ctx)
     if keep is None:
         return regions
-    return _side_by_side(_caption(regions, "diagrams recognised"), _caption(cut_out(_bgr(ctx.image), keep, ctx.prep.stroke_width), "diagrams only (the rest cut out)"))
+    only = cut_out(_bgr(ctx.page_image), keep, ctx.prep.stroke_width)
+    return _side_by_side(_caption(regions, "diagrams recognised"), _caption(only, "diagrams only (the rest cut out): what the next steps see"))
 
 
 def _regions(ctx) -> np.ndarray:
     """Faded page with the diagram regions the survey found first, each labelled with why it counts."""
     page = ctx.graph.page or {}
-    out = cv2.addWeighted(_bgr(ctx.image), 0.55, np.full_like(_bgr(ctx.image), 255), 0.45, 0)
+    img = _bgr(ctx.page_image)
+    out = cv2.addWeighted(img, 0.55, np.full_like(img, 255), 0.45, 0)
     t = max(2, max(out.shape[:2]) // 500)
     reasons = page.get("diagram_reasons") or []
     for i, (x0, y0, x1, y1) in enumerate(page.get("diagram_regions") or [], 1):
@@ -103,7 +105,7 @@ def _separate(ctx) -> np.ndarray | None:
     far = ctx.artifacts.get("far_text_mask")
     if prep is None or far is None:
         return None
-    page, sw = _bgr(ctx.image), prep.stroke_width
+    page, sw = _bgr(ctx.page_image), prep.stroke_width
     left = _caption(cut_out(page, prep.ink, sw), "diagram channel: goes on to shapes, lines, text layout")
     right = _caption(cut_out(page, far, sw), "text channel: set aside")
     return _side_by_side(left, right)
@@ -128,7 +130,7 @@ def _text_blocks(ctx) -> np.ndarray | None:
     mask = ctx.artifacts.get("text_only_mask")
     if mask is None:
         return None
-    return text_only_view(ctx.image, mask, ctx.graph.text_blocks, frame=True)
+    return text_only_view(ctx.page_image, mask, ctx.graph.text_blocks, frame=True)
 
 
 def _overlay(ctx) -> np.ndarray | None:

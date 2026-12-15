@@ -201,7 +201,7 @@ class TriageAgent(Agent):
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
         """Measure the page's mix of writing and diagrams; a VLM, when available, refines the shares."""
         survey = self._classical(ctx.prep)
-        survey.update(self._ask_vlm(ctx.prep.image))
+        survey.update(self._ask_vlm(ctx.prep.page_image))
         g = ctx.graph
         g.page = survey
         if survey.get("description") and not g.summary:
@@ -237,7 +237,8 @@ class TriageAgent(Agent):
         total = int(ink.sum())
         lh = line_height(None, ink, prep.stroke_width)
         params = DiagramFirstParams(**self.config.triage.diagram_first)
-        regions = find_diagram_regions(ink, prep.stroke_width, lh, params, gray=prep.gray)
+        ovals: list = []
+        regions = find_diagram_regions(ink, prep.stroke_width, lh, params, gray=prep.page_gray, ovals=ovals)
         inside = np.zeros(ink.shape, bool)
         for r in regions:
             x0, y0, x1, y1 = r.box
@@ -247,6 +248,8 @@ class TriageAgent(Agent):
             "method": "classical",
             "contents": {"prose": round(1.0 - diagram, 3), "diagram": round(diagram, 3), "formula": 0.0, "drawing": 0.0},
             "diagram_regions": [r.to_list() for r in regions],
+            # every oval, open or broken ones included, with its outline: the shape step adds them as cuts
+            "ovals": [{"bbox": list(b), "outline": outline} for b, outline in ovals],
             "diagram_reasons": [r.reasons for r in regions],
             "line_height": round(float(lh), 1),
             "ink_fraction": round(total / ink.size, 4) if ink.size else 0.0,
@@ -277,8 +280,7 @@ class SeparateAgent(Agent):
         ink = prep.page_ink.astype(bool)
         lh = (ctx.graph.page or {}).get("line_height") or 20.0
         diagram, text = _split_channels(ink, regions, self.config.separate.margin_lines * lh, lh)
-        prep.ink_full = ink
-        prep.ink = diagram
+        _keep_only_diagrams(prep, ink, diagram)
         ctx.artifacts["far_text_mask"] = text
         share = text.sum() / max(1, int(ink.sum()))
         prep.notes.append(f"text not related to the diagrams set aside: {share:.0%} of the ink")
@@ -287,6 +289,22 @@ class SeparateAgent(Agent):
             f"diagram channel: {len(regions)} region(s), {1 - share:.0%} of the ink; text channel: {share:.0%}",
             {"n_regions": len(regions), "text_share": round(float(share), 3)},
         )
+
+
+def _keep_only_diagrams(prep, ink: np.ndarray, diagram: np.ndarray) -> None:
+    """From here on every step sees the diagrams only: the ink, the image and the grey page are cut
+    down to the diagram channel (white paper elsewhere), so the shapes, the lines, the VLMs, the
+    text reader and the pictures never get the prose back. The whole page stays in ``ink_full``,
+    ``image_full`` and ``gray_full`` for the text steps and the page views."""
+    from ..vision.diagram_first import cut_out
+
+    if prep.image_full is None:
+        prep.image_full, prep.gray_full = prep.image, prep.gray
+    prep.ink_full = ink
+    prep.ink = diagram
+    prep.image = cut_out(prep.image_full, diagram, prep.stroke_width)
+    gray = cut_out(cv2.cvtColor(prep.gray_full, cv2.COLOR_GRAY2BGR) if prep.gray_full.ndim == 2 else prep.gray_full, diagram, prep.stroke_width)
+    prep.gray = gray[:, :, 0] if prep.gray_full.ndim == 2 else gray
 
 
 FIGURE_HOLE_LINES2 = 4.0  # a piece of ink enclosing paper this big (in squared text lines) is a figure
@@ -414,7 +432,7 @@ class TextBlocksAgent(Agent):
 
         g, prep = ctx.graph, ctx.prep
         ink = prep.page_ink
-        res = find_text_only(prep.image, ink, prep.stroke_width, g)
+        res = find_text_only(prep.page_image, ink, prep.stroke_width, g)
         ctx.artifacts["text_only_mask"] = res.mask
         g.text_blocks = [b.to_dict() for b in res.blocks]
         share = res.mask.sum() / max(1, int(ink.sum()))
@@ -583,7 +601,7 @@ class ShapeDetectionAgent(Agent):
                     _add_with_ids(g, [s])
                     added += 1
             return f"re-scan ({'relaxed' if relax else 'default'}) added {added} shape(s)"
-        g.shapes = [s for s in g.shapes if "cv" not in s.source and "yolo" not in s.source]
+        g.shapes = [s for s in g.shapes if not {"cv", "yolo", "triage"} & set(s.source)]
         _add_with_ids(g, shapes)
         return f"{len(shapes)} shape(s): " + ", ".join(f"{n} {t}" for t, n in sorted(Counter(s.type.value for s in shapes).items()))
 
@@ -603,6 +621,10 @@ class ShapeDetectionAgent(Agent):
         n_local = self._fuse_local(prep, shapes)
         n_spiral = self._fuse_spiral(prep, shapes) if "spiral" in detectors else 0
         summary = self._store(ctx.graph, shapes, mode, relax)
+        if mode != "merge":
+            n_triage = _add_triage_ovals(ctx.graph)
+            if n_triage:
+                summary += f" + {n_triage} oval(s) found by triage (drawn open or broken)"
         if n_local:
             summary += f" (local detector: {n_local} detections)"
         if "spiral" in detectors:
@@ -611,6 +633,29 @@ class ShapeDetectionAgent(Agent):
         if mode == "merge":
             data["invalidates"] = ["topology", "verified"]  # existing connections/texts stay valid
         return AgentReport(self.name, summary, data)
+
+
+TRIAGE_OVAL_IOU = 0.5  # a detected shape this close to a triage oval is that oval
+
+
+def _add_triage_ovals(g) -> int:
+    """Add the ovals triage found that the shape detector missed, as ellipses with their outline.
+
+    The detector needs a closed outline; ovals drawn open or in pieces (two arcs round a word) are
+    found by triage from their arcs instead, and are the cuts of an existential graph all the same.
+    Returns how many were added.
+    """
+    added = 0
+    for o in (g.page or {}).get("ovals") or []:
+        box = BBox.from_xyxy(*o["bbox"])
+        if any(box.iou(s.bbox) >= TRIAGE_OVAL_IOU for s in g.shapes):
+            continue
+        poly = [(float(x), float(y)) for x, y in o["outline"]]
+        shape = Shape(id="", type=ShapeType.ELLIPSE, bbox=box, polygon=poly, confidence=0.7, source=["triage"],
+                      attributes={"open_outline": True})
+        _add_with_ids(g, [shape])
+        added += 1
+    return added
 
 
 LOCAL_MATCH_IOU = 0.5  # a trained-detector box this close to a shape describes that shape

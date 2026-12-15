@@ -49,12 +49,24 @@ class Preprocessed:
     rules: np.ndarray | None = None
     notes: list[str] = field(default_factory=list)
     ink_full: np.ndarray | None = None  # all ink, when text far from the drawings was cut out of ``ink``
+    image_full: np.ndarray | None = None  # the whole page, when ``image`` was cut down to the diagrams (separate)
+    gray_full: np.ndarray | None = None
 
     @property
     def size(self) -> tuple[int, int]:
         """(width, height) of the working image."""
         h, w = self.ink.shape
         return w, h
+
+    @property
+    def page_image(self) -> np.ndarray:
+        """The whole page (BGR), prose included, even after ``image`` was cut down to the diagrams."""
+        return self.image_full if self.image_full is not None else self.image
+
+    @property
+    def page_gray(self) -> np.ndarray:
+        """The whole page in grey, prose included."""
+        return self.gray_full if self.gray_full is not None else self.gray
 
     @property
     def page_ink(self) -> np.ndarray:
