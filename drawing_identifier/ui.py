@@ -133,14 +133,14 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
         label="Read the text outside the diagrams too (the prose; slower. Off: only the diagrams' text is read)",
     )
     c.verify = gr.Checkbox(value=base_cfg.verifier.enabled, label="VLM verification loop")
-    c.cut_far = gr.Checkbox(
-        value=base_cfg.preprocess.clean_prose,
-        label="Cut out text far from the drawings (find shapes only in the drawings; the cut text is in 'Text only')",
+    c.cut_far = gr.Checkbox(  # the `separate` step: diagram channel first, the text set aside
+        value=base_cfg.separate.enabled,
+        label="Remove the text not related to the diagrams (shapes and lines are looked for only in the diagrams; the rest is in 'Text only')",
     )
     c.crop_diagrams = gr.Checkbox(value=base_cfg.diagrams.enabled, label="Crop each diagram (shown one by one in the Diagrams tab)")
     c.reach = gr.Slider(
-        0.004, 0.04, value=base_cfg.preprocess.clean_reach, step=0.002,
-        label="How close text must be to a drawing to stay (x page diagonal; larger keeps more words)",
+        0.0, 2.0, value=base_cfg.separate.margin_lines, step=0.1,
+        label="Margin round each diagram that stays with it (text lines; larger keeps more nearby words)",
     )
     c.save_db = gr.Checkbox(
         value=base_cfg.database.save_analyses,
@@ -257,7 +257,7 @@ class _AnalyseChoices:
         return {
             "default_vlm": self.vlm_selector(),
             "orchestrator": {"mode": self.mode, "workflow": workflow, "step_images": True},
-            "preprocess": {"clean_prose": bool(self.cut_far), "clean_reach": float(self.reach)},
+            "separate": {"enabled": bool(self.cut_far), "margin_lines": float(self.reach)},
             "diagrams": {"enabled": bool(self.crop_diagrams)},
             "shapes": {"detector": self.detector, "weights": self.weights or None},
             "text": {"ocr": self.ocr, "scope": "page" if self.read_page else "diagrams"},

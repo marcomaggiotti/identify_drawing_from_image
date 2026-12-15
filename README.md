@@ -60,7 +60,8 @@ Agents never call each other. They read and write a shared **blackboard** (the `
 | agent | does | uses |
 |---|---|---|
 | `preprocess` | finds the page in a microfilm frame, fixes the orientation (classical guess, confirmed by the VLM), flattens stains and lighting, binarises the ink, removes ruled lines and gutters | CV + VLM |
-| `triage` | page survey: every page is handwritten, so it measures how much is prose, diagrams, formulas and free drawings, and locates the diagram regions (saved as `page` in the JSON) | CV + VLM |
+| `triage` | finds the hand-drawn diagrams first, on the whole page: lines of identity, ovals with gaps and closed loops, each with the words on its line; then the page's mix of prose, diagrams, formulas and drawings (saved as `page` in the JSON) | CV + VLM |
+| `separate` | splits the ink into two channels, diagrams first: the diagram channel goes on to the next steps, the text not related to the diagrams is set aside (on by default) | CV |
 | `shapes` | finds closed outlines (enclosed areas, merged when lines cut them, plus filled outlines for cluttered interiors; pen gaps are bridged) and classifies them by IoU against fitted primitives. Can fuse a locally trained YOLO-seg detector | CV + local model |
 | `connections` | erases outlines, separates connectors from handwriting by skeleton statistics, extracts heavy lines of identity by stroke width, detects arrow heads, and re-joins lines cut at outlines | CV |
 | `text_layout` | groups the remaining ink into words and lines without crossing outlines | CV |
@@ -251,11 +252,25 @@ The `text_blocks` agent finds the parts of the page that are only text: prose an
 
 Known limits: a prose line that touches a diagram stays with the diagram, and a fragment of a broken oval can come through as text.
 
-### Cutting out the text far from the drawings
+### Diagrams first: triage, then two channels
 
-Tick **Cut out text far from the drawings** in the Analyse tab (`drawid analyze --cut-far-text`, or `preprocess.clean_prose: true`). Before any shape is looked for, the ink that is not attached to a figure (prose, formulas, headings) is cut out, so the shape, line and text-layout steps see only the drawings. On the logic example this drops the false shapes found in cursive writing: 43 → 26 shapes and 29 → 14 connections. The slider sets how close a word must be to a figure to stay with it (`preprocess.clean_reach`); a larger value keeps more labels but can keep prose too.
+The first two steps after preprocessing find the diagrams and set the rest of the page aside, so the shape, line and text-layout steps never see the prose.
 
-The cut text is not lost: the **Text only** view still shows it as text blocks, and the page survey still counts it. The **Drawings only** view (`<name>_drawings_only.png`) shows the page with the cut text filled in with the paper colour.
+1. **Triage** (`vision/diagram_first.py`) looks for three kinds of evidence on the whole page. Each is grown along its line to take in the words written right next to it:
+   * **lines of identity**: thick, straight, solid strokes with blank paper above and below, standing on a line of their own (`man ▬  ▬wounded`, with no outline at all). A dash, an underline or a strike-through in a sentence does not count: it has letters right next to it;
+   * **ovals with gaps**: the ink's skeleton is cut into arcs; arcs that lie on one convex outline and trace both its long sides and at least one end make an oval, even when it is open at one end or drawn as separate arcs;
+   * **closed loops**, as before.
+
+   The regions are shown in the Steps notebook with why each counts, and saved as `page.diagram_regions` and `page.diagram_reasons`.
+2. **Separate** keeps the ink in those regions (plus a margin, `separate.margin_lines`) as the **diagram channel**. A line leaving a diagram is kept whole when most of it lies inside, and a piece of ink that is a figure by itself (a closed or open outline) is always kept, framed or not. Everything else is the **text channel**. When triage finds no diagram, nothing is cut.
+3. The **diagrams** step uses the triage regions as seeds, and works on the diagram channel only.
+4. The **text channel** is still there: `text_layout` adds its lines as text items marked `channel: text` (read with "Read the text outside the diagrams too"), the **Text only** view and `text_blocks` show it, and the logic reader never makes them part of a graph.
+
+The Analyse tab's **Remove the text not related to the diagrams** checkbox turns this on or off (on by default; `drawid analyze --keep-all-ink`, or `separate.enabled: false`, turns it off). The slider sets the margin round each diagram. The **Drawings only** view (`<name>_drawings_only.png`) shows the page with the text channel filled in with the paper colour. The older cut by distance from the shapes (`preprocess.clean_prose`) is still there for old configs.
+
+Every threshold is in `DiagramFirstParams` and can be changed per run with `triage.diagram_first` in the config, or in the Workflow tab's tool panel for the `triage` step.
+
+Known limits: on low-resolution pages a heavily written word or a loop of letters can still pass as a line of identity or an oval (on the logic example: the title "Logic" and one prose line). A long thin stroke crossing the page is cut at the diagram's edge, not followed.
 
 ## Letting a coding agent work on the project (optional add-on)
 

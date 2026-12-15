@@ -306,8 +306,9 @@ class _Reader:
 
     def _is_spot(self, t, area: str, attached: bool) -> bool:
         """Whether a text is a predicate: not crossed out, not a line label, and inside a cut,
-        on a line, or (by ``sheet_text``) short and near a cut."""
-        if t.crossed_out:
+        on a line, or (by ``sheet_text``) short and near a cut. Text from the text channel (the
+        prose the ``separate`` step set aside) is never part of a graph."""
+        if t.crossed_out or t.attributes.get("channel") == "text":
             return False
         if t.placement == TextPlacement.ON_LINE and not attached:
             return False  # a label written along a line

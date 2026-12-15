@@ -43,6 +43,14 @@ _POLISH = tuple(
     )
 )
 
+_DIAGRAM_FIRST = tuple(
+    f"triage.diagram_first.{f}"
+    for f in (
+        "bars", "ovals", "loops", "bar_min_lines", "bar_max_thick_lines", "bar_clear_share", "word_gap_lines",
+        "oval_cover", "oval_side_cover", "oval_member_sw", "merge_overlap", "pad_lines",
+    )
+)
+
 STEP_TOOLS: dict[str, list[Tool]] = {
     "preprocess": [
         _t("vision.image_utils:load_image", "Reads the uploaded file (any format; EXIF rotation applied, transparency -> white paper) as a BGR array.",
@@ -66,9 +74,18 @@ STEP_TOOLS: dict[str, list[Tool]] = {
         _t("vision.clean:keep_mask", "Optional: cuts out the text far from the drawings.", "preprocess.clean_prose", "preprocess.clean_reach"),
     ],
     "triage": [
-        _t("agents.perception:TriageAgent._classical", "Shares of prose and diagram ink and the diagram regions, without a VLM."),
-        _t("vision.clean:keep_mask", "Diagram ink = ink reachable from closed shapes and heavy lines."),
+        _t("agents.perception:TriageAgent._classical", "Finds the diagram regions first and the share of the ink in them, without a VLM."),
+        _t("vision.diagram_first:find_diagram_regions", "The hand-drawn diagrams: lines of identity, ovals with gaps and closed loops, each with the words on its line.",
+           *_DIAGRAM_FIRST),
+        _t("vision.diagram_first:heavy_bars", "Lines of identity: thick, straight, solid strokes with blank paper above and below."),
+        _t("vision.diagram_first:gapped_ovals", "Ovals traced by arcs, gaps allowed: the arcs must lie on one convex outline and cover both long sides and an end."),
+        _t("vision.diagram_first:DiagramFirstParams", "Every threshold of the diagram-first finder."),
         _t("agents.perception:_vlm_survey", "Reads the VLM's page survey (prose / diagram / formula / drawing shares)."),
+    ],
+    "separate": [
+        _t("agents.perception:SeparateAgent.run", "Keeps the diagram channel for the next steps and sets the text not related to the diagrams aside.",
+           "separate.enabled", "separate.margin_lines"),
+        _t("agents.perception:_split_channels", "Ink pieces touching a diagram region (grown by the margin) are diagram ink; the rest is text."),
     ],
     "shapes": [
         _t("vision.shapes:detect_shapes", "Finds closed outlines in the ink and fits regular shapes to them.",
@@ -140,6 +157,7 @@ STEP_TOOLS: dict[str, list[Tool]] = {
 DATACLASS_SECTIONS = {
     "preprocess.polish": "vision.image_utils:PolishParams",
     "preprocess.orientation_params": "vision.image_utils:OrientationParams",
+    "triage.diagram_first": "vision.diagram_first:DiagramFirstParams",
 }
 
 CHOICES = {

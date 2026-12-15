@@ -20,13 +20,13 @@ def _page():
     return img
 
 
-def _run(**pre):
-    cfg = load_config(overrides={"default_vlm": "none", "orchestrator": {"step_images": True}, "preprocess": pre})
-    return Orchestrator(cfg).analyze(_page())
+def _run(separate: bool = True, **pre):
+    over = {"default_vlm": "none", "orchestrator": {"step_images": True}, "preprocess": pre, "separate": {"enabled": separate}}
+    return Orchestrator(load_config(overrides=over)).analyze(_page())
 
 
 def test_far_text_cut_out_but_still_shown_as_text():
-    plain, cut = _run(), _run(clean_prose=True)
+    plain, cut = _run(separate=False), _run()
     far = cut.context.artifacts["far_text_mask"]
     assert far[:220].sum() > 0.5 * cut.context.prep.ink_full[:220].sum()  # the prose lines were cut
     assert far[350:].sum() < 0.1 * cut.context.prep.ink_full[350:].sum()  # the diagram stayed
@@ -41,9 +41,10 @@ def test_far_text_cut_out_but_still_shown_as_text():
 
 
 def test_a_picture_after_every_step(tmp_path):
-    res = _run(clean_prose=True)
+    res = _run()
     snaps = res.context.snapshots
-    assert [s["agent"] for s in snaps if s["agent"] in ("preprocess", "triage", "shapes")] == ["preprocess", "triage", "shapes"]
+    first = [s["agent"] for s in snaps if s["agent"] in ("preprocess", "triage", "separate", "shapes")]
+    assert first == ["preprocess", "triage", "separate", "shapes"]
     assert all(s["image"] is not None for s in snaps if not s["skipped"])
     assert all(max(s["image"].shape[:2]) <= MAX_SIDE for s in snaps if s["image"] is not None)
     page = steps_html(snaps)

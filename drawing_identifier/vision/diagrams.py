@@ -336,13 +336,16 @@ def find_diagrams(
     g: DiagramGraph | None = None,
     p: DiagramParams = DiagramParams(),
     gray: np.ndarray | None = None,
+    regions: list[Box] | None = None,
 ) -> list[Diagram]:
     """The page's separate diagrams, top to bottom, with the graph items inside each.
 
-    Seeds (loops in the ink, closed shapes of ``g``) take in the ink right around them; seeds
-    close to each other become one diagram; each diagram's box is padded and clipped to the page.
+    Seeds (loops in the ink, closed shapes of ``g``, and the ``regions`` triage found first: lines
+    of identity and ovals with gaps, which have no closed loop) take in the ink right around them;
+    seeds close to each other become one diagram; each diagram's box is padded and clipped to the page.
     """
     found = [(b, "loop") for b in loop_seeds(ink, sw, lh, p, gray)]
+    found += [(tuple(int(v) for v in b), "triage") for b in regions or []]
     if g is not None:
         drawn = ink | (gray < p.faint_gray) if gray is not None and p.faint_gray else ink
         found += shape_seeds(g, lh, p, drawn, sw)

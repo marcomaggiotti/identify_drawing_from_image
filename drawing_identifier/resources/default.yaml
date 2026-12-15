@@ -93,8 +93,15 @@ preprocess:
   orientation: auto       # auto | none | 0 | 90 | 180 | 270 (clockwise)
   orientation_use_vlm: vertical  # always | vertical (only pages turned 90°) | never
   remove_rules: true
-  clean_prose: false      # true: cut out text far from the drawings before finding shapes (UI checkbox, --cut-far-text)
+  clean_prose: false      # older cut by reach from the shapes, kept for old configs (the `separate` step replaces it)
   clean_reach: 0.012      # larger keeps more words attached to a figure, but may grab prose
+
+triage:                   # the page survey finds the hand-drawn diagrams first (vision/diagram_first.py)
+  diagram_first: {}       # DiagramFirstParams settings, e.g. {bars: true, ovals: true, loops: true, bar_min_lines: 0.9}
+
+separate:                 # right after triage: split the ink into the diagram channel and the text channel
+  enabled: true           # false (--keep-all-ink): every step sees all the ink, prose included
+  margin_lines: 0.5       # ink this far round a diagram region (in text lines) stays with the diagram
 
 shapes:
   detector: cv            # "+" combination of cv, yolo, spiral (oval ensemble), e.g. cv+spiral

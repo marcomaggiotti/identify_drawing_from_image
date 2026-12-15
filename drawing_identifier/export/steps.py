@@ -68,14 +68,32 @@ def _preprocess(ctx) -> np.ndarray | None:
 
 
 def _triage(ctx) -> np.ndarray | None:
-    """Faded page with the diagram regions the survey found."""
+    """Faded page with the diagram regions the survey found first, each labelled with why it counts."""
     page = ctx.graph.page or {}
     out = cv2.addWeighted(_bgr(ctx.image), 0.55, np.full_like(_bgr(ctx.image), 255), 0.45, 0)
     t = max(2, max(out.shape[:2]) // 500)
+    reasons = page.get("diagram_reasons") or []
     for i, (x0, y0, x1, y1) in enumerate(page.get("diagram_regions") or [], 1):
+        why = ", ".join(reasons[i - 1]) if i - 1 < len(reasons) else ""
         cv2.rectangle(out, (int(x0), int(y0)), (int(x1), int(y1)), (200, 120, 0), t)
-        cv2.putText(out, f"D{i}", (int(x0) + 4, int(y0) + 22 * t), cv2.FONT_HERSHEY_SIMPLEX, 0.6 * t, (200, 120, 0), t, cv2.LINE_AA)
+        label = f"D{i}" + (f" {why}" if why else "")
+        cv2.putText(out, label, (int(x0) + 4, max(12 * t, int(y0) - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45 * t, (200, 120, 0), t, cv2.LINE_AA)
     return out
+
+
+def _separate(ctx) -> np.ndarray | None:
+    """The two channels: the diagram ink in black, the text set aside in blue, the regions framed."""
+    prep = ctx.prep
+    far = ctx.artifacts.get("far_text_mask")
+    if prep is None or far is None:
+        return None
+    out = np.full((*prep.ink.shape, 3), 255, np.uint8)
+    out[far] = (230, 150, 60)
+    out[prep.ink] = (30, 30, 30)
+    t = max(2, max(out.shape[:2]) // 500)
+    for x0, y0, x1, y1 in (ctx.graph.page or {}).get("diagram_regions") or []:
+        cv2.rectangle(out, (int(x0), int(y0)), (int(x1), int(y1)), (200, 120, 0), t)
+    return _caption(out, "black: diagram channel (goes on to shapes, lines, text layout)  blue: text channel (set aside)")
 
 
 def _diagrams(ctx) -> np.ndarray | None:
@@ -110,6 +128,7 @@ def _overlay(ctx) -> np.ndarray | None:
 PICTURES: dict[str, Callable[[Any], np.ndarray | None]] = {
     "preprocess": _preprocess,
     "triage": _triage,
+    "separate": _separate,
     "text_blocks": _text_blocks,
     "diagrams": _diagrams,
 }
