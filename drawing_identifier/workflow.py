@@ -39,6 +39,7 @@ AGENT_PARAMS: dict[str, dict[str, str]] = {
 CATEGORY = {
     "preprocess": "prepare",
     "triage": "prepare",
+    "separate": "prepare",
     "shapes": "perception",
     "connections": "perception",
     "text_layout": "perception",
@@ -256,7 +257,11 @@ def agent_catalog() -> dict[str, dict]:
 
 
 def default_workflow() -> Workflow:
-    """The built-in analysis, as a graph: the three perception steps fan out after triage.
+    """The built-in analysis, as a graph: diagrams first, then the three perception steps.
+
+    Triage finds the hand-drawn diagrams on the whole page; ``separate`` then sets the text not
+    related to them aside (the text channel), so shapes, lines and text layout see only the
+    diagram channel.
 
     The diagrams are found right after the first topology, before anything reads handwriting: with
     ``text.scope: diagrams`` the VLM analyst and the text reader read only what lies in them. The
@@ -267,6 +272,7 @@ def default_workflow() -> Workflow:
     spec = [
         ("preprocess", "preprocess", 0, 1),
         ("triage", "triage", 1, 1),
+        ("separate", "separate", 1, 2.45),
         ("shapes", "shapes", 2, 0),
         ("connections", "connections", 3, 1),
         ("text_layout", "text_layout", 4, 2),
@@ -283,7 +289,8 @@ def default_workflow() -> Workflow:
     nodes = [WorkflowNode(id=i, agent=a, x=30 + c * col, y=30 + r * row) for i, a, c, r in spec]
     edges = [
         ("preprocess", "triage"),
-        ("triage", "shapes"),
+        ("triage", "separate"),  # diagrams first: the prose is set aside before any shape is looked for
+        ("separate", "shapes"),
         ("shapes", "connections"),  # lines are traced after the outlines are erased
         ("connections", "text_layout"),  # text is the ink left over
         ("text_layout", "topology"),

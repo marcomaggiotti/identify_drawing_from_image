@@ -30,6 +30,7 @@ from .perception import (
     ConnectionAgent,
     DiagramsAgent,
     PreprocessAgent,
+    SeparateAgent,
     ShapeDetectionAgent,
     TextBlocksAgent,
     TextLayoutAgent,
@@ -44,6 +45,7 @@ log = logging.getLogger(__name__)
 AGENT_CLASSES: list[type[Agent]] = [
     PreprocessAgent,
     TriageAgent,
+    SeparateAgent,
     ShapeDetectionAgent,
     ConnectionAgent,
     TextLayoutAgent,

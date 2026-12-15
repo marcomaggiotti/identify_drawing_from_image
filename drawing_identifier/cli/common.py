@@ -23,7 +23,8 @@ _DIRECT = {
 # on/off option -> (config key, value it sets when given)
 _SWITCHES = {
     "no_verify": ("verifier.enabled", False),
-    "cut_far_text": ("preprocess.clean_prose", True),
+    "cut_far_text": ("separate.enabled", True),
+    "keep_all_ink": ("separate.enabled", False),
     "read_all_text": ("text.scope", "page"),
     "steps": ("orchestrator.step_images", True),
 }
@@ -86,7 +87,8 @@ def add_common(p: argparse.ArgumentParser, vlm_multi: bool = False) -> None:
         "--read-all-text", action="store_true",
         help="read the text outside the diagrams too (the prose); by default only the diagrams' text is read",
     )
-    p.add_argument("--cut-far-text", action="store_true", help="cut out the text far from the drawings before finding shapes")
+    p.add_argument("--cut-far-text", action="store_true", help="set the text not related to the diagrams aside before finding shapes (the default)")
+    p.add_argument("--keep-all-ink", action="store_true", help="do not separate: every step sees all the ink, prose included")
     p.add_argument("--steps", action="store_true", help="also save <name>_steps.html: the page after every workflow step")
     p.add_argument("--workflow", help="workflow graph JSON (drawid workflow / the UI's Workflow tab) to run instead of the default order")
     add_set(p)

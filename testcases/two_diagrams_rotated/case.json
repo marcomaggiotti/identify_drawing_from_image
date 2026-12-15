@@ -1,0 +1,33 @@
+{
+  "name": "two_diagrams_rotated",
+  "image": "image.png",
+  "width": 563,
+  "height": 703,
+  "diagrams": [
+    {
+      "label": "D1",
+      "bbox": [
+        150.0,
+        255.0,
+        219.0,
+        461.0
+      ],
+      "egif": "",
+      "text": ""
+    },
+    {
+      "label": "D2",
+      "bbox": [
+        231.0,
+        266.0,
+        294.0,
+        473.0
+      ],
+      "egif": "",
+      "text": ""
+    }
+  ],
+  "notes": "The two ovals marked by hand; the thin 'man' bar above is not a diagram.",
+  "created": "2026-12-15T00:36:32+00:00",
+  "updated": "2026-12-15T00:36:32+00:00"
+}

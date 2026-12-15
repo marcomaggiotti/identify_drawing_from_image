@@ -60,7 +60,8 @@ Agents never call each other. They read and write a shared **blackboard** (the `
 | agent | does | uses |
 |---|---|---|
 | `preprocess` | finds the page in a microfilm frame, fixes the orientation (classical guess, confirmed by the VLM), flattens stains and lighting, binarises the ink, removes ruled lines and gutters | CV + VLM |
-| `triage` | page survey: every page is handwritten, so it measures how much is prose, diagrams, formulas and free drawings, and locates the diagram regions (saved as `page` in the JSON) | CV + VLM |
+| `triage` | finds the hand-drawn diagrams first, on the whole page: lines of identity, ovals with gaps and closed loops, each with the words on its line; then the page's mix of prose, diagrams, formulas and drawings (saved as `page` in the JSON) | CV + VLM |
+| `separate` | splits the ink into two channels, diagrams first: the diagram channel goes on to the next steps, the text not related to the diagrams is set aside (on by default) | CV |
 | `shapes` | finds closed outlines (enclosed areas, merged when lines cut them, plus filled outlines for cluttered interiors; pen gaps are bridged) and classifies them by IoU against fitted primitives. Can fuse a locally trained YOLO-seg detector | CV + local model |
 | `connections` | erases outlines, separates connectors from handwriting by skeleton statistics, extracts heavy lines of identity by stroke width, detects arrow heads, and re-joins lines cut at outlines | CV |
 | `text_layout` | groups the remaining ink into words and lines without crossing outlines | CV |
@@ -251,11 +252,25 @@ The `text_blocks` agent finds the parts of the page that are only text: prose an
 
 Known limits: a prose line that touches a diagram stays with the diagram, and a fragment of a broken oval can come through as text.
 
-### Cutting out the text far from the drawings
+### Diagrams first: triage, then two channels
 
-Tick **Cut out text far from the drawings** in the Analyse tab (`drawid analyze --cut-far-text`, or `preprocess.clean_prose: true`). Before any shape is looked for, the ink that is not attached to a figure (prose, formulas, headings) is cut out, so the shape, line and text-layout steps see only the drawings. On the logic example this drops the false shapes found in cursive writing: 43 → 26 shapes and 29 → 14 connections. The slider sets how close a word must be to a figure to stay with it (`preprocess.clean_reach`); a larger value keeps more labels but can keep prose too.
+The first two steps after preprocessing find the diagrams and set the rest of the page aside, so the shape, line and text-layout steps never see the prose.
 
-The cut text is not lost: the **Text only** view still shows it as text blocks, and the page survey still counts it. The **Drawings only** view (`<name>_drawings_only.png`) shows the page with the cut text filled in with the paper colour.
+1. **Triage** (`vision/diagram_first.py`) looks for three kinds of evidence on the whole page. Each is grown along its line to take in the words written right next to it:
+   * **lines of identity**: thick, straight, solid strokes with blank paper above and below, standing on a line of their own (`man ▬  ▬wounded`, with no outline at all). A dash, an underline or a strike-through in a sentence does not count: it has letters right next to it;
+   * **ovals with gaps**: the ink's skeleton is cut into arcs; arcs that lie on one convex outline and trace both its long sides and at least one end make an oval, even when it is open at one end or drawn as separate arcs;
+   * **closed loops**, as before.
+
+   The regions are shown in the Steps notebook with why each counts, and saved as `page.diagram_regions` and `page.diagram_reasons`.
+2. **Separate** keeps the ink in those regions (plus a margin, `separate.margin_lines`) as the **diagram channel**. A line leaving a diagram is kept whole when most of it lies inside, and a piece of ink that is a figure by itself (a closed or open outline) is always kept, framed or not. Everything else is the **text channel**. When triage finds no diagram, nothing is cut.
+3. The **diagrams** step uses the triage regions as seeds, and works on the diagram channel only.
+4. The **text channel** is still there: `text_layout` adds its lines as text items marked `channel: text` (read with "Read the text outside the diagrams too"), the **Text only** view and `text_blocks` show it, and the logic reader never makes them part of a graph.
+
+The Analyse tab's **Remove the text not related to the diagrams** checkbox turns this on or off (on by default; `drawid analyze --keep-all-ink`, or `separate.enabled: false`, turns it off). The slider sets the margin round each diagram. The **Drawings only** view (`<name>_drawings_only.png`) shows the page with the text channel filled in with the paper colour. The older cut by distance from the shapes (`preprocess.clean_prose`) is still there for old configs.
+
+Every threshold is in `DiagramFirstParams` and can be changed per run with `triage.diagram_first` in the config, or in the Workflow tab's tool panel for the `triage` step.
+
+Known limits: on low-resolution pages a heavily written word or a loop of letters can still pass as a line of identity or an oval (on the logic example: the title "Logic" and one prose line). A long thin stroke crossing the page is cut at the diagram's edge, not followed.
 
 ## Letting a coding agent work on the project (optional add-on)
 
@@ -384,6 +399,48 @@ drawid db export out/drawings.jsonl     # every document, one per line
 To work directly against Cosmos instead of the local file, set `database.url: cosmos`. `drawid db export` writes the JSONL that the Azure data migration tools import, and is also a plain backup.
 
 Not tested yet: the Cosmos code was only checked against a stand-in for the `azure-cosmos` client, not a real Azure account.
+
+## Your own test cases (Test cases tab)
+
+Mark the diagrams of a page yourself, and the app checks whether its analysis finds the same ones.
+
+1. In the **Test cases** tab, open **New case**, give it a name and upload the page.
+2. Click two opposite corners round a diagram, optionally type its label, its EGIF and its words,
+   then **Mark this diagram**. Repeat for every diagram; **Unmark** removes one. **Start from the
+   app's diagrams** marks what the app finds now, for you to correct (the case is only a fair test
+   once you have corrected it).
+3. **Run this case** analyses the page with the current settings and the workflow drawn in the
+   Workflow tab, and shows your boxes in green and the app's in blue (orange when extra).
+
+Each of your diagrams is paired with one of the app's by box overlap (IoU):
+
+| Result | Meaning |
+|---|---|
+| ✅ found | overlap of at least `testcases.found_iou` (0.5) |
+| 🟡 similar | the right place, the wrong size (overlap from `similar_iou`, 0.2) |
+| 🟠 merged | inside a diagram of the app that already holds another of yours: two diagrams cropped as one |
+| ❌ missed | nothing of the app there |
+| ➕ extra | a diagram of the app where you marked none |
+
+The score is an F1 where a similar diagram counts half. A case **passes** with a score of at least
+`testcases.min_score` (0.8) and no diagram missed or merged. When you gave an EGIF, the app's reading
+of that diagram is compared too (order of items and variable names do not matter); when you gave the
+words, their similarity is shown (1 − character error rate).
+
+The cases are plain folders, `testcases/<name>/` with the image and `case.json` (boxes in the image
+file's own pixels), so you can commit them with the code. The same cases run from the command line,
+which exits with 1 when one fails:
+
+```bash
+drawid testcase add peirce-p12 page.jpg --box 120 80 640 410 --box 150 500 700 900
+drawid testcase run                 # all cases, with the config's VLMs
+drawid testcase run --no-vlm --json results.json
+drawid testcase list | remove NAME LABEL | delete NAME
+```
+
+The test suite also runs every case in `testcases/` with the image processing alone
+(`tests/test_testcases.py::test_kept_case_passes`), so a change that breaks one of your pages fails
+the tests. `testcases/two_diagrams_rotated` is an example.
 
 ## Synthetic training data
 
@@ -574,12 +631,13 @@ drawing_identifier/
   evaluation.py  metrics, coordinate mapping, VLM benchmark
   prompts.py     prompts + the JSON contract shared by agents and fine-tuning data
   db/            drawings database: documents (file / diagram / textZone), stores (SQLite, Cosmos), blobs, consensus, repository (DrawingDB)
-  cli/           drawid commands, one module per group: analysis, evaluation, data, database, training
+  cli/           drawid commands, one module per group: analysis, evaluation, data, database, testcases, training
+  testcases.py   test cases marked by a person: store, comparison with the analysis, report
   eg.py          existential-graph interpreter (EGIF + first-order logic)   workflow.py  editable agent workflow
-  ui.py (Analyse tab), ui_bench.py (Benchmark), ui_database.py (Database), ui_agents.py (Agents), ui_workflow.py + resources/workflow_editor.* (Workflow),
+  ui.py (Analyse tab), ui_bench.py (Benchmark), ui_database.py (Database), ui_testcases.py (Test cases), ui_agents.py (Agents), ui_workflow.py + resources/workflow_editor.* (Workflow),
   ui_vlm.py (VLM readings panel), ui_progress.py (progress bar), ui_components.py (shared component bag)
   progress.py    progress events   step_tools.py  the tools and settings shown for each workflow step
-configs/example.yaml   examples/images   scripts/download_fonts.py   tests/
+configs/example.yaml   examples/images   testcases/ (your marked pages)   scripts/download_fonts.py   tests/
 ```
 
 ```bash

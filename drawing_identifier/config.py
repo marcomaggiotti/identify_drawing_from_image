@@ -77,7 +77,7 @@ class PreprocessConfig(BaseModel):
     orientation: str | int = "auto"
     orientation_use_vlm: bool | str = "vertical"  # always | vertical | never
     remove_rules: bool = True
-    clean_prose: bool = False  # drop running prose, keep only diagram ink (see vision/clean.py)
+    clean_prose: bool = False  # older cut, kept for old configs: drop prose by reach from shapes (vision/clean.py); see `separate`
     clean_reach: float = 0.012  # cleanliness <-> completeness (x page diagonal)
     polish: dict[str, Any] = Field(default_factory=dict)  # other ImagePolisher settings (PolishParams fields)
     orientation_params: dict[str, Any] = Field(default_factory=dict)  # estimate_rotation settings (OrientationParams fields)
@@ -132,6 +132,22 @@ class ToggleConfig(BaseModel):
     enabled: bool = True
 
 
+class TriageConfig(BaseModel):
+    """The page survey, which finds the hand-drawn diagrams first (vision/diagram_first.py)."""
+
+    diagram_first: dict[str, Any] = Field(default_factory=dict)  # DiagramFirstParams settings (bars, ovals, loops)
+
+
+class SeparateConfig(ToggleConfig):
+    """Split the ink into two channels right after triage: the diagrams, and the text not related to them.
+
+    On: the shape, line and text-layout steps see only the diagram channel; the text channel is
+    kept for the Text only view and the text-blocks step. With no diagram found nothing is cut.
+    """
+
+    margin_lines: float = 0.5  # ink this far (in text lines) round a diagram region stays with the diagram
+
+
 class DiagramsConfig(ToggleConfig):
     """Each separate diagram on the page, cropped (vision/diagrams.py; sizes in text-line heights)."""
 
@@ -175,6 +191,18 @@ class DatabaseConfig(BaseModel):
     cosmos_container: str = "items"
 
 
+class TestCasesConfig(BaseModel):
+    """Test cases made by a person: their own diagram boxes on a page, checked against the analysis."""
+
+    __test__ = False  # a config section, not a pytest test class
+
+    root: str = "testcases"  # one folder per case: the image and case.json (kept in git, so they can be shared)
+    found_iou: float = 0.5  # a diagram of the app overlapping a marked diagram this much is the same diagram
+    similar_iou: float = 0.2  # below found_iou but at least this: the right place, wrong extent
+    min_score: float = 0.8  # a case passes with a score of at least this (1 = every diagram found, nothing extra)
+    # ... and with no marked diagram missed or merged into another one
+
+
 class AppConfig(BaseModel):
     default_vlm: str = "auto"
     auto_preference: list[str] = Field(default_factory=list)
@@ -190,7 +218,10 @@ class AppConfig(BaseModel):
     consensus: ConsensusConfig = Field(default_factory=ConsensusConfig)
     eg: EGConfig = Field(default_factory=EGConfig)
     diagrams: DiagramsConfig = Field(default_factory=DiagramsConfig)
+    triage: TriageConfig = Field(default_factory=TriageConfig)
+    separate: SeparateConfig = Field(default_factory=SeparateConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
+    testcases: TestCasesConfig = Field(default_factory=TestCasesConfig)
 
     def vlm_for(self, agent: str) -> str:
         return self.agent_vlms.get(agent, self.default_vlm)

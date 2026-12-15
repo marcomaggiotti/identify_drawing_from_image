@@ -1,0 +1,469 @@
+"""Test cases made by a person: they mark the diagrams on a page, the app is checked against them.
+
+A test case is a folder ``<root>/<name>/`` with the page image and ``case.json``:
+
+    {"name": "peirce-p12", "image": "image.jpg", "width": 2400, "height": 3200,
+     "diagrams": [{"label": "D1", "bbox": [x0, y0, x1, y1], "egif": "...", "text": "..."}],
+     "notes": "..."}
+
+The boxes are in the pixels of the image file itself (after its EXIF turn), so a case does not
+depend on how the analysis crops, scales or rotates the page. The EGIF and the text of each
+diagram are optional: when given, the reading of the matching diagram is compared too.
+
+Running a case analyses the page, maps every diagram the app found back onto the image file's
+pixels and pairs them one-to-one with the marked diagrams by box overlap (IoU):
+
+* ``found``: IoU of at least ``found_iou``;
+* ``similar``: IoU between ``similar_iou`` and ``found_iou`` (the right place, the wrong extent);
+* ``merged``: the marked diagram lies inside a diagram of the app that was already paired with
+  another marked diagram (two diagrams cropped as one);
+* ``missed``: nothing of the app there.
+
+The app's diagrams left over are ``extra``. The case's score is an F1 where a similar diagram
+counts half. It passes with ``min_score`` or more and no diagram missed or merged: a few extra or
+slightly-off boxes are tolerated, losing one of the person's diagrams is not.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from datetime import datetime, timezone
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Any, Iterable
+
+import numpy as np
+from pydantic import BaseModel, Field
+
+from .config import AppConfig, TestCasesConfig
+from .schema import BBox, DiagramGraph
+
+CASE_FILE = "case.json"
+NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+MERGED_INSIDE = 0.7  # share of a marked box inside an already-paired app diagram that counts as "merged"
+
+
+# ------------------------------------------------------------------ the case documents
+class ExpectedDiagram(BaseModel):
+    """One diagram as the person marked it: a box on the image file, and optionally what it says."""
+
+    label: str
+    bbox: list[float]  # x0, y0, x1, y1 in the image file's pixels
+    egif: str = ""  # the existential graph as EGIF, when the person wrote it
+    text: str = ""  # the words of the diagram, when the person wrote them
+
+
+class TestCase(BaseModel):
+    """A page and the diagrams a person marked on it."""
+
+    __test__ = False  # not a pytest test class, despite the name
+
+    name: str
+    image: str  # file name inside the case folder
+    width: int = 0
+    height: int = 0
+    diagrams: list[ExpectedDiagram] = Field(default_factory=list)
+    notes: str = ""
+    created: str = ""
+    updated: str = ""
+
+    def next_label(self) -> str:
+        """The first free label D1, D2...: what a new box is called unless the person names it."""
+        used = {d.label for d in self.diagrams}
+        return next(f"D{i}" for i in range(1, len(used) + 2) if f"D{i}" not in used)
+
+
+def safe_name(name: str) -> str:
+    """A case name usable as a folder name: letters, digits, dot, dash and underscore only."""
+    out = NAME_RE.sub("-", (name or "").strip()).strip("-.")
+    if not out:
+        raise ValueError("a test case needs a name")
+    return out
+
+
+def _now() -> str:
+    """The current UTC time as ISO text, for the created/updated stamps."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# ------------------------------------------------------------------ the store (one folder per case)
+class TestCaseStore:
+    """Reads and writes the case folders under ``root``.
+
+    A plain folder of JSON and images on purpose: cases can be committed with the code, shared, and
+    edited by hand; nothing else in the app depends on them.
+    """
+
+    __test__ = False
+
+    def __init__(self, root: str | Path):
+        """Keep the root folder; it is created when the first case is saved."""
+        self.root = Path(root)
+
+    def names(self) -> list[str]:
+        """Every case name, sorted."""
+        if not self.root.is_dir():
+            return []
+        return sorted(p.name for p in self.root.iterdir() if (p / CASE_FILE).is_file())
+
+    def folder(self, name: str) -> Path:
+        """The folder of one case."""
+        return self.root / safe_name(name)
+
+    def load(self, name: str) -> TestCase:
+        """One case, read from its ``case.json``."""
+        return TestCase.model_validate_json((self.folder(name) / CASE_FILE).read_text(encoding="utf-8"))
+
+    def all(self) -> list[TestCase]:
+        """Every case."""
+        return [self.load(n) for n in self.names()]
+
+    def image_path(self, case: TestCase) -> Path:
+        """Where the case's page image is."""
+        return self.folder(case.name) / case.image
+
+    def create(self, name: str, image_path: str | Path, notes: str = "") -> TestCase:
+        """A new case: copy the page into its folder and record its size. Refuses an existing name."""
+        from .vision.image_utils import load_image
+
+        name = safe_name(name)
+        folder = self.folder(name)
+        if (folder / CASE_FILE).exists():
+            raise FileExistsError(f"test case {name!r} already exists")
+        folder.mkdir(parents=True, exist_ok=True)
+        src = Path(image_path)
+        image = "image" + (src.suffix.lower() or ".png")
+        shutil.copyfile(src, folder / image)
+        h, w = load_image(str(folder / image)).shape[:2]
+        case = TestCase(name=name, image=image, width=w, height=h, notes=notes, created=_now())
+        return self.save(case)
+
+    def save(self, case: TestCase) -> TestCase:
+        """Write ``case.json`` (stamping ``updated``) and return the case."""
+        case.updated = _now()
+        folder = self.folder(case.name)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / CASE_FILE).write_text(case.model_dump_json(indent=2), encoding="utf-8")
+        return case
+
+    def delete(self, name: str) -> None:
+        """Remove a case folder with its image."""
+        shutil.rmtree(self.folder(name), ignore_errors=True)
+
+    def add_diagram(self, name: str, bbox: Iterable[float], label: str = "", egif: str = "", text: str = "") -> TestCase:
+        """Mark one more diagram on a case (the box is put in order and clipped to the image)."""
+        case = self.load(name)
+        box = clip_box(bbox, case.width, case.height)
+        label = (label or "").strip() or case.next_label()
+        if any(d.label == label for d in case.diagrams):
+            raise ValueError(f"{case.name} already has a diagram called {label}")
+        case.diagrams.append(ExpectedDiagram(label=label, bbox=box, egif=egif.strip(), text=text.strip()))
+        return self.save(case)
+
+    def remove_diagram(self, name: str, label: str) -> TestCase:
+        """Unmark one diagram of a case."""
+        case = self.load(name)
+        case.diagrams = [d for d in case.diagrams if d.label != label]
+        return self.save(case)
+
+
+def clip_box(bbox: Iterable[float], width: int, height: int) -> list[float]:
+    """Two corners in any order as ``[x0, y0, x1, y1]``, kept inside the image."""
+    x0, y0, x1, y1 = (float(v) for v in bbox)
+    x0, x1 = sorted((x0, x1))
+    y0, y1 = sorted((y0, y1))
+    W, H = (width or 10**9), (height or 10**9)
+    return [round(max(0.0, x0), 1), round(max(0.0, y0), 1), round(min(float(W), x1), 1), round(min(float(H), y1), 1)]
+
+
+# ------------------------------------------------------------------ what the app found
+class FoundDiagram(BaseModel):
+    """One diagram of the analysis, in the image file's pixels, with its reading."""
+
+    id: str
+    bbox: list[float]
+    egif: str = ""
+    text: str = ""
+
+
+def found_diagrams(g: DiagramGraph, config: AppConfig | None = None) -> list[FoundDiagram]:
+    """The analysis's diagrams mapped back onto the image file, each read as an existential graph.
+
+    The analysis works on a cropped, scaled and turned copy of the page; the boxes are mapped back
+    with the same transform the evaluation uses, so they compare with the person's boxes directly.
+    Each diagram is interpreted on its own (its shapes, texts and lines only), as the database does.
+    """
+    from .db.repository import subgraph
+    from .eg import interpret_with
+    from .evaluation import _ToOriginal
+
+    to_file = _ToOriginal(g.image)
+    eg_cfg = (config or AppConfig()).eg
+    texts = {t.id: t for t in g.texts}
+    out = []
+    for d in g.diagrams:
+        box = to_file.box(BBox.from_xyxy(*[float(v) for v in d["bbox"]]))
+        part = subgraph(g, d.get("shape_ids", []), d.get("text_ids", []), d.get("connection_ids", []))
+        try:
+            egif = interpret_with(part, eg_cfg).egif
+        except Exception:  # a diagram the interpreter cannot read still counts for the boxes
+            egif = ""
+        words = " ".join(texts[i].text for i in d.get("text_ids", []) if i in texts and texts[i].text)
+        out.append(FoundDiagram(id=str(d["id"]), bbox=[round(v, 1) for v in box.xyxy], egif=egif or "", text=words))
+    return out
+
+
+# ------------------------------------------------------------------ comparing
+class DiagramResult(BaseModel):
+    """How one marked diagram fared: which diagram of the app it was paired with, and how well."""
+
+    label: str
+    status: str  # found | similar | merged | missed
+    found_id: str | None = None
+    iou: float = 0.0
+    expected_bbox: list[float]
+    found_bbox: list[float] | None = None
+    egif_expected: str = ""
+    egif_found: str = ""
+    egif_same: bool | None = None  # None when the person gave no EGIF
+    egif_similarity: float | None = None
+    text_expected: str = ""
+    text_found: str = ""
+    text_similarity: float | None = None  # 1 - character error rate, None when no text was given
+
+
+class CaseResult(BaseModel):
+    """The outcome of one test case."""
+
+    name: str
+    diagrams: list[DiagramResult] = Field(default_factory=list)
+    extra: list[FoundDiagram] = Field(default_factory=list)  # diagrams of the app no marked diagram matched
+    precision: float = 0.0
+    recall: float = 0.0
+    score: float = 0.0  # F1, a similar diagram counting half
+    mean_iou: float = 0.0  # over the found and similar ones
+    passed: bool = False
+    seconds: float = 0.0
+    error: str = ""
+
+    def counts(self) -> dict[str, int]:
+        """How many marked diagrams ended in each status, plus the extras."""
+        out = {s: 0 for s in ("found", "similar", "merged", "missed")}
+        for d in self.diagrams:
+            out[d.status] += 1
+        out["extra"] = len(self.extra)
+        return out
+
+
+def box_iou(a: list[float], b: list[float]) -> float:
+    """Intersection over union of two ``[x0, y0, x1, y1]`` boxes."""
+    return BBox.from_xyxy(*a).iou(BBox.from_xyxy(*b))
+
+
+def inside_share(inner: list[float], outer: list[float]) -> float:
+    """The share of ``inner``'s area that lies inside ``outer``."""
+    ix = max(0.0, min(inner[2], outer[2]) - max(inner[0], outer[0]))
+    iy = max(0.0, min(inner[3], outer[3]) - max(inner[1], outer[1]))
+    area = max(1e-9, (inner[2] - inner[0]) * (inner[3] - inner[1]))
+    return ix * iy / area
+
+
+def _pairs(expected: list[ExpectedDiagram], found: list[FoundDiagram], min_iou: float) -> dict[int, tuple[int, float]]:
+    """The best one-to-one pairing by IoU (Hungarian), keeping pairs with at least ``min_iou``."""
+    from scipy.optimize import linear_sum_assignment
+
+    if not expected or not found:
+        return {}
+    iou = np.array([[box_iou(e.bbox, f.bbox) for f in found] for e in expected])
+    rows, cols = linear_sum_assignment(-iou)
+    return {int(i): (int(j), float(iou[i, j])) for i, j in zip(rows, cols) if iou[i, j] >= min_iou}
+
+
+def compare(case: TestCase, found: list[FoundDiagram], params: TestCasesConfig | None = None) -> CaseResult:
+    """Score the app's diagrams against the diagrams the person marked (see the module docstring)."""
+    from .db.consensus import canonical_egif
+    from .evaluation import cer
+
+    p = params or TestCasesConfig()
+    pairs = _pairs(case.diagrams, found, p.similar_iou)
+    used = {j for j, _ in pairs.values()}
+    results = []
+    for i, e in enumerate(case.diagrams):
+        r = DiagramResult(label=e.label, status="missed", expected_bbox=e.bbox, egif_expected=e.egif, text_expected=e.text)
+        if i in pairs:
+            j, v = pairs[i]
+            f = found[j]
+            r.status = "found" if v >= p.found_iou else "similar"
+            r.found_id, r.iou, r.found_bbox = f.id, round(v, 3), f.bbox
+            r.egif_found, r.text_found = f.egif, f.text
+        else:
+            host = max((f for f in found if f.id in {found[k].id for k in used}), key=lambda f: inside_share(e.bbox, f.bbox), default=None)
+            if host is not None and inside_share(e.bbox, host.bbox) >= MERGED_INSIDE:
+                r.status, r.found_id, r.found_bbox = "merged", host.id, host.bbox
+                r.iou = round(box_iou(e.bbox, host.bbox), 3)
+        if e.egif and r.status != "missed":
+            a, b = canonical_egif(e.egif), canonical_egif(r.egif_found)
+            r.egif_same = bool(a) and a == b
+            r.egif_similarity = round(SequenceMatcher(None, a, b).ratio(), 3)
+        if e.text and r.status != "missed":
+            r.text_similarity = round(max(0.0, 1.0 - cer(e.text.lower(), r.text_found.lower())), 3)
+        results.append(r)
+    extra = [f for j, f in enumerate(found) if j not in used]
+    return _scored(case.name, results, extra, len(found), p)
+
+
+def _scored(name: str, results: list[DiagramResult], extra: list[FoundDiagram], n_found: int, p: TestCasesConfig) -> CaseResult:
+    """Precision, recall, F1 score (a similar diagram counts half), mean IoU and pass/fail."""
+    hits = sum(1.0 if r.status == "found" else 0.5 if r.status == "similar" else 0.0 for r in results)
+    precision = hits / n_found if n_found else (1.0 if not results else 0.0)
+    recall = hits / len(results) if results else (1.0 if not n_found else 0.0)
+    score = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    ious = [r.iou for r in results if r.status in ("found", "similar")]
+    return CaseResult(
+        name=name, diagrams=results, extra=extra,
+        precision=round(precision, 3), recall=round(recall, 3), score=round(score, 3),
+        mean_iou=round(float(np.mean(ious)), 3) if ious else 0.0,
+        passed=score >= p.min_score and not any(r.status in ("missed", "merged") for r in results),
+    )
+
+
+# ------------------------------------------------------------------ running
+def run_case(store: TestCaseStore, case: TestCase, config: AppConfig, orchestrator=None) -> tuple[CaseResult, Any]:
+    """Analyse the case's page and compare; returns the result and the analysis (``None`` on error).
+
+    An analysis that fails does not stop a run of many cases: the case fails with the error.
+    """
+    import time
+
+    from .agents import Orchestrator
+
+    t0 = time.time()
+    try:
+        res = (orchestrator or Orchestrator(config)).analyze(str(store.image_path(case)))
+    except Exception as e:  # one broken page must not hide the other cases' results
+        out = compare(case, [], config.testcases)
+        out.passed, out.error = False, f"{type(e).__name__}: {e}"
+        return out, None
+    out = compare(case, found_diagrams(res.graph, config), config.testcases)
+    out.seconds = round(time.time() - t0, 2)
+    return out, res
+
+
+def run_cases(store: TestCaseStore, config: AppConfig, names: Iterable[str] | None = None, progress=None) -> list[CaseResult]:
+    """Run several cases (all of them by default) with one orchestrator; ``progress(i, n, name)`` is told each step."""
+    from .agents import Orchestrator
+
+    cases = [store.load(n) for n in names] if names else store.all()
+    orch = Orchestrator(config)
+    out = []
+    for i, case in enumerate(cases):
+        if progress:
+            progress(i, len(cases), case.name)
+        out.append(run_case(store, case, config, orch)[0])
+    return out
+
+
+# ------------------------------------------------------------------ reporting
+STATUS_ICON = {"found": "✅", "similar": "🟡", "merged": "🟠", "missed": "❌"}
+
+
+def result_markdown(r: CaseResult) -> str:
+    """One case's outcome: the summary line and a table with one row per marked diagram."""
+    c = r.counts()
+    head = f"### {'✅ passed' if r.passed else '❌ failed'} · {r.name} · score {r.score:.2f}"
+    if r.error:
+        return head + f"\n\nThe analysis failed: `{r.error}`"
+    lines = [
+        head,
+        f"{c['found']} found, {c['similar']} similar, {c['merged']} merged, {c['missed']} missed, "
+        f"{c['extra']} extra · precision {r.precision:.2f} · recall {r.recall:.2f} · mean IoU {r.mean_iou:.2f}"
+        + (f" · {r.seconds:.1f} s" if r.seconds else ""),
+        "",
+        "| marked | result | app's diagram | IoU | EGIF | text |",
+        "|---|---|---|---|---|---|",
+    ]
+    for d in r.diagrams:
+        lines.append(f"| {d.label} | {STATUS_ICON[d.status]} {d.status} | {d.found_id or '—'} | {d.iou:.2f} | {_egif_cell(d)} | {_text_cell(d)} |")
+    for f in r.extra:
+        lines.append(f"| — | ➕ extra | {f.id} | — | — | — |")
+    return "\n".join(lines)
+
+
+def _egif_cell(d: DiagramResult) -> str:
+    """The EGIF comparison of one diagram: same, how similar, or not given."""
+    if d.egif_same is None:
+        return "—"
+    return "same" if d.egif_same else f"differs ({d.egif_similarity:.2f}): `{d.egif_found or 'nothing'}`"
+
+
+def _text_cell(d: DiagramResult) -> str:
+    """The text comparison of one diagram: similarity and what the app read."""
+    if d.text_similarity is None:
+        return "—"
+    return f"{d.text_similarity:.2f}: “{d.text_found or 'nothing read'}”"
+
+
+def summary_markdown(results: list[CaseResult]) -> str:
+    """All cases at a glance: passed count, mean score, one line per case."""
+    if not results:
+        return "No test cases yet."
+    n_pass = sum(r.passed for r in results)
+    lines = [f"**{n_pass}/{len(results)} passed** · mean score {np.mean([r.score for r in results]):.2f}", ""]
+    lines += [f"- {'✅' if r.passed else '❌'} **{r.name}** · score {r.score:.2f} · {_counts_text(r)}" for r in results]
+    return "\n".join(lines)
+
+
+def _counts_text(r: CaseResult) -> str:
+    """The non-zero counts of a case, e.g. ``2 found, 1 missed``."""
+    if r.error:
+        return f"error: {r.error}"
+    return ", ".join(f"{v} {k}" for k, v in r.counts().items() if v) or "nothing marked, nothing found"
+
+
+def draw_case(image_bgr: np.ndarray, case: TestCase, result: CaseResult | None = None, pending: list | None = None) -> np.ndarray:
+    """The page with the marked diagrams in green and, after a run, the app's diagrams.
+
+    Paired app diagrams are drawn in blue, extra ones in orange, and a missed marked diagram in red.
+    ``pending`` is a first corner clicked, drawn as a dot.
+    """
+    import cv2
+
+    img = image_bgr.copy()
+    w = max(2, round(max(img.shape[:2]) / 500))
+    status = {d.label: d.status for d in result.diagrams} if result else {}
+    for d in case.diagrams:
+        colour = (0, 0, 220) if status.get(d.label) == "missed" else (0, 170, 0)
+        _box(img, d.bbox, colour, w, d.label, above=True)
+    if result:
+        for d in result.diagrams:
+            if d.found_bbox and d.status in ("found", "similar"):
+                _box(img, d.found_bbox, (220, 120, 0), w, d.found_id or "", above=False)
+        for f in result.extra:
+            _box(img, f.bbox, (0, 140, 255), w, f"{f.id} extra", above=False)
+    if pending:
+        cv2.circle(img, (int(pending[0]), int(pending[1])), 3 * w, (0, 0, 255), -1)
+    return img
+
+
+def _box(img: np.ndarray, bbox: list[float], colour: tuple, width: int, label: str, above: bool) -> None:
+    """One labelled rectangle; the label goes above the box (marked) or inside its bottom (the app's)."""
+    import cv2
+
+    x0, y0, x1, y1 = (int(round(v)) for v in bbox)
+    cv2.rectangle(img, (x0, y0), (x1, y1), colour, width)
+    scale = max(0.5, width / 3)
+    y = y0 - 2 * width if above and y0 > 20 * width else (y1 - 2 * width if not above else y0 + 12 * width)
+    cv2.putText(img, label, (x0 + width, max(12, y)), cv2.FONT_HERSHEY_SIMPLEX, scale, colour, max(1, width // 2 + 1), cv2.LINE_AA)
+
+
+def save_results(path: str | Path, results: list[CaseResult]) -> None:
+    """Write the results as JSON (for a script or a CI job to read)."""
+    Path(path).write_text(json.dumps([r.model_dump() for r in results], indent=2), encoding="utf-8")
+
+
+def store_for(config: AppConfig) -> TestCaseStore:
+    """The store at the config's ``testcases.root``."""
+    return TestCaseStore(config.testcases.root)
+

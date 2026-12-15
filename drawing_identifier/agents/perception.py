@@ -30,7 +30,7 @@ class PreprocessAgent(Agent):
     description = "Crop the page from the scanner frame, fix orientation (asks the VLM when unsure), flatten the background and binarise the ink."
     provides = ("preprocessed",)
     uses_vlm = True
-    invalidates = ("triaged", "shapes", "connections", "text_regions", "topology", "vlm_analysis", "text_read", "verified", "eg", "text_blocks", "diagrams")
+    invalidates = ("triaged", "separated", "shapes", "connections", "text_regions", "topology", "vlm_analysis", "text_read", "verified", "eg", "text_blocks", "diagrams")
 
     def run(self, ctx: AnalysisContext, rotation: int | None = None, **_: Any) -> AgentReport:
         """Make the working image: crop, turn upright, binarise; optionally cut out far text.
@@ -190,8 +190,9 @@ CONTENT_KINDS = ("prose", "diagram", "formula", "drawing")
 class TriageAgent(Agent):
     name = "triage"
     description = (
-        "Survey the handwritten page (every page is assumed hand-written / hand-drawn): how much of it is prose, "
-        "diagrams, formulas and free drawings, and where the diagrams are (enclosed shapes and heavy lines grown into regions)."
+        "Find the hand-drawn diagrams first (every page is assumed hand-written / hand-drawn): lines of identity (heavy "
+        "bars between words), ovals traced by arcs even with gaps, and closed loops, each with the words on its line; "
+        "then the page's mix of prose, diagrams, formulas and drawings (a VLM, when available, refines the mix)."
     )
     requires = ("preprocessed",)
     provides = ("triaged",)
@@ -223,23 +224,121 @@ class TriageAgent(Agent):
             return {}
         return _vlm_survey(ans)
 
-    @staticmethod
-    def _classical(prep) -> dict[str, Any]:
-        """Diagram ink = ink reachable from enclosed shapes / heavy lines (vision.clean); the rest is writing."""
-        from ..vision.clean import keep_mask
+    def _classical(self, prep) -> dict[str, Any]:
+        """The diagram regions found first (vision.diagram_first), and the share of the ink inside them.
+
+        Done before any shape or text step, on the whole page: the regions decide what the
+        ``separate`` step keeps for the diagram channel, so the later steps never see the prose.
+        """
+        from ..vision.diagram_first import DiagramFirstParams, find_diagram_regions
+        from ..vision.text_blocks import line_height
 
         ink = prep.page_ink.astype(bool)
         total = int(ink.sum())
-        keep, dbg = keep_mask(ink, prep.image, prep.stroke_width)
-        diagram = float((keep & ink).sum()) / total if total else 0.0
-        n, _, st, _ = cv2.connectedComponentsWithStats(dbg["diagram"].astype(np.uint8), connectivity=8)
-        regions = [[int(x), int(y), int(x + w), int(y + h)] for x, y, w, h, _ in st[1:n]]
+        lh = line_height(None, ink, prep.stroke_width)
+        params = DiagramFirstParams(**self.config.triage.diagram_first)
+        regions = find_diagram_regions(ink, prep.stroke_width, lh, params, gray=prep.gray)
+        inside = np.zeros(ink.shape, bool)
+        for r in regions:
+            x0, y0, x1, y1 = r.box
+            inside[y0:y1, x0:x1] = True
+        diagram = float((inside & ink).sum()) / total if total else 0.0
         return {
             "method": "classical",
             "contents": {"prose": round(1.0 - diagram, 3), "diagram": round(diagram, 3), "formula": 0.0, "drawing": 0.0},
-            "diagram_regions": sorted(regions, key=lambda r: (r[1], r[0])),
+            "diagram_regions": [r.to_list() for r in regions],
+            "diagram_reasons": [r.reasons for r in regions],
+            "line_height": round(float(lh), 1),
             "ink_fraction": round(total / ink.size, 4) if ink.size else 0.0,
         }
+
+
+# --------------------------------------------------------------------------- separate (two channels)
+class SeparateAgent(Agent):
+    name = "separate"
+    description = (
+        "Split the ink into two channels right after triage, diagrams first: the diagram channel (the ink in the "
+        "diagram regions) goes on to the shape, line and text-layout steps; the text not related to the diagrams "
+        "is set aside for the Text only view and the text-blocks step. Nothing is cut when no diagram was found."
+    )
+    requires = ("triaged",)
+    provides = ("separated",)
+    invalidates = ("shapes", "connections", "text_regions", "topology", "verified", "eg", "text_blocks", "diagrams")
+
+    def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
+        """Keep only the diagram channel in ``prep.ink``; the whole page stays in ``prep.ink_full`` and
+        the text channel in the ``far_text_mask`` artifact (the names the later steps and views read)."""
+        prep = ctx.prep
+        regions = (ctx.graph.page or {}).get("diagram_regions") or []
+        if not self.config.separate.enabled:
+            return AgentReport(self.name, "skipped: separate.enabled is false (every step sees all the ink)", skipped=True)
+        if not regions:
+            return AgentReport(self.name, "no diagram found by triage: nothing cut, every step sees all the ink", skipped=True)
+        ink = prep.page_ink.astype(bool)
+        lh = (ctx.graph.page or {}).get("line_height") or 20.0
+        diagram, text = _split_channels(ink, regions, self.config.separate.margin_lines * lh, lh)
+        prep.ink_full = ink
+        prep.ink = diagram
+        ctx.artifacts["far_text_mask"] = text
+        share = text.sum() / max(1, int(ink.sum()))
+        prep.notes.append(f"text not related to the diagrams set aside: {share:.0%} of the ink")
+        return AgentReport(
+            self.name,
+            f"diagram channel: {len(regions)} region(s), {1 - share:.0%} of the ink; text channel: {share:.0%}",
+            {"n_regions": len(regions), "text_share": round(float(share), 3)},
+        )
+
+
+FIGURE_HOLE_LINES2 = 4.0  # a piece of ink enclosing paper this big (in squared text lines) is a figure
+FIGURE_TALL_LINES = 2.5  # ... and so is an open outline this tall
+FIGURE_SPAN_LINES2 = 16.0  # ... spanning this much paper (its convex hull, in squared text lines)
+FIGURE_SPARSE = 0.15  # ... with ink on at most this share of it (an outline, not a clump of prose)
+
+
+def _split_channels(ink: np.ndarray, regions: list[list[int]], margin: float, lh: float) -> tuple[np.ndarray, np.ndarray]:
+    """(diagram ink, text ink). The ink inside the regions grown by ``margin`` is diagram ink; a
+    piece of ink reaching out of them is kept whole when at least half of it lies inside (a line
+    leaving a diagram is never cut in two), else only its part inside is kept (a long stray stroke
+    or a prose line touching an oval does not drag the rest of the page into the diagram). A piece
+    that is a figure by itself (it encloses paper bigger than a few letters) is always diagram ink,
+    whether triage framed it or not: only writing is ever set aside."""
+    H, W = ink.shape
+    near = np.zeros(ink.shape, bool)
+    m = int(round(margin))
+    for x0, y0, x1, y1 in regions:
+        near[max(0, y0 - m) : min(H, y1 + m), max(0, x0 - m) : min(W, x1 + m)] = True
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
+    total = np.bincount(labels[ink], minlength=n)
+    inside = np.bincount(labels[ink & near], minlength=n)
+    whole = inside * 2 >= np.maximum(total, 1)
+    whole |= _figures(labels, stats, lh)
+    whole[0] = False
+    diagram = (whole[labels] & ink) | (ink & near)
+    return diagram, ink & ~diagram
+
+
+def _figures(labels: np.ndarray, stats: np.ndarray, lh: float) -> np.ndarray:
+    """Per ink piece: whether it is a figure by itself. Either it encloses paper bigger than a few
+    letters (a closed outline; a letter's loop is far smaller), or it is an open outline: taller
+    than a text line or two and spanning a wide stretch of paper with little ink in it (a frame
+    with a gap). A straight stroke (a margin rule, a stray line across the page) spans almost no
+    paper, and a clump of joined-up prose is dense."""
+    from scipy.ndimage import binary_fill_holes
+
+    min_hole, min_span = FIGURE_HOLE_LINES2 * lh * lh, FIGURE_SPAN_LINES2 * lh * lh
+    out = np.zeros(len(stats), bool)
+    for i in range(1, len(stats)):
+        x, y, w, h, area = stats[i]
+        if w * h - area < min_hole:
+            continue
+        piece = labels[y : y + h, x : x + w] == i
+        if int((binary_fill_holes(piece) & ~piece).sum()) >= min_hole:
+            out[i] = True
+        elif h >= FIGURE_TALL_LINES * lh:
+            pts = np.column_stack(np.nonzero(piece)[::-1]).astype(np.int32)
+            span = cv2.contourArea(cv2.convexHull(pts))
+            out[i] = span >= min_span and area <= FIGURE_SPARSE * span
+    return out
 
 
 MAX_DIAGRAM_KINDS = 8
@@ -331,13 +430,21 @@ class DiagramsAgent(Agent):
         if not cfg.enabled:
             g.diagrams = []
             return AgentReport(self.name, "skipped: diagrams.enabled is false", skipped=True)
-        ink = prep.page_ink
-        lh = line_height(None, ink, prep.stroke_width)  # from the ink: text items can be whole lines
+        # the diagram channel when `separate` ran (the prose cannot be taken in), else the whole page;
+        # the line height is always measured on the whole page (the channel has few words)
+        ink = prep.ink if "separated" in ctx.facts else prep.page_ink
+        lh = line_height(None, prep.page_ink, prep.stroke_width)
+        separated = "separated" in ctx.facts
+        # after `separate` the channel holds each drawing with its words: growing further round a
+        # seed would only reach the next graph, so the growth is kept within the channel's margin
+        # (the search for the rest of the drawing, the frames round it and lines leaving it, still runs)
+        grow = min(cfg.grow_lines, self.config.separate.margin_lines) if separated else cfg.grow_lines
         p = DiagramParams(
-            faint_gray=cfg.faint_gray, min_area_lines2=cfg.min_area_lines2, grow_lines=cfg.grow_lines, pad_lines=cfg.pad_lines,
+            faint_gray=cfg.faint_gray, min_area_lines2=cfg.min_area_lines2, grow_lines=grow, pad_lines=cfg.pad_lines,
             whole_drawing=cfg.whole_drawing, frame_lines=cfg.frame_lines, split_lines=cfg.split_lines,
         )
-        found = find_diagrams(ink, prep.stroke_width, lh, g, p, gray=prep.gray)
+        triage = (g.page or {}).get("diagram_regions") or []  # found first, before any shape (TriageAgent)
+        found = find_diagrams(ink, prep.stroke_width, lh, g, p, gray=prep.gray, regions=triage)
         g.diagrams = [d.to_dict() for d in found]
         sizes = ", ".join(f"{d.id} {d.bbox[2] - d.bbox[0]}x{d.bbox[3] - d.bbox[1]}" for d in found)
         return AgentReport(self.name, f"{len(found)} diagram(s)" + (f": {sizes}" if sizes else ""), {"n_diagrams": len(found)})
@@ -673,7 +780,11 @@ class TextLayoutAgent(Agent):
     invalidates = ("text_read", "topology", "verified", "eg", "text_blocks", "diagrams")
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
-        """Locate the words left after shapes and connectors are removed, keeping earlier readings."""
+        """Locate the words left after shapes and connectors are removed, keeping earlier readings.
+
+        Two channels, diagrams first: the diagram channel's words (what is left of its ink), then
+        the lines of the text channel (the prose the ``separate`` step set aside), tagged
+        ``channel: text`` so the readers and the logic can tell them apart."""
         text_mask = ctx.artifacts.get("text_mask")
         if text_mask is None:
             text_mask = ctx.prep.ink
@@ -682,8 +793,23 @@ class TextLayoutAgent(Agent):
         method = "ink grouping"
         if self.config.text.regions == "craft":
             blobs, method = _craft_blobs(ctx, text_mask, blobs)
-        _store_text_regions(ctx.graph, blobs)
-        return AgentReport(self.name, f"{len(blobs)} text region(s) by {method}, text height ~{th:.0f}px", {"n_texts": len(blobs), "text_height": th})
+        prose = self._text_channel(ctx)
+        _store_text_regions(ctx.graph, [(b, "diagram") for b in blobs] + [(b, "text") for b in prose])
+        extra = f" + {len(prose)} in the text channel" if prose else ""
+        return AgentReport(
+            self.name,
+            f"{len(blobs)} text region(s) by {method}{extra}, text height ~{th:.0f}px",
+            {"n_texts": len(blobs), "n_text_channel": len(prose), "text_height": th},
+        )
+
+    @staticmethod
+    def _text_channel(ctx: AnalysisContext) -> list:
+        """The words of the text channel (empty when nothing was set aside)."""
+        far = ctx.artifacts.get("far_text_mask")
+        if far is None or not far.any():
+            return []
+        blobs, _ = group_text(far, None, ctx.prep.stroke_width)
+        return blobs
 
 
 TEXT_DUPLICATE_IOU = 0.5  # an existing (VLM) text this close is the same word
@@ -705,17 +831,20 @@ def _craft_blobs(ctx: AnalysisContext, text_mask: np.ndarray, blobs: list) -> tu
 
 
 def _store_text_regions(g, blobs: list) -> None:
-    """Replace the detected text regions on the graph.
+    """Replace the detected text regions on the graph; ``blobs`` are (region, channel) pairs.
 
     A region where a VLM already put a text is skipped (that text keeps its transcription);
-    on a re-run, a region matching one read before keeps what was read."""
+    on a re-run, a region matching one read before keeps what was read. Text of the text
+    channel carries ``attributes["channel"] = "text"``."""
     previous = [t for t in g.texts if "cv" in t.source]
     g.texts = [t for t in g.texts if "cv" not in t.source]
-    for b in blobs:
+    for b, channel in blobs:
         box = BBox.from_xyxy(*b.bbox)
         if any(t.bbox.iou(box) > TEXT_DUPLICATE_IOU for t in g.texts):
             continue
         item = TextItem(id=g.next_id("T"), bbox=box, confidence=NEW_REGION_CONFIDENCE, source=["cv"])
+        if channel == "text":
+            item.attributes["channel"] = "text"
         old = max(previous, key=lambda t: t.bbox.iou(box), default=None)
         if old is not None and old.text and old.bbox.iou(box) > SAME_REGION_IOU:
             item.text, item.confidence, item.crossed_out, item.source = old.text, old.confidence, old.crossed_out, list(old.source)
