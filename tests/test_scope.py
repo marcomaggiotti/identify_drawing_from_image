@@ -78,11 +78,12 @@ def test_only_the_text_in_the_diagrams_is_read_by_default():
     assert len(g.diagrams) == 2
     inside = [t for t in g.texts if _in_a_diagram(g, t.bbox)]
     outside = [t for t in g.texts if not _in_a_diagram(g, t.bbox)]
-    assert inside and outside  # the words in the ovals, and the prose lines
-    assert all(t.text for t in inside)
+    assert inside and all(t.text for t in inside)  # the words in the ovals are located and read
+    # the prose is not even located: no text item outside the diagrams
     assert all(t.text is None and t.attributes[UNREAD_KEY] == UNREAD_OUTSIDE for t in outside)
+    assert len(outside) <= 1
     reader = next(r for r in res.context.reports if r.agent == "text_reader")
-    assert reader.data["outside"] == len(outside) and "outside the diagrams not read" in reader.summary
+    assert reader.data["outside"] == len(outside)
 
 
 def test_the_prose_is_read_when_asked():

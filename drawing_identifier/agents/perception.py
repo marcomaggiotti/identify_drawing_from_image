@@ -12,7 +12,7 @@ import numpy as np
 
 from ..prompts import ORIENTATION_PROMPT, PAGE_SURVEY_PROMPT, SYSTEM_PROMPT
 from ..schema import BBox, Connection, ConnectionType, Endpoint, ImageInfo, Shape, ShapeType, TextItem
-from ..vision.geometry import simplify
+from ..vision.geometry import resample_polyline, simplify
 from ..vision.lines import LineParams, extract_lines, shape_ring_mask
 from ..vision.image_utils import rotate
 from ..vision.preprocess import preprocess
@@ -805,10 +805,45 @@ class ConnectionAgent(Agent):
             heavy_ratio=cfg.heavy_ratio,
             min_line_scale=cfg.min_line_scale,
             min_length_px=MIN_LINE_TEXT_HEIGHTS * text_height,
+            max_bulge=cfg.max_bulge,
+            max_turn_deg=cfg.max_turn_deg,
         )
         lines, text_mask, conn_mask = extract_lines(prep.ink, ring, params)
         ctx.artifacts.update({"ring": ring, "text_mask": text_mask, "connector_mask": conn_mask})
-        return lines
+        band = _oval_band(ctx.graph.shapes, prep, cfg.oval_band)
+        return [ln for ln in lines if not _along_an_oval(ln, band)]
+
+
+OVAL_TYPES = (ShapeType.ELLIPSE, ShapeType.CIRCLE, ShapeType.ROUNDED_RECTANGLE)
+
+
+ALONG_OVAL_SHARE = 0.5  # a traced line with this much of its length in an oval's band is part of the oval
+
+
+def _along_an_oval(line, band: np.ndarray) -> bool:
+    """Whether a traced line runs along an oval's outline (an arc or an end of the oval itself)
+    rather than leaving it: most of its path lies in the band round the outline. A line that
+    only starts or ends at the oval keeps its end there, so it still attaches to the oval."""
+    pts = resample_polyline(line.path, 2.0)
+    if not len(pts):
+        return False
+    h, w = band.shape
+    xs = np.clip(np.round(pts[:, 0]).astype(int), 0, w - 1)
+    ys = np.clip(np.round(pts[:, 1]).astype(int), 0, h - 1)
+    return float(band[ys, xs].mean()) >= ALONG_OVAL_SHARE
+
+
+def _oval_band(shapes, prep, band: float) -> np.ndarray:
+    """A wide band along every oval's outline: an oval means a diagram, and its ink (its arcs,
+    the ends of a broken oval, the wobble of a hand-drawn one) is never a connector. Wider than
+    the ring every shape gets, because the outline found for a hand-drawn oval (above all one
+    triage found from its arcs) only roughly follows the ink."""
+    out = np.zeros(prep.ink.shape, np.uint8)
+    t = max(2, int(round(2 * band * prep.stroke_width)))
+    for s in shapes:
+        if s.type in OVAL_TYPES and len(s.polygon) >= 3:
+            cv2.polylines(out, [np.round(np.asarray(s.polygon)).astype(np.int32).reshape(-1, 1, 2)], True, 1, t)
+    return out.astype(bool)
 
 
 MIN_LINE_TEXT_HEIGHTS = 2.5  # a connector is at least this many text heights long
@@ -842,9 +877,10 @@ class TextLayoutAgent(Agent):
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
         """Locate the words left after shapes and connectors are removed, keeping earlier readings.
 
-        Two channels, diagrams first: the diagram channel's words (what is left of its ink), then
-        the lines of the text channel (the prose the ``separate`` step set aside), tagged
-        ``channel: text`` so the readers and the logic can tell them apart."""
+        Diagrams first: only the words inside the diagrams found by triage are located. The lines
+        of the text channel (the prose the ``separate`` step set aside) are added only when the
+        text outside the diagrams is asked for too (``text.scope: page``, "Read the text outside
+        the diagrams too"), tagged ``channel: text`` so the readers and the logic can tell them apart."""
         text_mask = ctx.artifacts.get("text_mask")
         if text_mask is None:
             text_mask = ctx.prep.ink
@@ -853,7 +889,8 @@ class TextLayoutAgent(Agent):
         method = "ink grouping"
         if self.config.text.regions == "craft":
             blobs, method = _craft_blobs(ctx, text_mask, blobs)
-        prose = self._text_channel(ctx)
+        blobs = _inside_diagrams(ctx, blobs)
+        prose = self._text_channel(ctx) if self.config.text.scope == "page" else []
         _store_text_regions(ctx.graph, [(b, "diagram") for b in blobs] + [(b, "text") for b in prose])
         extra = f" + {len(prose)} in the text channel" if prose else ""
         return AgentReport(
@@ -870,6 +907,23 @@ class TextLayoutAgent(Agent):
             return []
         blobs, _ = group_text(far, None, ctx.prep.stroke_width)
         return blobs
+
+
+def _inside_diagrams(ctx: AnalysisContext, blobs: list) -> list:
+    """The words whose centre lies in a diagram region found by triage (grown by the separate
+    margin), once the page was separated; all of them otherwise. Bits of ink outside every
+    region (a stray stroke kept whole) are not words of a diagram."""
+    regions = (ctx.graph.page or {}).get("diagram_regions") or []
+    if "separated" not in ctx.facts or not regions:
+        return blobs
+    m = ctx.config.separate.margin_lines * ((ctx.graph.page or {}).get("line_height") or 20.0)
+
+    def inside(b) -> bool:
+        """The word's centre is in one of the (grown) regions."""
+        cx, cy = (b.bbox[0] + b.bbox[2]) / 2, (b.bbox[1] + b.bbox[3]) / 2
+        return any(x0 - m <= cx <= x1 + m and y0 - m <= cy <= y1 + m for x0, y0, x1, y1 in regions)
+
+    return [b for b in blobs if inside(b)]
 
 
 TEXT_DUPLICATE_IOU = 0.5  # an existing (VLM) text this close is the same word

@@ -27,6 +27,7 @@ CONFIG_SECTIONS: dict[str, list[str]] = {
     "verifier": ["verifier"],
     "eg": ["eg"],
     "diagrams": ["diagrams"],
+    "diagram_check": ["diagram_check", "consensus"],
 }
 
 

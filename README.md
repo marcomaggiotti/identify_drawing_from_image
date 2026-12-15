@@ -302,6 +302,28 @@ Example: on `examples/images/two_diagrams_rotated.png`, a low-resolution page tu
 
 **← Back to diagram D1** returns to the Diagrams tab, and **Show all** clears the highlight. When a click falls on several detections, the smallest one under it wins: a word before the oval it is written in, the oval's outline before the region it encloses. Detections lying exactly on top of each other can be reached through the list. A click on empty paper changes nothing.
 
+## Every VLM checks each diagram
+
+The last step of the analysis, `diagram_check`, asks every VLM in use to check each diagram, then compares all the readings of that diagram. For each diagram, largest first (at most `diagram_check.max_diagrams`, 12):
+
+1. The VLM is shown one picture with two halves: the diagram as drawn, and the same diagram with what the pipeline found drawn and labelled (S1, C2, T3…). It is also told the pipeline's reading in words: the shapes and what they hold, the lines and their ends, the words read, and the EGIF.
+2. It answers with a verdict on that reading (correct, partly, wrong), the number of cuts it sees, the words it reads, what is missing or wrong, words misread, its own EGIF of the diagram and one sentence on its meaning.
+3. The readings are compared, using the same vote as the database (`consensus:` settings):
+   - `pipeline`: the agents' detections, read as an existential graph;
+   - `vlm:<model>`: what each VLM drew when it read the diagram's crop (`vlm_analyst`);
+   - `vlm-check:<model>`: the EGIF each checking VLM wrote.
+
+   One model counts once, however many answers it gave, and its EGIF outweighs the bare outline of what it drew. A reading that saw nothing in the diagram does not vote.
+
+With `default_vlm: auto` every available VLM checks (`diagram_check.compare: all`); `local` skips the paid cloud models and `none` asks one model only. Each diagram costs one call per VLM, so on a slow local model lower `max_diagrams` or switch the step off in the Workflow or Agents tab. Without any VLM the step is skipped.
+
+**Where to see it:**
+- **Diagrams tab:** under the picked diagram, "VLM check of D1": the agreed reading, a table with one row per reading (EGIF, cuts, words, verdict, and whether it backs the agreed reading), where the VLMs disagree with the pipeline, and what each VLM says the diagram means. The previews' captions say whether the readings agree.
+- **Steps notebook:** the `diagram_check` cell lists the VLMs that checked and, per diagram, the verdicts and the agreement.
+- **JSON:** `diagrams[i].check`. **Database:** each check is saved as a `vlm-check:<model>` interpretation of the diagram, so the diagram's consensus there includes it.
+
+The check does not change the detections: it reports. To act on it, correct the diagram in the Database tab (a person's reading always wins) or mark it as a test case.
+
 ## Reading the diagrams first
 
 By default only the text in the diagrams is read (`text.scope: diagrams`). Reading handwriting is the slow part of an analysis, and most of the writing on a manuscript page is prose. So the diagrams are found right after the shapes and lines, before anything reads handwriting, and then:
@@ -621,7 +643,7 @@ The code follows the rules of Robert C. Martin's *Clean Code*:
 
 ```
 drawing_identifier/
-  agents/        base (Agent, blackboard), perception agents, VLM agents, logic (existential graphs), orchestrator (workflow / planner)
+  agents/        base (Agent, blackboard), perception agents, VLM agents, diagram check (every VLM checks each diagram), logic (existential graphs), orchestrator (workflow / planner)
   vision/        image_utils (load_image, rotate, estimate_rotation, ImagePolisher: crop, resize, flatten, binarise, specks, rules), preprocess (orientation, stroke width),
                  shapes, lines, text_layout, topology, geometry, oval_ensemble, clean, text_blocks
   vlm/           backends (anthropic, openai/compatible, gemini, ollama, hf, mock) + registry
@@ -632,7 +654,7 @@ drawing_identifier/
   index.py       per-shape search index (local store or Qdrant)
   evaluation.py  metrics, coordinate mapping, VLM benchmark
   prompts.py     prompts + the JSON contract shared by agents and fine-tuning data
-  db/            drawings database: documents (file / diagram / textZone), stores (SQLite, Cosmos), blobs, consensus, repository (DrawingDB)
+  db/            drawings database: documents (file / diagram / textZone), stores (SQLite, Cosmos), blobs, consensus, interpret (each tool's reading of a diagram), repository (DrawingDB)
   cli/           drawid commands, one module per group: analysis, evaluation, data, database, testcases, training
   testcases.py   test cases marked by a person: store, comparison with the analysis, report
   eg.py          existential-graph interpreter (EGIF + first-order logic)   workflow.py  editable agent workflow
@@ -643,5 +665,5 @@ configs/example.yaml   examples/images   testcases/ (your marked pages)   script
 ```
 
 ```bash
-pytest          # about 120 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
+pytest          # about 200 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
 ```

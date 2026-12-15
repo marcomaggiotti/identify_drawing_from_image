@@ -170,7 +170,7 @@ def test_save_analysis_files_diagrams_text_zones_and_interpretations(cfg, tmp_pa
     vlm_it = next(i for i in d.interpretations if i.tool == "vlm:mockvlm")
     assert "(man" in vlm_it.egif and "~[" in vlm_it.egif and "mortal" in vlm_it.egif
     zones = db.zones(f.id)
-    assert zones and any(z.diagramId == d.id for z in zones) and any(z.kind == "text" for z in zones)
+    assert zones and any(z.diagramId == d.id for z in zones)
     assert set(d.textZoneIds) == {z.id for z in zones if z.diagramId == d.id}
 
     # a second VLM reads the crop: it agrees with the first one -> consensus

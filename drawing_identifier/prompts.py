@@ -103,6 +103,35 @@ Find mistakes and return ONLY a JSON object (no comments) with these keys; use [
 - "summary": one or two sentences describing what the diagram shows
 Example: {{"remove_shapes": [], "retype_shapes": {{}}, "add_shapes": [], "text_corrections": {{}}, "remove_texts": [], "remove_connections": [], "add_connections": [], "rerun": [], "is_complete": true, "issues": [], "summary": "..."}}"""
 
+DIAGRAM_CHECK_PROMPT = """You are checking how a program read ONE hand-drawn diagram (often a Peirce existential graph).
+The image has two halves. LEFT: the diagram as drawn. RIGHT: the same diagram with what the program found:
+shapes outlined and labelled S<n>, lines labelled C<n>, words boxed and labelled T<n>.
+
+What the program found:
+{reading}
+
+In an existential graph each oval (a "cut") means NOT, a word is a predicate, a heavy line is a line of identity
+(a thing: "something"), and things written side by side on the same area are joined by AND.
+EGIF notation: ~[ ... ] is a cut, (word x) a predicate on the line x, [*x] introduces the line x,
+e.g. ~[ [*x] (man x) ~[ (mortal x) ] ] means "every man is mortal".
+
+Look at the LEFT half carefully and compare it with the program's reading. Return ONLY a JSON object with these keys:
+- "verdict": "correct", "partly" or "wrong" (is the program's reading of this diagram right?)
+- "cuts": how many ovals / closed curves you see in the diagram (a number)
+- "words": every word written inside or next to the diagram, as you read them, e.g. ["man", "wounded"]
+- "missing": what the program missed, e.g. ["the inner oval round 'mortal'"]
+- "wrong": what the program found that is not there or is wrong, e.g. ["S4 is a letter, not an oval", "C2 is part of S1"]
+- "misread": words the program read wrongly or did not read, e.g. {{"T5": "man"}}
+- "egif": your own reading of the diagram in EGIF ("" if it is not an existential graph)
+- "comment": one sentence on what the diagram says
+Example: {{"verdict": "partly", "cuts": 2, "words": ["man", "mortal"], "missing": [], "wrong": ["C2 is part of S1"], "misread": {{"T3": "mortal"}}, "egif": "~[ [*x] (man x) ~[ (mortal x) ] ]", "comment": "Every man is mortal."}}"""
+
+
+def diagram_check_prompt(reading: str) -> str:
+    """The prompt asking a VLM to check the program's reading of one diagram (see ``agents/check.py``)."""
+    return DIAGRAM_CHECK_PROMPT.format(reading=reading)
+
+
 PLANNER_PROMPT = """You coordinate a team of agents that analyse a hand drawing.
 Goal: find every shape (and its type), how shapes are nested/connected, and what is written inside and near them.
 

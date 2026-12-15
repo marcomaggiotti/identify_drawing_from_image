@@ -47,6 +47,8 @@ class LineParams:
     # a branching line of identity has 3-4 ends; handwriting has many
     max_endpoints: int = 5
     max_runs: float = 1.45  # runs per scanline above which a component reads as handwriting
+    max_bulge: float = 0.0  # > 0: a connector must look like a minus or an arc (see minus_or_arc)
+    max_turn_deg: float = 150.0
 
 
 CURSIVE_CHECK_RATIO = 1.15  # skeleton/extent above which the scanline test for cursive is applied
@@ -316,8 +318,11 @@ def _connector(comp: np.ndarray, stats, heavy_pass: bool, params: LineParams, sw
     info = analyse_skeleton(skeleton, (x, y), sw)
     if len(info["path"]) < 2 or len(info["endpoints"]) > params.max_endpoints:
         return None  # many loose ends: a word or a scribble, not a connector
+    path = simplify(info["path"], SIMPLIFY_TOLERANCE * sw, closed=False)
+    if params.max_bulge > 0 and not minus_or_arc(path, params.max_bulge, params.max_turn_deg, sw):
+        return None  # a hook, a wiggle or a loop: a letter or a stray stroke, not a line
     return LineCandidate(
-        path=simplify(info["path"], SIMPLIFY_TOLERANCE * sw, closed=False),
+        path=path,
         endpoints=info["endpoints"],
         heads=info["heads"],
         heavy=heavy_pass and mean_width >= MIN_HEAVY_WIDTH * sw,
@@ -325,6 +330,42 @@ def _connector(comp: np.ndarray, stats, heavy_pass: bool, params: LineParams, sw
         width=mean_width,
         mask_bbox=(int(x), int(y), int(x + w), int(y + h)),
     )
+
+
+COARSE_SHARE = 0.08  # the course of a line is judged at this share of its length
+BEND_DEG = 35.0  # a turn of the course smaller than this is not a bend
+
+
+def minus_or_arc(path: list, max_bulge: float, max_turn_deg: float, sw: float) -> bool:
+    """Whether a traced path looks like a minus (straight) or an arc (one smooth bend).
+
+    Two tests: the path never strays from the straight line between its ends by more than
+    ``max_bulge`` of that line's length (a semicircle bulges 0.5, a closed loop much more), and
+    it bends always the same way, by at most ``max_turn_deg`` in all, ignoring wobbles of
+    a stroke width (a hook or an S turns back, a letter turns many times)."""
+    pts = np.asarray(path, float)
+    if len(pts) < 2:
+        return False
+    chord = pts[-1] - pts[0]
+    length = float(np.hypot(*chord))
+    if length < 2 * sw:
+        return False
+    normal = np.array([-chord[1], chord[0]]) / length
+    offsets = (pts - pts[0]) @ normal
+    if float(np.abs(offsets).max()) > max_bulge * length + sw:
+        return False
+    # the overall course, not the pen's wobble: simplified at a few stroke widths or a few
+    # per cent of the length, whichever is coarser
+    coarse = np.asarray(simplify(pts.tolist(), max(2.0 * sw, COARSE_SHARE * length), closed=False), float)
+    if len(coarse) < 3:
+        return True
+    seg = np.diff(coarse, axis=0)
+    ang = np.arctan2(seg[:, 1], seg[:, 0])
+    turns = (np.diff(ang) + np.pi) % (2 * np.pi) - np.pi
+    big = turns[np.abs(turns) > np.radians(BEND_DEG)]
+    if len(big) and (big > 0).any() and (big < 0).any():
+        return False  # bends clearly both ways: an S, a hook back, a letter
+    return float(np.degrees(np.abs(turns).sum())) <= max_turn_deg
 
 
 def _reads_as_writing(comp, ratio: float, mean_width: float, heavy_pass: bool, params: LineParams, sw: float) -> bool:

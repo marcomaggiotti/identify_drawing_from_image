@@ -120,6 +120,9 @@ connections:
   min_line_scale: 10.0    # min connector length in stroke widths
   heavy_ratio: 1.6        # stroke-width ratio that marks a heavy line (line of identity)
   attach_scale: 3.0       # endpoint attachment tolerance in stroke widths
+  max_bulge: 0.35         # a connector is a minus or an arc: it bulges at most this share of its length (0 = off)
+  max_turn_deg: 150       # ... and turns at most this much in all (a wiggle or a hook is writing)
+  oval_band: 3.0          # ink this many stroke widths from an oval's outline is never a connector
 
 text:
   regions: morph          # morph | craft (CRAFT word detector via easyocr; better on joined cursive)
@@ -143,6 +146,14 @@ vlm_analyst:
 verifier:
   enabled: true
   max_rounds: 2
+
+# Every VLM checks each diagram: it sees the diagram as drawn and with what the pipeline found,
+# gives a verdict, counts the cuts, reads the words and writes its own EGIF; the pipeline's,
+# the VLM readings' and the checks' readings are compared and voted on (Diagrams tab).
+diagram_check:
+  enabled: true
+  compare: all            # with default_vlm: auto, every available VLM checks; local (no cloud APIs) | none (one VLM)
+  max_diagrams: 12        # diagrams checked at most (largest first); each costs one call per VLM
 
 # Peirce's existential graphs: cuts, spots, lines of identity -> EGIF + first-order logic
 diagrams:                 # crop each separate diagram on the page (Analyse tab: Diagrams)

@@ -126,20 +126,21 @@ class _FakeGr:
 def test_handlers_go_to_the_detection_and_back(analysed):
     res, g, d = analysed
     ui = DiagramSegments(_FakeGr)
-    img, seg, md, back, all_btn, shown, picked = ui.after_analysis(res.context.image, g)
+    img, seg, check, md, back, all_btn, shown, picked = ui.after_analysis(res.context.image, g)
     assert picked == {"diagram": 0, "segment": None} and img.shape[2] == 3 and md == ""
+    assert "No VLM check" in check  # analysed without a VLM: the panel says how to get one
     assert [ref for _, ref in seg["update"]["choices"]] == segment_ids(d)
 
     k = view_zoom(d)
     word = min((t for t in g.texts if t.id in d["text_ids"]), key=lambda t: abs(t.bbox.center[0] - 330))
     x, y = _local(d, word.bbox.center)
-    tabs, overlay, md, back, all_btn, img, seg, picked = ui.on_click(shown, picked, x * k, y * k)
+    tabs, overlay, md, back, all_btn, img, seg, check, picked = ui.on_click(shown, picked, x * k, y * k)
     assert tabs == {"tabs": "detections"} and picked["segment"] == word.id
     assert md.startswith(f"### 🔎 {word.id}") and back["update"]["visible"] and "D1" in back["update"]["value"]
     assert seg["update"]["value"] == word.id and (overlay == MAGENTA_RGB).all(axis=2).any()
 
     assert ui.on_back() == {"tabs": "diagrams"}
-    overlay, md, back, all_btn, img, seg, picked = ui.on_all(shown, picked)
+    overlay, md, back, all_btn, img, seg, check, picked = ui.on_all(shown, picked)
     assert md == "" and picked["segment"] is None and not back["update"]["visible"]
 
     line = next(c for c in g.connections if c.id in d["connection_ids"] and c.heavy)
@@ -153,7 +154,7 @@ def test_handlers_go_to_the_detection_and_back(analysed):
 
 def test_handlers_without_an_analysis():
     ui = DiagramSegments(_FakeGr)
-    img, seg, md, back, all_btn, shown, picked = ui.after_analysis(None, None)
+    img, seg, check, md, back, all_btn, shown, picked = ui.after_analysis(None, None)
     assert img is None and shown is None and picked is None
     assert ui.on_click(None, None, 5, 5)[-1] is None
-    assert ui.on_gallery(None, None, 0)[2] is None
+    assert ui.on_gallery(None, None, 0)[3] is None

@@ -195,7 +195,7 @@ def found_diagrams(g: DiagramGraph, config: AppConfig | None = None) -> list[Fou
     with the same transform the evaluation uses, so they compare with the person's boxes directly.
     Each diagram is interpreted on its own (its shapes, texts and lines only), as the database does.
     """
-    from .db.repository import subgraph
+    from .db.interpret import subgraph
     from .eg import interpret_with
     from .evaluation import _ToOriginal
 

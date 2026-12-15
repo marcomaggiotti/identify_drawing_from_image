@@ -219,6 +219,37 @@ def _text_blocks(ctx, rep) -> list[str]:
     ]
 
 
+def _diagram_check(ctx, rep) -> list[str]:
+    """Which VLMs checked, then one line per diagram: the verdicts and whether the readings agree."""
+    out = [
+        "Showed each VLM every diagram as drawn beside what the pipeline found, with the pipeline's reading "
+        "(shapes, lines, words, EGIF); each gave a verdict, counted the cuts, read the words and wrote its own EGIF.",
+        f"Checked by: {', '.join(_checkers(ctx.graph)) or 'no VLM'}.",
+    ]
+    for d in ctx.graph.diagrams:
+        check = d.get("check")
+        if not check:
+            continue
+        said = ", ".join(f"{k} {v}" for k, v in check["verdicts"].items()) or "no usable answer"
+        c = check["consensus"]
+        agree = f"{c['status']} ({c['agreement']:.0%})" if c.get("value") else c["status"]
+        line = f"{d['id']}: verdicts {said}; readings compared: {agree}"
+        if check["differences"]:
+            line += f"; first difference: {check['differences'][0]}"
+        out.append(line)
+    return out
+
+
+def _checkers(g) -> list[str]:
+    """The VLMs that checked at least one diagram, in the order they answered."""
+    names: list[str] = []
+    for d in g.diagrams:
+        for m in (d.get("check") or {}).get("checked_by", []):
+            if m not in names:
+                names.append(m)
+    return names
+
+
 POINTS: dict[str, Callable[[Any, Any], list[str]]] = {
     "preprocess": _preprocess,
     "triage": _triage,
@@ -231,4 +262,5 @@ POINTS: dict[str, Callable[[Any, Any], list[str]]] = {
     "text_reader": _text_reader,
     "eg": _eg,
     "text_blocks": _text_blocks,
+    "diagram_check": _diagram_check,
 }

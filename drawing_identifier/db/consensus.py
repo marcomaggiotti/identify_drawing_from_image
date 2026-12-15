@@ -190,9 +190,11 @@ def interpretation_key(it: Interpretation) -> str:
 
 
 def tool_family(tool: str) -> str:
-    """Tools that are really one source count once: ``vlm:claude`` and ``vlm-crop:claude`` are both Claude."""
+    """Tools that are really one source count once: ``vlm:claude``, ``vlm-crop:claude`` and
+    ``vlm-check:claude`` (its check of the pipeline's reading) are all Claude, so one model cannot
+    outvote the others by answering twice."""
     head, _, rest = tool.partition(":")
-    if head in ("vlm", "vlm-crop") and rest:
+    if head in ("vlm", "vlm-crop", "vlm-check") and rest:
         return "vlm:" + rest
     return tool
 
@@ -251,12 +253,21 @@ def _human_interpretation(last: Interpretation) -> Consensus:
 
 
 def _family_votes(usable: list[KeyedVote]) -> list[KeyedVote]:
-    """One vote per tool family (its heaviest interpretation), heaviest first."""
+    """One vote per tool family (its heaviest interpretation), heaviest first.
+
+    Between equally heavy answers of one model, a logical reading (EGIF) beats a bare structure:
+    a model's own EGIF of the diagram says more than the outline of what it drew.
+    """
     best_of_family: dict[str, KeyedVote] = {}
     for i, k in usable:
         f = tool_family(i.tool)
-        if f not in best_of_family or i.weight > best_of_family[f][0].weight:
+        rank = (i.weight, not k.startswith("struct:"))
+        if f not in best_of_family:
             best_of_family[f] = (i, k)
+        else:
+            j, jk = best_of_family[f]
+            if rank > (j.weight, not jk.startswith("struct:")):
+                best_of_family[f] = (i, k)
     return sorted(best_of_family.values(), key=lambda ik: -ik[0].weight)
 
 
