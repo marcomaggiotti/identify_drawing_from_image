@@ -142,6 +142,8 @@ for c in res.graph.connections:
 
 ## Choosing the VLM
 
+**Local models on an NVIDIA GPU.** Only one local Hugging Face model (`hf-qwen`, `hf-smolvlm`, a fine-tuned one) is kept in the GPU's memory at a time: loading one unloads the others, and each step asks one model about everything before the next. Two models side by side need about 12 GB, and when they do not fit, accelerate moves part of one to the CPU ("Some parameters are on the meta device because they were offloaded to the cpu"), which makes every answer slow. When a model loads, the console says which GPU it is on, how much of its memory is in use, and whether any part had to go to the CPU. Set `keep_loaded: true` in a profile's `extra` to keep that model loaded beside the others, if your GPU has room.
+
 ```bash
 drawid vlms        # profiles, providers, and which ones are usable right now (keys / servers found)
 drawid agents --vlm claude --agent-vlm text_reader=ollama-qwen   # who would use what
@@ -260,6 +262,8 @@ The first two steps after preprocessing find the diagrams and set the rest of th
    * **lines of identity**: thick, straight, solid strokes with blank paper above and below, standing on a line of their own (`man ▬  ▬wounded`, with no outline at all). A dash, an underline or a strike-through in a sentence does not count: it has letters right next to it;
    * **ovals with gaps**: the ink's skeleton is cut into arcs; arcs that lie on one convex outline and trace both its long sides and at least one end make an oval, even when it is open at one end or drawn as separate arcs;
    * **closed loops**, as before.
+
+   **A line always ends at a word.** A line of identity drawn out of an oval (`man ▬(disgraced)`) belongs to the oval's diagram with the word at its free end: the search for that word starts where the line stops, not at the oval's edge, so a long line does not leave its word outside. Later, a line end that touches nothing takes the word written straight ahead of it, up to two text heights away (`WORD_AHEAD_LINES` in `vision/topology.py`).
 
    The regions are shown in the Steps notebook with why each counts, and saved as `page.diagram_regions` and `page.diagram_reasons`.
 2. **Separate** keeps the ink in those regions (plus a margin, `separate.margin_lines`) as the **diagram channel**. A line leaving a diagram is kept whole when most of it lies inside, and a piece of ink that is a figure by itself (a closed or open outline) is always kept, framed or not. Everything else is the **text channel**. When triage finds no diagram, nothing is cut.

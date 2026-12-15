@@ -147,6 +147,9 @@ def _list_texts_on_shapes(g: DiagramGraph) -> None:
                 by_id[sid].text_near.append(t.id)
 
 
+WORD_AHEAD_LINES = 2.0  # a free line end takes a word straight ahead of it up to this many text heights away
+
+
 def _box_distance(boxes: np.ndarray, px: float, py: float) -> np.ndarray:
     """Distance from a point to each box (0 inside)."""
     dx = np.maximum.reduce([boxes[:, 0] - px, np.zeros(len(boxes)), px - boxes[:, 2]])
@@ -165,6 +168,7 @@ class _Attachments:
         self.boxes = {s.id: s.bbox for s in g.shapes if s.id in self.contours}
         self.tolerance = attach_scale * sw + 2
         self.text_tolerance = max(self.tolerance, 0.6 * text_h)
+        self.word_reach = WORD_AHEAD_LINES * text_h
         self.text_boxes = np.array([t.bbox.xyxy for t in g.texts], float).reshape(-1, 4)
         self.text_ids = [t.id for t in g.texts]
 
@@ -185,6 +189,33 @@ class _Attachments:
         else:
             ep.shape_id = None
             ep.attachment = "text" if text_id else "free"
+
+    def attach_free_end(self, ep, path: list) -> None:
+        """A line end that touches nothing takes the word written just ahead of it.
+
+        A line in a hand-drawn diagram (a line of identity) always ends at a word or a shape; the
+        writer often leaves a small gap before the word (``man  ▬▬(disgraced)``), wider than the
+        usual tolerance. So a free end looks further, up to ``WORD_AHEAD_LINES`` text heights, but
+        only straight ahead: the word must lie in the line's direction and level with its end."""
+        if ep.attachment != "free" or len(path) < 2 or not len(self.text_ids):
+            return
+        end = np.array(ep.point, float)
+        far = np.array(path[-1] if np.hypot(*(np.array(path[0], float) - end)) < np.hypot(*(np.array(path[-1], float) - end)) else path[0], float)
+        direction = end - far
+        if np.hypot(*direction) < 1e-6:
+            return
+        direction /= np.hypot(*direction)
+        best, best_d = None, self.word_reach
+        for tid, (x0, y0, x1, y1) in zip(self.text_ids, self.text_boxes):
+            centre = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+            to = centre - end
+            ahead = float(to @ direction)
+            side = abs(float(to[0] * direction[1] - to[1] * direction[0]))
+            d = float(_box_distance(np.array([[x0, y0, x1, y1]]), *end)[0])
+            if ahead > 0 and side <= max(y1 - y0, x1 - x0) / 2 + self.tolerance and d < best_d:
+                best, best_d = tid, d
+        if best is not None:
+            ep.text_id, ep.attachment = best, "text"
 
     def _nearest_text(self, px: float, py: float) -> str | None:
         """The text box nearest to the point, if within the text tolerance."""
@@ -224,6 +255,7 @@ def attach_connections(g: DiagramGraph, sw: float, text_h: float, attach_scale: 
             continue
         for ep in c.endpoints:
             targets.attach(ep)
+            targets.attach_free_end(ep, c.path)
         c.crosses = targets.crossed_outlines(c)
 
 

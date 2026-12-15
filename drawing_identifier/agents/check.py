@@ -91,20 +91,23 @@ class DiagramCheckAgent(Agent):
 
     # ------------------------------------------------------------ asking
     def _ask_all(self, ctx: AnalysisContext, diagrams: list[dict], vlms: list) -> list[dict]:
-        """One entry per diagram: its box, its id and each VLM's answer (progress shown per call)."""
-        out = []
-        total, n = len(diagrams) * len(vlms), 0
+        """One entry per diagram: its box, its id and each VLM's answer (progress shown per call).
+
+        Each VLM checks every diagram before the next VLM starts: a local model then loads once,
+        and only one local model at a time needs the GPU's memory.
+        """
+        questions = []
         for d in diagrams:
             sub = diagram_subgraph(ctx.graph, d)
             pipeline = interpret_graph(sub, "pipeline", self.config.eg, store_graph=False)
-            picture = check_picture(ctx.image, ctx.graph, d)
-            prompt = diagram_check_prompt(describe_reading(sub, pipeline))
-            entry: dict[str, Any] = {"diagram": d["id"], "bbox": list(d["bbox"]), "answers": []}
-            for vlm in vlms:
+            questions.append((d, check_picture(ctx.image, ctx.graph, d), diagram_check_prompt(describe_reading(sub, pipeline))))
+        out = [{"diagram": d["id"], "bbox": list(d["bbox"]), "answers": []} for d, _, _ in questions]
+        total, n = len(diagrams) * len(vlms), 0
+        for vlm in vlms:
+            for entry, (d, picture, prompt) in zip(out, questions):
                 n += 1
                 progress.emit("detail", text=f"{d['id']} · {vlm.name} ({n}/{total})")
                 entry["answers"].append(ask_vlm(vlm, picture, prompt))
-            out.append(entry)
         return out
 
     def _report(self, g: DiagramGraph, vlms: list, answers: list[dict]) -> AgentReport:

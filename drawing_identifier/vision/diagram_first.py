@@ -53,7 +53,8 @@ class DiagramFirstParams:
     word_gap_lines: float = 2.0  # a bar or oval takes in words on its line up to this far away
     word_band_lines: float = 0.8  # ... whose middle is within this of the bar's line
     letter_gap_lines: float = 0.8  # then the letters of those words: closer than this (the 'm' of 'man')
-    word_reach_lines: float = 8.0  # a bar's words reach at most this far on each side
+    word_reach_lines: float = 8.0  # words reach at most this far on each side, from the end of the drawing's
+    # own ink (a line of identity running out of an oval is the drawing: its word is counted from its free end)
     bar_alone_lines: float = 1.5  # a bar's line is blank this far past its words (a dash in prose is not)
     ovals: bool = True  # ovals traced by arcs (with gaps) start a diagram
     work_lh: float = 12.0  # the arcs are searched on a copy where a text line is this many pixels high
@@ -98,20 +99,24 @@ def find_diagram_regions(
     p = p or DiagramFirstParams()
     ink = ink.astype(bool)
     found: list[Region] = []
+    joined_bars: list[tuple[Box, Box]] = []  # (bar, bar with its words) not alone on their line
     if p.bars:
         for b in heavy_bars(ink, sw, lh, p):
             box = _with_words(b, ink, lh, p)
             if _alone_on_its_line(box, ink, lh, p):  # a graph is written on a line of its own
                 found.append(Region(box, ["line of identity"]))
+            else:
+                joined_bars.append((b, box))
     if p.ovals:
         found_ovals = gapped_oval_outlines(ink, sw, lh, p)
         if ovals is not None:
             ovals.extend(found_ovals)
-        found += [Region(_with_words(b, ink, lh, p), ["oval"]) for b, _ in found_ovals]
+        found += [Region(_with_words(b, ink, lh, p, from_ink_end=True), ["oval"]) for b, _ in found_ovals]
     if p.loops:
         from .diagrams import DiagramParams, loop_seeds
 
         found += [Region(b, ["closed outline"]) for b in loop_seeds(ink, sw, lh, DiagramParams(), gray)]
+    found += _bars_into_figures(joined_bars, found, 2.0 * sw)
     regions = _merged(found, p.merge_overlap, p.same_line_lines * lh, 3.0 * lh)
     return _finished(regions, ink.shape, lh, p)
 
@@ -146,6 +151,20 @@ def heavy_bars(ink: np.ndarray, sw: float, lh: float, p: DiagramFirstParams) -> 
         thin = short <= p.bar_max_thick_lines * lh
         if long / short >= p.bar_elongation and solid and thin and _clear_sides(ink, pts, sw, lh, p):
             out.append((int(x), int(y), int(x + w), int(y + h)))
+    return out
+
+
+def _bars_into_figures(bars: list[tuple[Box, Box]], figures: list[Region], tol: float) -> list[Region]:
+    """Lines of identity drawn into an oval or a closed outline (``man ▬(disgraced)``), with their words.
+
+    Such a bar is not alone on its line (the figure continues it), so it was not a diagram on its
+    own; touching the figure, it is part of it, and the word at its free end belongs to the graph.
+    """
+    out = []
+    for bar, with_words in bars:
+        grown = (bar[0] - tol, bar[1] - tol, bar[2] + tol, bar[3] + tol)
+        if any(r.reasons != ["line of identity"] and _overlapping(grown, r.box, 0.0001) for r in figures):
+            out.append(Region(with_words, ["line of identity"]))
     return out
 
 
@@ -204,22 +223,30 @@ def _clear_sides(ink: np.ndarray, core: np.ndarray, sw: float, lh: float, p: Dia
     return True
 
 
-def _with_words(box: Box, ink: np.ndarray, lh: float, p: DiagramFirstParams) -> Box:
+def _with_words(box: Box, ink: np.ndarray, lh: float, p: DiagramFirstParams, from_ink_end: bool = False) -> Box:
     """``box`` grown along its line to take in the words written right next to it.
 
     The ink in the box's band (``word_band_lines`` round its middle) is projected onto the page's
     width; the box is extended to the next ink up to ``word_gap_lines`` away (the next word), then
     on through that word's letters (gaps up to ``letter_gap_lines``), on each side. Working on the
     projection, not on separate pieces, takes in a word joined to the line by a cursive stroke too.
-    Only one word gap is jumped on each side: on a line of prose the next words would follow."""
+    Only one word gap is jumped on each side: on a line of prose the next words would follow.
+    With ``from_ink_end`` (ovals) the words' reach (``word_reach_lines``) is counted from where the
+    ink joined to the box stops: a line of identity drawn out of an oval leads to its word however
+    long the line is. A bar's reach is counted from the bar itself, so a dash in a sentence cannot
+    run along the whole line of prose."""
     x0, y0, x1, y1 = box
     mid = (y0 + y1) / 2
     band = p.word_band_lines * lh
     top, bottom = max(0, int(mid - band)), min(ink.shape[0], int(np.ceil(mid + band)) + 1)
     cols = ink[top:bottom].any(axis=0)
     word_gap, letter_gap, reach = p.word_gap_lines * lh, p.letter_gap_lines * lh, int(p.word_reach_lines * lh)
-    right = min(_extend(cols, x1, +1, word_gap, letter_gap), x1 + reach)
-    left = max(_extend(cols, x0, -1, word_gap, letter_gap), x0 - reach)
+    if from_ink_end:
+        right = _extend(cols, x1, +1, word_gap, letter_gap, reach)
+        left = _extend(cols, x0, -1, word_gap, letter_gap, reach)
+    else:
+        right = min(_extend(cols, x1, +1, word_gap, letter_gap), x1 + reach)
+        left = max(_extend(cols, x0, -1, word_gap, letter_gap), x0 - reach)
     rows = ink[top:bottom, left:right + 1].any(axis=1)
     ys = np.nonzero(rows)[0]
     if len(ys):
@@ -241,13 +268,20 @@ def _alone_on_its_line(box: Box, ink: np.ndarray, lh: float, p: DiagramFirstPara
     return not left.any() and not right.any()
 
 
-def _extend(cols: np.ndarray, start: int, step: int, first_gap: float, gap: float) -> int:
+def _extend(cols: np.ndarray, start: int, step: int, first_gap: float, gap: float, reach: float = float("inf")) -> int:
     """From column ``start`` going ``step`` (+1 right, -1 left): the last inked column reached
-    when gaps of blank columns up to ``first_gap`` may be jumped once and up to ``gap`` after that."""
+    when gaps of blank columns up to ``first_gap`` may be jumped once and up to ``gap`` after that,
+    at most ``reach`` columns past the first blank column (the end of the ink joined to ``start``:
+    a line drawn out of the box, however long, does not use up the words' reach)."""
     n = len(cols)
     x, last, blank, allowed, jumped = start, start, 0, first_gap, False
+    free_from: int | None = None  # the first blank column: from here on we are looking for words
     while 0 <= x + step < n:
         x += step
+        if free_from is None and not cols[x]:
+            free_from = x
+        if free_from is not None and abs(x - free_from) > reach:
+            break
         if cols[x]:
             if blank > gap:
                 jumped = True
