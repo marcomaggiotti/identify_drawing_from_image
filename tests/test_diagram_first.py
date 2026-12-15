@@ -125,9 +125,8 @@ def test_channels_split_after_triage():
     for row in GRAPH_ROWS:  # each graph stays in the diagram channel
         band = slice(row - 20, row + 20)
         assert prep.ink[band, 380:900].sum() > 0.8 * prep.ink_full[band, 380:900].sum()
-    # the prose is still there, as text of the text channel, never part of a graph
-    prose = [t for t in g.texts if t.attributes.get("channel") == "text"]
-    assert prose and all(t.bbox.y < 150 or t.bbox.y > 300 for t in prose[:3])
+    # the prose is set aside and, unless asked for, not even located as text
+    assert not [t for t in g.texts if t.attributes.get("channel") == "text"]
     assert len(g.diagrams) == len(GRAPH_ROWS)
     assert g.page["diagram_regions"] and g.page["diagram_reasons"]
 

@@ -120,6 +120,9 @@ connections:
   min_line_scale: 10.0    # min connector length in stroke widths
   heavy_ratio: 1.6        # stroke-width ratio that marks a heavy line (line of identity)
   attach_scale: 3.0       # endpoint attachment tolerance in stroke widths
+  max_bulge: 0.35         # a connector is a minus or an arc: it bulges at most this share of its length (0 = off)
+  max_turn_deg: 150       # ... and turns at most this much in all (a wiggle or a hook is writing)
+  oval_band: 3.0          # ink this many stroke widths from an oval's outline is never a connector
 
 text:
   regions: morph          # morph | craft (CRAFT word detector via easyocr; better on joined cursive)

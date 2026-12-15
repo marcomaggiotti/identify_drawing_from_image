@@ -101,6 +101,14 @@ class ConnectionsConfig(BaseModel):
     min_line_scale: float = 10.0
     heavy_ratio: float = 1.6
     attach_scale: float = 3.0
+    # a connector looks like a minus or an arc: a line that bulges at most this share of its
+    # length away from the straight line between its ends, and never turns back on itself
+    # (0 turns the check off)
+    max_bulge: float = 0.35
+    max_turn_deg: float = 150.0
+    # ovals are diagrams, not connectors: ink this many stroke widths from an oval's outline
+    # is never traced as a line (the drawn oval wobbles round the outline found for it)
+    oval_band: float = 3.0
 
 
 class TextConfig(BaseModel):
