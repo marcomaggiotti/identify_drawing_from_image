@@ -108,10 +108,18 @@ class AnalysisResult:
         return [(d, crop(self.context.image, d)) for d in self.graph.diagrams]
 
     def drawings_only(self) -> np.ndarray | None:
-        """The page with the text far from the drawings whited out, or None when it was not cut out."""
+        """The page with only the diagrams on white paper, or None when nothing was cut out.
+
+        After ``separate`` it is the diagram channel itself, cut out cleanly; after the older
+        ``preprocess.clean_prose`` cut, the text is wiped with the surrounding paper.
+        """
+        from ..vision.diagram_first import cut_out
+
         mask = self.context.artifacts.get("far_text_mask")
         if mask is None:
             return None
+        if "separated" in self.context.facts:
+            return cut_out(self.context.image, self.context.prep.ink, self.context.sw)
         sw = self.context.sw
         grow = max(3, int(round(3 * sw)) | 1)
         cut = cv2.dilate(mask.astype(np.uint8), np.ones((grow, grow), np.uint8)) > 0

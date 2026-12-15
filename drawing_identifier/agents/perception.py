@@ -295,25 +295,40 @@ FIGURE_SPAN_LINES2 = 16.0  # ... spanning this much paper (its convex hull, in s
 FIGURE_SPARSE = 0.15  # ... with ink on at most this share of it (an outline, not a clump of prose)
 
 
+def diagram_channel(ctx: AnalysisContext) -> np.ndarray | None:
+    """The diagram ink the ``separate`` step keeps (or will keep) for the triage regions, or None
+    when triage found nothing. Lets the triage picture show the cut-out right when the diagrams
+    are recognised, with exactly the split the next step applies."""
+    regions = (ctx.graph.page or {}).get("diagram_regions") or []
+    if ctx.prep is None or not regions:
+        return None
+    lh = (ctx.graph.page or {}).get("line_height") or 20.0
+    return _split_channels(ctx.prep.page_ink.astype(bool), regions, ctx.config.separate.margin_lines * lh, lh)[0]
+
+
 def _split_channels(ink: np.ndarray, regions: list[list[int]], margin: float, lh: float) -> tuple[np.ndarray, np.ndarray]:
-    """(diagram ink, text ink). The ink inside the regions grown by ``margin`` is diagram ink; a
-    piece of ink reaching out of them is kept whole when at least half of it lies inside (a line
+    """(diagram ink, text ink). The ink inside the regions is diagram ink; a piece of ink reaching
+    out of them is kept whole when at least half of it lies inside them grown by ``margin`` (a line
     leaving a diagram is never cut in two), else only its part inside is kept (a long stray stroke
     or a prose line touching an oval does not drag the rest of the page into the diagram). A piece
     that is a figure by itself (it encloses paper bigger than a few letters) is always diagram ink,
     whether triage framed it or not: only writing is ever set aside."""
     H, W = ink.shape
-    near = np.zeros(ink.shape, bool)
+    near, strict = np.zeros(ink.shape, bool), np.zeros(ink.shape, bool)
     m = int(round(margin))
     for x0, y0, x1, y1 in regions:
         near[max(0, y0 - m) : min(H, y1 + m), max(0, x0 - m) : min(W, x1 + m)] = True
+        strict[max(0, y0) : min(H, y1), max(0, x0) : min(W, x1)] = True
     n, labels, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
     total = np.bincount(labels[ink], minlength=n)
     inside = np.bincount(labels[ink & near], minlength=n)
     whole = inside * 2 >= np.maximum(total, 1)
     whole |= _figures(labels, stats, lh)
     whole[0] = False
-    diagram = (whole[labels] & ink) | (ink & near)
+    # a piece mostly inside (the margin helps a word end or a line leaving the diagram) is kept
+    # whole; of the others only the part inside the region itself is kept, so the margin never
+    # brings in bits of the prose lines just above or below a diagram
+    diagram = (whole[labels] & ink) | (ink & strict)
     return diagram, ink & ~diagram
 
 

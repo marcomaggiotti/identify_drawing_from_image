@@ -68,6 +68,19 @@ def _preprocess(ctx) -> np.ndarray | None:
 
 
 def _triage(ctx) -> np.ndarray | None:
+    """The diagram regions found first on the page, next to the diagrams cut out of it (only the
+    diagram ink on white paper: everything not recognised as diagram is gone)."""
+    from ..agents.perception import diagram_channel
+    from ..vision.diagram_first import cut_out
+
+    regions = _regions(ctx)
+    keep = diagram_channel(ctx)
+    if keep is None:
+        return regions
+    return _side_by_side(_caption(regions, "diagrams recognised"), _caption(cut_out(_bgr(ctx.image), keep, ctx.prep.stroke_width), "diagrams only (the rest cut out)"))
+
+
+def _regions(ctx) -> np.ndarray:
     """Faded page with the diagram regions the survey found first, each labelled with why it counts."""
     page = ctx.graph.page or {}
     out = cv2.addWeighted(_bgr(ctx.image), 0.55, np.full_like(_bgr(ctx.image), 255), 0.45, 0)
@@ -82,18 +95,18 @@ def _triage(ctx) -> np.ndarray | None:
 
 
 def _separate(ctx) -> np.ndarray | None:
-    """The two channels: the diagram ink in black, the text set aside in blue, the regions framed."""
+    """The two channels cut out of the page: the diagrams only (what the next steps see) next to
+    the text set aside."""
+    from ..vision.diagram_first import cut_out
+
     prep = ctx.prep
     far = ctx.artifacts.get("far_text_mask")
     if prep is None or far is None:
         return None
-    out = np.full((*prep.ink.shape, 3), 255, np.uint8)
-    out[far] = (230, 150, 60)
-    out[prep.ink] = (30, 30, 30)
-    t = max(2, max(out.shape[:2]) // 500)
-    for x0, y0, x1, y1 in (ctx.graph.page or {}).get("diagram_regions") or []:
-        cv2.rectangle(out, (int(x0), int(y0)), (int(x1), int(y1)), (200, 120, 0), t)
-    return _caption(out, "black: diagram channel (goes on to shapes, lines, text layout)  blue: text channel (set aside)")
+    page, sw = _bgr(ctx.image), prep.stroke_width
+    left = _caption(cut_out(page, prep.ink, sw), "diagram channel: goes on to shapes, lines, text layout")
+    right = _caption(cut_out(page, far, sw), "text channel: set aside")
+    return _side_by_side(left, right)
 
 
 def _diagrams(ctx) -> np.ndarray | None:

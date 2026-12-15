@@ -33,11 +33,13 @@ def test_far_text_cut_out_but_still_shown_as_text():
     assert cut.context.prep.ink[:220].sum() == 0 or cut.context.prep.ink[:220].sum() < 0.3 * plain.context.prep.ink[:220].sum()
     # the text-only view and the page survey still see the whole page
     assert cut.graph.text_blocks and cut.graph.page["contents"]["prose"] > 0.2
-    # the cut text is filled with the paper colour, not white
+    # "drawings only": the text is gone (white paper), the diagram ink is kept as scanned
     d = cut.drawings_only()
     assert d.shape == cut.context.image.shape and plain.drawings_only() is None
     ys, xs = np.nonzero(far)
-    assert abs(int(d[ys, xs].mean()) - int(cut.context.image[5, 5].mean())) < 25
+    assert d[ys, xs].min() > 240
+    ys, xs = np.nonzero(cut.context.prep.ink)
+    assert np.array_equal(d[ys, xs], cut.context.image[ys, xs])
 
 
 def test_a_picture_after_every_step(tmp_path):
