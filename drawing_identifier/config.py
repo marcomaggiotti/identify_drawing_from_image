@@ -191,6 +191,18 @@ class DatabaseConfig(BaseModel):
     cosmos_container: str = "items"
 
 
+class TestCasesConfig(BaseModel):
+    """Test cases made by a person: their own diagram boxes on a page, checked against the analysis."""
+
+    __test__ = False  # a config section, not a pytest test class
+
+    root: str = "testcases"  # one folder per case: the image and case.json (kept in git, so they can be shared)
+    found_iou: float = 0.5  # a diagram of the app overlapping a marked diagram this much is the same diagram
+    similar_iou: float = 0.2  # below found_iou but at least this: the right place, wrong extent
+    min_score: float = 0.8  # a case passes with a score of at least this (1 = every diagram found, nothing extra)
+    # ... and with no marked diagram missed or merged into another one
+
+
 class AppConfig(BaseModel):
     default_vlm: str = "auto"
     auto_preference: list[str] = Field(default_factory=list)
@@ -209,6 +221,7 @@ class AppConfig(BaseModel):
     triage: TriageConfig = Field(default_factory=TriageConfig)
     separate: SeparateConfig = Field(default_factory=SeparateConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
+    testcases: TestCasesConfig = Field(default_factory=TestCasesConfig)
 
     def vlm_for(self, agent: str) -> str:
         return self.agent_vlms.get(agent, self.default_vlm)

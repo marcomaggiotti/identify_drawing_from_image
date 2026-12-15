@@ -400,6 +400,48 @@ To work directly against Cosmos instead of the local file, set `database.url: co
 
 Not tested yet: the Cosmos code was only checked against a stand-in for the `azure-cosmos` client, not a real Azure account.
 
+## Your own test cases (Test cases tab)
+
+Mark the diagrams of a page yourself, and the app checks whether its analysis finds the same ones.
+
+1. In the **Test cases** tab, open **New case**, give it a name and upload the page.
+2. Click two opposite corners round a diagram, optionally type its label, its EGIF and its words,
+   then **Mark this diagram**. Repeat for every diagram; **Unmark** removes one. **Start from the
+   app's diagrams** marks what the app finds now, for you to correct (the case is only a fair test
+   once you have corrected it).
+3. **Run this case** analyses the page with the current settings and the workflow drawn in the
+   Workflow tab, and shows your boxes in green and the app's in blue (orange when extra).
+
+Each of your diagrams is paired with one of the app's by box overlap (IoU):
+
+| Result | Meaning |
+|---|---|
+| ✅ found | overlap of at least `testcases.found_iou` (0.5) |
+| 🟡 similar | the right place, the wrong size (overlap from `similar_iou`, 0.2) |
+| 🟠 merged | inside a diagram of the app that already holds another of yours: two diagrams cropped as one |
+| ❌ missed | nothing of the app there |
+| ➕ extra | a diagram of the app where you marked none |
+
+The score is an F1 where a similar diagram counts half. A case **passes** with a score of at least
+`testcases.min_score` (0.8) and no diagram missed or merged. When you gave an EGIF, the app's reading
+of that diagram is compared too (order of items and variable names do not matter); when you gave the
+words, their similarity is shown (1 − character error rate).
+
+The cases are plain folders, `testcases/<name>/` with the image and `case.json` (boxes in the image
+file's own pixels), so you can commit them with the code. The same cases run from the command line,
+which exits with 1 when one fails:
+
+```bash
+drawid testcase add peirce-p12 page.jpg --box 120 80 640 410 --box 150 500 700 900
+drawid testcase run                 # all cases, with the config's VLMs
+drawid testcase run --no-vlm --json results.json
+drawid testcase list | remove NAME LABEL | delete NAME
+```
+
+The test suite also runs every case in `testcases/` with the image processing alone
+(`tests/test_testcases.py::test_kept_case_passes`), so a change that breaks one of your pages fails
+the tests. `testcases/two_diagrams_rotated` is an example.
+
 ## Synthetic training data
 
 <img src="docs/images/synthetic_0.jpg" width="49%"> <img src="docs/images/synthetic_1_gt.jpg" width="49%">
@@ -589,12 +631,13 @@ drawing_identifier/
   evaluation.py  metrics, coordinate mapping, VLM benchmark
   prompts.py     prompts + the JSON contract shared by agents and fine-tuning data
   db/            drawings database: documents (file / diagram / textZone), stores (SQLite, Cosmos), blobs, consensus, repository (DrawingDB)
-  cli/           drawid commands, one module per group: analysis, evaluation, data, database, training
+  cli/           drawid commands, one module per group: analysis, evaluation, data, database, testcases, training
+  testcases.py   test cases marked by a person: store, comparison with the analysis, report
   eg.py          existential-graph interpreter (EGIF + first-order logic)   workflow.py  editable agent workflow
-  ui.py (Analyse tab), ui_bench.py (Benchmark), ui_database.py (Database), ui_agents.py (Agents), ui_workflow.py + resources/workflow_editor.* (Workflow),
+  ui.py (Analyse tab), ui_bench.py (Benchmark), ui_database.py (Database), ui_testcases.py (Test cases), ui_agents.py (Agents), ui_workflow.py + resources/workflow_editor.* (Workflow),
   ui_vlm.py (VLM readings panel), ui_progress.py (progress bar), ui_components.py (shared component bag)
   progress.py    progress events   step_tools.py  the tools and settings shown for each workflow step
-configs/example.yaml   examples/images   scripts/download_fonts.py   tests/
+configs/example.yaml   examples/images   testcases/ (your marked pages)   scripts/download_fonts.py   tests/
 ```
 
 ```bash

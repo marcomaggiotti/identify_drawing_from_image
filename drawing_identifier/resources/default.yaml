@@ -185,3 +185,10 @@ database:
   store_graphs: true
   cosmos_database: drawings
   cosmos_container: items
+
+# Test cases: pages where a person marked the diagrams (Test cases tab, ``drawid testcase``).
+testcases:
+  root: testcases
+  found_iou: 0.5
+  similar_iou: 0.2
+  min_score: 0.8

@@ -38,6 +38,7 @@ def build_app(config_path: str | None = None):
     from .ui_agents import build_agents_tab
     from .ui_bench import build_benchmark_tab
     from .ui_database import build_database_tab
+    from .ui_testcases import build_testcases_tab
     from .ui_workflow import build_workflow_tab
 
     base_cfg = load_config(config_path)
@@ -53,6 +54,7 @@ def build_app(config_path: str | None = None):
         workflow = build_workflow_tab(gr)
         build_agents_tab(gr, config_path, workflow, dict(zip(AGENT_SLOTS, controls.agent_dd)))
         build_database_tab(gr, config_path)
+        build_testcases_tab(gr, config_path, workflow)
         _connect_analysis(gr, config_path, controls, views, workflow)
         DiagramSegments(gr, views).connect()
     return app
