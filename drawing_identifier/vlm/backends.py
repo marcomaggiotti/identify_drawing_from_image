@@ -286,7 +286,14 @@ class HuggingFaceBackend(VLMBackend):
     """Local transformers model (Qwen2.5-VL, Qwen3-VL, Gemma 3, SmolVLM, Idefics3...).
 
     ``extra`` keys: ``device_map`` (default "auto"), ``dtype`` ("auto"|"bfloat16"|"float16"|"float32"),
-    ``adapter_path`` (a PEFT LoRA produced by ``drawid finetune-vlm``), ``trust_remote_code``.
+    ``adapter_path`` (a PEFT LoRA produced by ``drawid finetune-vlm``), ``trust_remote_code``,
+    ``keep_loaded`` (stay in memory beside other local models; off by default).
+
+    Only one local model is kept in GPU memory at a time: loading one unloads the others. Two
+    models side by side (Qwen2.5-VL 3B and SmolVLM need about 12 GB) do not fit on most GPUs,
+    and accelerate then moves part of a model to the CPU ("offloaded to the cpu"), which makes
+    every answer slow. Loading a model again from disk takes seconds; the agents ask one model
+    about everything before the next, so it happens once per model and analysis.
     """
 
     provider = "hf"
@@ -375,6 +382,8 @@ class HuggingFaceBackend(VLMBackend):
         log.info("loading %s (this can take a while)", self.profile.model)
         self._prepare_runtime()
         self._processor = AutoProcessor.from_pretrained(self.profile.model, trust_remote_code=trc)
+        if not ex.get("keep_loaded"):
+            _unload_other_local_models(self)
         self._model = model_cls.from_pretrained(
             self.profile.model, torch_dtype=dtype, device_map=ex.get("device_map", "auto"), trust_remote_code=trc
         )
@@ -383,6 +392,44 @@ class HuggingFaceBackend(VLMBackend):
 
             self._model = PeftModel.from_pretrained(self._model, ex["adapter_path"])
         self._model.eval()
+        _RESIDENT.append(self)
+        log.warning("%s", self.placement())
+
+    def placement(self) -> str:
+        """Where the loaded model runs: the GPU's name and memory, and any part moved to the CPU or disk."""
+        import torch
+
+        where = sorted({str(v) for v in (getattr(self._model, "hf_device_map", None) or {}).values()})
+        offloaded = [w for w in where if w in ("cpu", "disk")]
+        if torch.cuda.is_available():
+            free, total = torch.cuda.mem_get_info()
+            gpu = f"GPU {torch.cuda.get_device_name(0)} ({(total - free) / 2**30:.1f} of {total / 2**30:.1f} GB in use)"
+        else:
+            gpu = "no CUDA GPU visible to PyTorch"
+        msg = f"{self.name} loaded: {gpu}"
+        if offloaded:
+            msg += (f"; part of the model is on the {' and '.join(offloaded)} because the GPU memory is full: answers will be slow."
+                    " Close other programs using the GPU, or use a smaller model / Ollama")
+        return msg
+
+    def unload(self) -> None:
+        """Free the model's memory (GPU included); it loads again on its next use."""
+        if self._model is None:
+            return
+        import gc
+
+        self._model, self._processor = None, None
+        if self in _RESIDENT:
+            _RESIDENT.remove(self)
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        log.info("%s unloaded to make room for another local model", self.name)
 
     def _prepare_runtime(self) -> None:
         """Switch hub kernels and compilation off when they cannot work, and warn when the model runs on the CPU."""
@@ -604,6 +651,16 @@ def is_triton_error(e: BaseException) -> bool:
             return True
         e = e.__cause__ or e.__context__
     return False
+
+
+_RESIDENT: list[HuggingFaceBackend] = []  # local models currently loaded, oldest first
+
+
+def _unload_other_local_models(keep: HuggingFaceBackend) -> None:
+    """Unload every loaded local model except ``keep`` (and those asked to stay with ``keep_loaded``)."""
+    for other in list(_RESIDENT):
+        if other is not keep and not other.profile.extra.get("keep_loaded"):
+            other.unload()
 
 
 def has_gpu() -> bool:
