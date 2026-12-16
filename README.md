@@ -433,12 +433,23 @@ Not tested yet: the Cosmos code was only checked against a stand-in for the `azu
 Mark the diagrams of a page yourself, and the app checks whether its analysis finds the same ones.
 
 1. In the **Test cases** tab, open **New case**, give it a name and upload the page.
-2. Click two opposite corners round a diagram, optionally type its label, its EGIF and its words,
-   then **Mark this diagram**. Repeat for every diagram; **Unmark** removes one. **Start from the
-   app's diagrams** marks what the app finds now, for you to correct (the case is only a fair test
-   once you have corrected it).
-3. **Run this case** analyses the page with the current settings and the workflow drawn in the
+2. Click two opposite corners round a diagram, optionally type its label, its EGIF, its words and
+   its lines, then **Mark the selected box**. Repeat for every diagram; **Unmark** removes one.
+   **Start from the app's diagrams** marks what the app finds now, for you to correct (the case is
+   only a fair test once you have corrected it).
+3. **Expected lines:** pick the diagram in **Marked diagrams**, set **Click on the page to draw** to
+   a heavy or a thin line, and click the two ends of each line, roughly. The lines are drawn on the
+   page in green and numbered. Picking a diagram in the list also shows its words, EGIF and lines in
+   the form, and **Save changes to the chosen diagram** keeps your corrections. A line can also be
+   typed, one per row: `120,340 -> 210,342 heavy` (or `thin`, or nothing for either), in the page's pixels.
+4. **Run this case** analyses the page with the current settings and the workflow drawn in the
    Workflow tab, and shows your boxes in green and the app's in blue (orange when extra).
+
+**From the Analyse tab:** after an analysis, pick a diagram in **Diagrams** and open **Add this
+diagram to a test case**. The form starts with what the app found in that diagram: its words, its
+EGIF and its lines. Correct it to what is really drawn, pick a case or type a new name (a new case is
+made from the analysed page), and press **Add to the test case**. Adding the same diagram again
+replaces it instead of marking it twice. A case of another page (another image size) is refused.
 
 Each of your diagrams is paired with one of the app's by box overlap (IoU):
 
@@ -451,9 +462,16 @@ Each of your diagrams is paired with one of the app's by box overlap (IoU):
 | ➕ extra | a diagram of the app where you marked none |
 
 The score is an F1 where a similar diagram counts half. A case **passes** with a score of at least
-`testcases.min_score` (0.8) and no diagram missed or merged. When you gave an EGIF, the app's reading
-of that diagram is compared too (order of items and variable names do not matter); when you gave the
-words, their similarity is shown (1 − character error rate).
+`testcases.min_score` (0.8), no diagram missed or merged, and:
+- where you wrote the **words**: the app's words with a similarity of at least
+  `testcases.min_text_similarity` (0.7; 1 − character error rate);
+- where you drew the **lines**: an F1 of at least `testcases.min_line_score` (0.75). An app line
+  is your line when both its ends are within `testcases.line_tolerance` (15%) of the diagram's
+  longer side from your ends, whichever way round; heavy where you said thin (or the reverse) counts half.
+
+When you gave an EGIF, the app's reading of that diagram is shown next to it (order of items and
+variable names do not matter), but it does not decide the result. A failed case says why
+("D1: lines 1/2 found…"), and after a run the lines it did not find turn red on the page.
 
 The cases are plain folders, `testcases/<name>/` with the image and `case.json` (boxes in the image
 file's own pixels), so you can commit them with the code. The same cases run from the command line,
@@ -461,6 +479,7 @@ which exits with 1 when one fails:
 
 ```bash
 drawid testcase add peirce-p12 page.jpg --box 120 80 640 410 --box 150 500 700 900
+drawid testcase add peirce-p12 --box 90 80 400 200 --text "man disgraced" --lines "95,140 -> 180,140 heavy"
 drawid testcase run                 # all cases, with the config's VLMs
 drawid testcase run --no-vlm --json results.json
 drawid testcase list | remove NAME LABEL | delete NAME

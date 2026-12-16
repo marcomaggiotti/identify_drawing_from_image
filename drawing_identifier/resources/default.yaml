@@ -203,3 +203,6 @@ testcases:
   found_iou: 0.5
   similar_iou: 0.2
   min_score: 0.8
+  line_tolerance: 0.15     # an app line counts when both ends are this close (share of the diagram's longer side)
+  min_line_score: 0.75     # where you drew the lines of a diagram
+  min_text_similarity: 0.7 # where you wrote the words of a diagram

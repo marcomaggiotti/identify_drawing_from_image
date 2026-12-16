@@ -7,7 +7,8 @@ import pytest
 
 from drawing_identifier.cli import main
 from drawing_identifier.testcases import (
-    ExpectedDiagram, FoundDiagram, TestCase, TestCaseStore, clip_box, compare, found_diagrams, result_markdown, run_case, safe_name,
+    ExpectedDiagram, ExpectedLine, FoundDiagram, FoundLine, TestCase, TestCaseStore, clip_box, compare, found_diagrams, lines_text,
+    parse_lines, result_markdown, run_case, safe_name,
 )
 from drawing_identifier.config import TestCasesConfig as CasesConfig
 
@@ -152,18 +153,166 @@ def test_tab_handlers(tmp_path):
     gr = FakeGr()
     act = _TestCaseActions(gr, str(cfg), Components())
     TestCaseStore(tmp_path / "cases").create("two", EXAMPLE)
-    pts, box, page, msg = act.on_click("two", [], {}, (219, 461))
+    pts, box, page, msg, _ = act.on_click("two", [], {}, (219, 461))
     assert pts and box is None and page.shape == (703, 563, 3)
-    pts, box, page, msg = act.on_click("two", pts, {}, (150, 255))
+    pts, box, page, msg, _ = act.on_click("two", pts, {}, (150, 255))
     assert pts == [] and box == [150, 255, 219, 461]
-    out = act.on_mark("two", box, "", "", "", {})
-    assert out[3]["value"] == "D1" and "Marked **D1**" in out[4]
-    act.on_mark("two", None, "", "", "", {})
+    out = act.on_mark("two", box, "", "", "man", "", {})
+    assert out[3]["value"] == "D1" and "Marked **D1**" in out[4] and out[7] == "man"
+    act.on_mark("two", None, "", "", "", "", {})
     assert "Select a diagram first" in gr.warned
     page, md, results = act.on_run("two", None, True, {})
     assert "1 found" in md and "1 extra" in md and results["two"]["diagrams"][0]["status"] == "found"
     summary, results, page, shown = act.on_run_all(None, True, "two", results)
     assert "0/1 passed" in summary and "two" in shown
+
+
+def test_lines_as_text_both_ways():
+    lines = parse_lines("10,20 -> 110,22 heavy\n# a comment\n\n(5, 5) → (50, 60)\n1 2 - 3 4 thin")
+    assert [ln.heavy for ln in lines] == [True, None, False]
+    assert lines[1].a == [5, 5] and lines[1].b == [50, 60]
+    assert parse_lines(lines_text(lines)) == lines
+    with pytest.raises(ValueError, match="line 2"):
+        parse_lines("1,2 -> 3,4\nfrom here to there")
+
+
+def _with_lines(*lines, text=""):
+    """One marked diagram (0..200 square) with the given expected lines and words."""
+    d = ExpectedDiagram(label="D1", bbox=[0, 0, 200, 200], text=text, lines=list(lines))
+    return TestCase(name="t", image="image.png", width=1000, height=1000, diagrams=[d])
+
+
+def test_lines_are_compared_roughly():
+    heavy = ExpectedLine(a=[10, 100], b=[90, 100], heavy=True)
+    thin = ExpectedLine(a=[100, 20], b=[100, 180])
+    case = _with_lines(heavy, thin)
+    found = [
+        FoundLine(id="C1", a=[95, 102], b=[12, 96], heavy=True),  # the heavy one, drawn the other way, a few px off
+        FoundLine(id="C2", a=[150, 150], b=[190, 190]),  # not expected
+    ]
+    r = compare(case, [FoundDiagram(id="A", bbox=[0, 0, 200, 200], lines=found)])
+    d = r.diagrams[0]
+    assert (d.lines_expected, d.lines_matched, d.lines_found, d.lines_missing) == (2, 1, 2, [2])
+    assert d.line_score == pytest.approx(0.5) and not r.passed
+    assert "lines 1/2 found" in " ".join(r.reasons) and "missing line 2" in result_markdown(r)
+    # within the tolerance (15% of 200 px = 30 px) both match; a thin line where heavy was expected costs half
+    found = [FoundLine(id="C1", a=[30, 110], b=[80, 90], heavy=False), FoundLine(id="C2", a=[104, 10], b=[96, 170])]
+    d = compare(case, [FoundDiagram(id="A", bbox=[0, 0, 200, 200], lines=found)]).diagrams[0]
+    assert d.lines_matched == 2 and d.lines_wrong_weight == 1 and d.line_score == pytest.approx(0.75)
+
+
+def test_words_below_the_threshold_fail_the_case():
+    case = _with_lines(text="man disgraced")
+    good = compare(case, [FoundDiagram(id="A", bbox=[0, 0, 200, 200], text="man disgraced")])
+    bad = compare(case, [FoundDiagram(id="A", bbox=[0, 0, 200, 200], text="wounded")])
+    assert good.passed and good.diagrams[0].line_score is None
+    assert not bad.passed and "words read" in bad.reasons[0] and "Why it failed" in result_markdown(bad)
+
+
+def test_store_lines_update_and_put(tmp_path):
+    store = TestCaseStore(tmp_path)
+    store.create("two", EXAMPLE)
+    store.add_diagram("two", [150, 255, 219, 461])
+    store.add_line("two", "D1", (160, 300), (200, 300.04), heavy=True)
+    case = store.update_diagram("two", "D1", text="man")
+    assert case.diagrams[0].lines[0].b == [200, 300.0] and case.diagrams[0].text == "man"
+    with pytest.raises(ValueError):
+        store.add_line("two", "D9", (0, 0), (1, 1))
+    case, label = store.put_diagram("two", [152, 256, 220, 460], "", "", "wounded", [])  # same place: replaced
+    assert label == "D1" and len(case.diagrams) == 1 and case.diagrams[0].text == "wounded"
+    case, label = store.put_diagram("two", [231, 266, 294, 473], "", "", "", [])
+    assert label == "D2" and len(case.diagrams) == 2
+
+
+def test_found_diagrams_have_their_lines(tmp_path, cv_config):
+    store = TestCaseStore(tmp_path)
+    store.create("two", EXAMPLE)
+    _, res = run_case(store, store.load("two"), cv_config)
+    found = found_diagrams(res.graph, cv_config)
+    lines = [ln for f in found for ln in f.lines]
+    assert sum(len(d.get("connection_ids", [])) for d in res.graph.diagrams) == len(lines)
+    for f in found:
+        for ln in f.lines:  # the ends are on the file, near the diagram
+            x0, y0, x1, y1 = f.bbox
+            for x, y in (ln.a, ln.b):
+                assert x0 - 30 <= x <= x1 + 30 and y0 - 30 <= y <= y1 + 30
+
+
+def test_cli_lines(tmp_path):
+    root = str(tmp_path)
+    assert main(["testcase", "add", "two", EXAMPLE, "--root", root, "--box", "150", "255", "219", "461",
+                 "--lines", "160,300 -> 200,300 heavy; 170,260 -> 170,280"]) == 0
+    lines = TestCaseStore(root).load("two").diagrams[0].lines
+    assert [ln.heavy for ln in lines] == [True, None]
+
+
+class _FakeGr:
+    """The few Gradio calls the handlers make, recorded."""
+
+    def update(self, **kw):
+        return kw
+
+    def Warning(self, msg):
+        self.warned = msg
+
+
+def test_tab_draws_and_edits_lines(tmp_path):
+    from drawing_identifier.ui_components import Components
+    from drawing_identifier.ui_testcases import CLICK_HEAVY, CLICK_THIN, _TestCaseActions
+
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(f"default_vlm: none\ntestcases:\n  root: {tmp_path / 'cases'}\n", encoding="utf-8")
+    act = _TestCaseActions(_FakeGr(), str(cfg), Components())
+    TestCaseStore(tmp_path / "cases").create("two", EXAMPLE)
+    act.on_mark("two", [150, 255, 219, 461], "", "", "", "", {})
+    out = act.on_click("two", [], {}, (160, 300), CLICK_HEAVY, None)
+    assert "Choose the diagram" in out[3]  # no diagram chosen in the list
+    pts, *_ = act.on_click("two", [], {}, (160, 300), CLICK_HEAVY, "D1")
+    pts, box, page, msg, lines = act.on_click("two", pts, {}, (205, 302), CLICK_HEAVY, "D1")
+    assert pts == [] and box is None and lines == "160,300 -> 205,302 heavy" and "heavy line 1" in msg
+    pts, *_ = act.on_click("two", [], {}, (170, 260), CLICK_THIN, "D1")
+    lines = act.on_click("two", pts, {}, (170, 280), CLICK_THIN, "D1")[4]
+    assert lines.endswith("170,260 -> 170,280 thin")
+    assert act.on_pick_marked("two", "D1") == ("D1", "", "", lines)
+    page, msg = act.on_save("two", "D1", "", "man", "160,300 -> 205,302 heavy", {})
+    case = TestCaseStore(tmp_path / "cases").load("two")
+    assert case.diagrams[0].text == "man" and len(case.diagrams[0].lines) == 1 and "Saved **D1**" in msg
+    act.on_save("two", "D1", "", "", "not a line", {})
+    assert "line 1" in act.gr.warned
+
+
+def test_diagram_view_adds_a_diagram_to_a_case(tmp_path):
+    """From the Analyse tab's Diagrams view: the form starts with what the app found, and adding
+    creates the case from the analysed page; another page's case is refused."""
+    import cv2
+
+    from drawing_identifier.agents import Orchestrator
+    from drawing_identifier.config import load_config
+    from drawing_identifier.ui_diagram_case import DiagramToCase
+    from drawing_identifier.ui_diagram_view import Shown
+
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(f"default_vlm: none\ntestcases:\n  root: {tmp_path / 'cases'}\n", encoding="utf-8")
+    res = Orchestrator(load_config(str(cfg))).analyze(EXAMPLE)
+    shown = Shown(res.context.image, res.graph, EXAMPLE)
+    gr = _FakeGr()
+    form = DiagramToCase(gr, str(cfg))
+    names, label, words, egif, lines, msg = form.prefill(shown, 0)
+    d = res.graph.diagrams[0]
+    assert label == d["id"] and lines.count("->") == len(d.get("connection_ids", [])) and label in msg
+    cases, msg = form.on_add(shown, {"diagram": 0}, "my page", "", "man disgraced", "", "160,300 -> 205,302 heavy")
+    assert cases["value"] == "my-page" and "Created the test case **my-page**" in msg
+    case = TestCaseStore(tmp_path / "cases").load("my-page")
+    assert case.diagrams[0].label == d["id"] and case.diagrams[0].text == "man disgraced" and len(case.diagrams[0].lines) == 1
+    _, msg = form.on_add(shown, {"diagram": 0}, "my-page", "", "man", "", "")  # the same diagram again: replaced
+    assert "Added to **my-page**" in msg and len(TestCaseStore(tmp_path / "cases").load("my-page").diagrams) == 1
+    other = tmp_path / "other.png"
+    cv2.imwrite(str(other), cv2.imread(EXAMPLE)[:300])
+    TestCaseStore(tmp_path / "cases").create("other", other)
+    form.on_add(shown, {"diagram": 0}, "other", "", "", "", "")
+    assert "another page" in gr.warned
+    form.on_add(shown, None, "x", "", "", "", "")
+    assert "pick a diagram" in gr.warned
 
 
 @pytest.mark.parametrize("name", TestCaseStore("testcases").names())

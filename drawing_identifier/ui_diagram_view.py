@@ -29,10 +29,12 @@ NOTHING_HERE = "Nothing here: click on a shape, a line or a text, or pick it in 
 
 @dataclass
 class Shown:
-    """The analysis on screen: the working page (BGR, the graph's coordinates) and its graph."""
+    """The analysis on screen: the working page (BGR, the graph's coordinates), its graph, and the
+    analysed file (to make a test case of a diagram; ``None`` when unknown)."""
 
     image: np.ndarray
     graph: DiagramGraph
+    page_path: str | None = None
 
 
 class DiagramSegments:
@@ -83,12 +85,12 @@ class DiagramSegments:
         return handler
 
     # ------------------------------------------------------------ handlers
-    def after_analysis(self, image: np.ndarray | None, g: DiagramGraph | None) -> tuple:
+    def after_analysis(self, image: np.ndarray | None, g: DiagramGraph | None, page_path: str | None = None) -> tuple:
         """The diagram view after an analysis (``ANALYSIS_OUTPUTS`` order): the first diagram with
         its segments, nothing picked, the Detections tab's extras hidden."""
         gr = self.gr
         hidden = gr.update(visible=False)
-        shown = None if image is None or g is None else Shown(image, g)
+        shown = None if image is None or g is None else Shown(image, g, page_path)
         if shown is None or not g.diagrams:
             return None, gr.update(choices=[], value=None, label="Segments of this diagram"), "", "", hidden, hidden, shown, None
         pick = {"diagram": 0, "segment": None}
