@@ -311,7 +311,7 @@ Example: on `examples/images/two_diagrams_rotated.png`, a low-resolution page tu
 The last step of the analysis, `diagram_check`, asks every VLM in use to check each diagram, then compares all the readings of that diagram. For each diagram, largest first (at most `diagram_check.max_diagrams`, 12):
 
 1. The VLM is shown one picture with two halves: the diagram as drawn, and the same diagram with what the pipeline found drawn and labelled (S1, C2, T3…). It is also told the pipeline's reading in words: the shapes and what they hold, the lines and their ends, the words read, and the EGIF.
-2. It answers with a verdict on that reading (correct, partly, wrong), the number of cuts it sees, the words it reads, what is missing or wrong, words misread, its own EGIF of the diagram and one sentence on its meaning.
+2. It first describes everything it can see in that one diagram: the kind of diagram and a list of observations (every shape, every line and where its ends go, every word and where it sits, crossings-out), one short sentence each. Then it gives a verdict on that reading (correct, partly, wrong), the number of cuts it sees, the words it reads, what is missing or wrong, words misread, its own EGIF of the diagram and one sentence on its meaning.
 3. The readings are compared, using the same vote as the database (`consensus:` settings):
    - `pipeline`: the agents' detections, read as an existential graph;
    - `vlm:<model>`: what each VLM drew when it read the diagram's crop (`vlm_analyst`);
@@ -322,8 +322,8 @@ The last step of the analysis, `diagram_check`, asks every VLM in use to check e
 With `default_vlm: auto` every available VLM checks (`diagram_check.compare: all`); `local` skips the paid cloud models and `none` asks one model only. Each diagram costs one call per VLM, so on a slow local model lower `max_diagrams` or switch the step off in the Workflow or Agents tab. Without any VLM the step is skipped.
 
 **Where to see it:**
-- **Diagrams tab:** under the picked diagram, "VLM check of D1": the agreed reading, a table with one row per reading (EGIF, cuts, words, verdict, and whether it backs the agreed reading), where the VLMs disagree with the pipeline, and what each VLM says the diagram means. The previews' captions say whether the readings agree.
-- **Steps notebook:** the `diagram_check` cell lists the VLMs that checked and, per diagram, the verdicts and the agreement.
+- **Diagrams tab:** under the picked diagram, "VLM check of D1": the agreed reading, then "What <model> sees" as bullet points for each VLM, the differences, and (folded) a table with one row per reading (EGIF, cuts, words, verdict, and whether it backs the agreed reading), where the VLMs disagree with the pipeline, and what each VLM says the diagram means. The previews' captions say whether the readings agree.
+- **Steps notebook:** the `diagrams`, `vlm_analyst` and `diagram_check` cells show a gallery: one card per diagram, its own cut-out picture with bullet points under it. `diagrams` lists what the agents found (each shape and what it holds, each line and its ends, the words outside, EGIF and logic); `vlm_analyst` lists what each VLM drew when it read that crop; `diagram_check` lists, per VLM, the kind, every observation, cuts, words, EGIF, meaning and verdict, then all readings compared.
 - **JSON:** `diagrams[i].check`. **Database:** each check is saved as a `vlm-check:<model>` interpretation of the diagram, so the diagram's consensus there includes it.
 
 The check does not change the detections: it reports. To act on it, correct the diagram in the Database tab (a person's reading always wins) or mark it as a test case.

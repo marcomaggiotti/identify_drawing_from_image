@@ -143,10 +143,13 @@ class Agent:
         """Record the page after this step for the notebook view (never breaks the analysis)."""
         from ..export.steps import snapshot
 
-        img = None
+        from ..export.diagram_cards import cards_for
+
+        img, cards = None, []
         if not rep.skipped:
             try:
                 img = snapshot(self.name, ctx)
+                cards = cards_for(self.name, ctx)  # one card per diagram: its own picture and bullet points
             except Exception:
                 log.debug("no snapshot for %s", self.name, exc_info=True)
         data = {k: v for k, v in rep.data.items() if k in ("egif", "fol")}
@@ -154,7 +157,7 @@ class Agent:
 
         cell = {
             "agent": self.name, "summary": rep.summary, "points": step_points(self.name, ctx, rep),  # what the step did, as bullets
-            "seconds": rep.seconds, "skipped": rep.skipped, "data": data, "image": img,
+            "seconds": rep.seconds, "skipped": rep.skipped, "data": data, "image": img, "cards": cards,
         }
         ctx.snapshots.append(cell)
         progress.emit("step_done", cell=cell)  # the UI's live notebook shows the cell right away

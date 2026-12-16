@@ -111,17 +111,6 @@ def _separate(ctx) -> np.ndarray | None:
     return _side_by_side(left, right)
 
 
-def _diagrams(ctx) -> np.ndarray | None:
-    """Faded page with each diagram's crop box."""
-    out = cv2.addWeighted(_bgr(ctx.image), 0.55, np.full_like(_bgr(ctx.image), 255), 0.45, 0)
-    t = max(2, max(out.shape[:2]) // 500)
-    for d in ctx.graph.diagrams:
-        x0, y0, x1, y1 = d["bbox"]
-        cv2.rectangle(out, (x0, y0), (x1, y1), (40, 40, 220), t)
-        cv2.putText(out, d["id"], (x0 + 4, y0 + 22 * t), cv2.FONT_HERSHEY_SIMPLEX, 0.6 * t, (40, 40, 220), t, cv2.LINE_AA)
-    return out
-
-
 def _text_blocks(ctx) -> np.ndarray | None:
     """Picture of the text-only step: the prose cut out onto blank paper with its blocks framed, or None before
     that step ran."""
@@ -140,12 +129,19 @@ def _overlay(ctx) -> np.ndarray | None:
     return render_overlay(ctx.image, ctx.graph)
 
 
+def _no_picture(ctx) -> None:
+    """Steps whose cell shows a gallery of diagram cards instead of the whole page (see diagram_cards.py)."""
+    return None
+
+
 PICTURES: dict[str, Callable[[Any], np.ndarray | None]] = {
     "preprocess": _preprocess,
     "triage": _triage,
     "separate": _separate,
     "text_blocks": _text_blocks,
-    "diagrams": _diagrams,
+    "diagrams": _no_picture,  # each diagram as its own picture, in the cell's gallery
+    "vlm_analyst": _no_picture,
+    "diagram_check": _no_picture,
 }
 
 
@@ -205,6 +201,36 @@ def _note_cell(note: str) -> str:
     )
 
 
+def _cards(cell: dict) -> str:
+    """The cell's gallery: one card per diagram, its own picture (click to zoom) and bullet points."""
+    cards = cell.get("cards") or []
+    if not cards:
+        return ""
+    out = []
+    for card in cards:
+        img = card.get("image")
+        pic = (
+            f'<img class="dz-zoom" src="{_jpeg_uri(img)}" title="Click to zoom" '
+            'style="width:100%;height:auto;max-height:260px;object-fit:contain;background:#fff;border:1px solid #ddd;'
+            'border-radius:4px;cursor:zoom-in">'
+            if img is not None else ""
+        )
+        body = []
+        for sec in card.get("sections", []):
+            title = f'<div style="font-weight:600;margin-top:6px">{html.escape(sec["title"])}</div>' if sec.get("title") else ""
+            items = "".join(f"<li>{html.escape(p)}</li>" for p in sec.get("points", []))
+            body.append(f'{title}<ul style="margin:2px 0 0 0;padding-left:18px;line-height:1.4">{items}</ul>')
+        out.append(
+            '<div style="border:1px solid #ddd;border-radius:6px;padding:8px;background:rgba(127,127,127,0.04);font-size:0.9em">'
+            f'<div style="font-family:monospace;font-weight:700;margin-bottom:4px">{html.escape(card.get("title", ""))}</div>'
+            f'{pic}{"".join(body)}</div>'
+        )
+    return (
+        '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;margin-top:8px">'
+        f'{"".join(out)}</div>'
+    )
+
+
 def _points(cell: dict) -> str:
     """What the step did, as a bullet list under its summary (see :mod:`.step_notes`)."""
     points = cell.get("points") or []
@@ -242,7 +268,7 @@ def steps_html(
             f'<div style="flex:1;border-left:3px solid {"#bbb" if skipped else "#1f6feb"};padding:4px 10px;background:rgba(127,127,127,0.06)">'
             f'<div style="font-family:monospace"><b>{html.escape(c["agent"])}</b>'
             f' <span style="color:#888">· {c.get("seconds", 0):.2f}s</span></div>'
-            f'<div style="margin-top:2px">{html.escape(c.get("summary", ""))}</div>{_points(c)}{_detail(c)}{pic}</div></div>'
+            f'<div style="margin-top:2px">{html.escape(c.get("summary", ""))}</div>{_points(c)}{_detail(c)}{pic}{_cards(c)}</div></div>'
         )
     if running:
         cells.append(_running_cell(running if isinstance(running, str) else None, detail))
