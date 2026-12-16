@@ -2,6 +2,7 @@
 
     drawid testcase add peirce-p12 page.jpg --box 120 80 640 410 --box 150 500 700 900
     drawid testcase add peirce-p12 --box 90 1000 600 1300 --label D3 --egif "~[ (man x) ]"
+    drawid testcase add peirce-p12 --box 90 80 400 200 --text "man disgraced" --lines "95,140 -> 180,140 heavy" --ovals "170,110 -> 390,170"
     drawid testcase list
     drawid testcase run                       # every case; exit code 1 when one fails
     drawid testcase run peirce-p12 --json results.json --no-vlm
@@ -23,13 +24,18 @@ def _store(args):
 
 
 def cmd_add(args) -> int:
-    """Create a case from an image (when given) and mark the ``--box`` diagrams on it."""
+    """Create a case from an image (when given) and mark the ``--box`` diagrams on it, each with its
+    expected EGIF, words, lines and ovals (``--lines`` / ``--ovals``: rows separated by ``;``)."""
+    from ..testcases import parse_lines, parse_ovals
+
     _, store = _store(args)
     if args.image:
         store.create(args.name, args.image, notes=args.notes or "")
-    labels, egifs, texts = args.label or [], args.egif or [], args.text or []
+    labels, egifs, texts, lines, ovals = args.label or [], args.egif or [], args.text or [], args.lines or [], args.ovals or []
     for i, box in enumerate(args.box or []):
-        store.add_diagram(args.name, box, _nth(labels, i), _nth(egifs, i), _nth(texts, i))
+        expected = parse_lines(_nth(lines, i).replace(";", "\n"))
+        cuts = parse_ovals(_nth(ovals, i).replace(";", "\n"))
+        store.add_diagram(args.name, box, _nth(labels, i), _nth(egifs, i), _nth(texts, i), expected, cuts)
     case = store.load(args.name)
     print(f"{case.name}: {len(case.diagrams)} diagram(s) marked on {case.image} ({case.width}x{case.height})")
     return 0
@@ -104,6 +110,8 @@ def _add_add(actions) -> None:
     a.add_argument("--label", action="append", help="label of the n-th --box (default D1, D2...)")
     a.add_argument("--egif", action="append", help="expected EGIF of the n-th --box")
     a.add_argument("--text", action="append", help="expected words of the n-th --box")
+    a.add_argument("--lines", action="append", help="expected lines of the n-th --box: 'x0,y0 -> x1,y1 heavy; ...' (heavy/thin optional)")
+    a.add_argument("--ovals", action="append", help="expected ovals of the n-th --box: 'x0,y0 -> x1,y1; ...' (the box round each oval)")
     a.add_argument("--notes")
     a.add_argument("--config")
     _root(a)

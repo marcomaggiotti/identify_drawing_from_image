@@ -216,6 +216,11 @@ class TestCasesConfig(BaseModel):
     similar_iou: float = 0.2  # below found_iou but at least this: the right place, wrong extent
     min_score: float = 0.8  # a case passes with a score of at least this (1 = every diagram found, nothing extra)
     # ... and with no marked diagram missed or merged into another one
+    line_tolerance: float = 0.15  # an app line is the expected one when both ends are this close (share of the diagram's longer side)
+    min_line_score: float = 0.75  # where the person drew the lines: their F1 must be at least this
+    min_text_similarity: float = 0.7  # where the person wrote the words: 1 - character error rate must be at least this
+    oval_iou: float = 0.5  # a closed shape of the app is the expected oval when their boxes overlap this much
+    min_oval_score: float = 0.75  # where the person drew the ovals: their F1 must be at least this
 
 
 class AppConfig(BaseModel):

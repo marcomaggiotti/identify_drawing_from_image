@@ -49,34 +49,37 @@ def build_app(config_path: str | None = None):
                 with gr.Column(scale=1):
                     controls = _analyse_controls(gr, base_cfg)
                 with gr.Column(scale=2):
-                    views = _result_views(gr)
+                    views = _result_views(gr, config_path)
         build_benchmark_tab(gr, config_path)
         workflow = build_workflow_tab(gr)
         build_agents_tab(gr, config_path, workflow, dict(zip(AGENT_SLOTS, controls.agent_dd)))
         build_database_tab(gr, config_path)
         build_testcases_tab(gr, config_path, workflow)
-        _connect_analysis(gr, config_path, controls, views, workflow)
+        analysed = _connect_analysis(gr, config_path, controls, views, workflow)
         DiagramSegments(gr, views).connect()
+        views.to_case.connect(views, analysed)
     return app
 
 
-def _connect_analysis(gr, config_path: str | None, controls, views, workflow) -> None:
+def _connect_analysis(gr, config_path: str | None, controls, views, workflow):
     """Wire Analyse and Stop. While an analysis runs, Analyse is disabled (one run per tab at a time)
     and Stop enabled; the analysis fills the Steps notebook as it goes (a generator handler), and
-    the buttons are put back however it ends."""
+    the buttons are put back however it ends. Returns the last event of the chain, so more can
+    follow an analysis (the Diagrams view's test-case form)."""
 
     def buttons(running: bool):
         """Analyse / Stop as they should be while running or idle."""
         return lambda: (gr.update(interactive=not running), gr.update(interactive=running))
 
     pair = [controls.go, controls.stop]
-    controls.go.click(buttons(True), None, pair, queue=False).then(
+    done = controls.go.click(buttons(True), None, pair, queue=False).then(
         _analysis_handler(gr, config_path),
         [*controls.settings(), workflow, *controls.agent_dd],
         [*views.outputs(), views.tabs],
         show_progress_on=[views.overlay, views.text_img],
     ).then(buttons(False), None, pair, queue=False)
     controls.stop.click(_stop_handler(gr), None, None, queue=False)
+    return done
 
 
 def _stop_handler(gr):
@@ -167,13 +170,15 @@ class _ResultViews(Components):
         return self.pick(*self.OUTPUTS)
 
 
-def _result_views(gr) -> _ResultViews:
+def _result_views(gr, config_path: str | None = None) -> _ResultViews:
     """Lay out the result tabs (detections, text only, diagrams, drawings only, steps) and panels."""
     from .export.steps import ZOOM_JS as STEPS_ZOOM_JS
     from .export.steps import steps_html
+    from .ui_diagram_case import DiagramToCase
     from .ui_vlm import DIAGRAMS_HINT
 
     v = _ResultViews()
+    v.to_case = DiagramToCase(gr, config_path)
     with gr.Tabs() as v.tabs:  # named, so a click on a diagram's segment can open the Detections tab
         with gr.Tab("Detections", id="detections"):
             v.overlay = gr.Image(label="Detections (all agents, fused)")
@@ -196,6 +201,7 @@ def _result_views(gr) -> _ResultViews:
                     elem_id="diagram-view",
                 )
                 v.segments = gr.Radio([], label="Segments of this diagram", scale=1)
+            v.to_case.layout(v)  # the picked diagram into a test case, with its expected words and lines
             v.check_md = gr.Markdown("")  # how every VLM checked the picked diagram, readings compared
             v.diagrams_md = gr.Markdown(DIAGRAMS_HINT)
         with gr.Tab("Drawings only", id="drawings_only"):
@@ -302,7 +308,7 @@ def _analysis_handler(gr, config_path: str | None):
             raise live.error
         res = live.result
         md = (_save_to_database(cfg, res, choices.image) if choices.save_db else "") + _analysis_markdown(res)
-        yield (*_views_of(gr, res, md, bool(choices.crop_diagrams)), gr.skip())
+        yield (*_views_of(gr, res, md, bool(choices.crop_diagrams), choices.image), gr.skip())
 
     run.__annotations__["request"] = gr.Request  # Gradio passes the request: its session hash names the tab for Stop
     return run
@@ -395,8 +401,9 @@ def _analysis_markdown(res) -> str:
     return md + "\n\n**Agent trace**\n\n" + "\n".join(f"{e.step}. `{e.agent}` ({e.seconds:.1f}s): {e.message}" for e in res.graph.trace)
 
 
-def _views_of(gr, res, md: str, crop_diagrams: bool) -> tuple:
-    """The value of every result view (``_ResultViews.OUTPUTS`` order); numpy images flipped to RGB."""
+def _views_of(gr, res, md: str, crop_diagrams: bool, page_path: str | None = None) -> tuple:
+    """The value of every result view (``_ResultViews.OUTPUTS`` order); numpy images flipped to RGB.
+    ``page_path`` is the analysed file, kept so a diagram can be added to a test case."""
     from .export.formats import to_mermaid
     from .export.steps import steps_html
     from .ui_vlm import diagram_caption, diagrams_markdown, text_blocks_markdown, vlm_markdown, vlm_overlays
@@ -416,7 +423,7 @@ def _views_of(gr, res, md: str, crop_diagrams: bool) -> tuple:
         steps_html(res.context.snapshots or [], "The page after every step"),
         [(img[:, :, ::-1], diagram_caption(d)) for d, img in res.diagram_crops()],
         diagrams_markdown(res.graph, crop_diagrams),
-        *DiagramSegments(gr).after_analysis(res.context.image, res.graph),
+        *DiagramSegments(gr).after_analysis(res.context.image, res.graph, page_path if isinstance(page_path, str) else None),
     )
 
 
