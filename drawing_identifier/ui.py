@@ -345,7 +345,7 @@ def _analysis_handler(gr, config_path: str | None):
         with _registered(request, live):
             yield _live_views(gr, live, open_steps=True)  # show the notebook from the first step
             for _ in live.changes():
-                yield _live_views(gr, live)
+                yield _live_views(gr, live, page_path=choices.image)
         if not live.done or live.stopped:  # Stop pressed: show what is done, do not wait for the running call
             yield _stopped_views(gr, live)
             return
@@ -378,15 +378,40 @@ def _start_analysis(cfg, image, progress):
     return LiveRun(ProgressTracker(progress, "Analysing")).start(lambda: Orchestrator(cfg).analyze(bgr, source=source))
 
 
-def _live_views(gr, live, open_steps: bool = False) -> tuple:
-    """While the analysis runs: the notebook so far (with the running step) and nothing else changed.
+def _live_views(gr, live, open_steps: bool = False, page_path: str | None = None) -> tuple:
+    """While the analysis runs: the notebook so far (with the running step) and, as soon as the
+    diagrams are found (and whenever they change), the Diagrams tab: the gallery, the list and the
+    first diagram with its segments. Nothing else changes until the end.
     ``open_steps`` also brings the Steps tab to the front, at the start of the run."""
     from .export.steps import steps_html
 
     cells, running, detail = live.snapshot()
-    skip = [gr.skip()] * len(_ResultViews.OUTPUTS)
-    skip[_ResultViews.OUTPUTS.index("steps")] = steps_html(cells, "The page after every step (running…)", running=running or True, detail=detail)
-    return (*skip, gr.Tabs(selected="steps") if open_steps else gr.skip())
+    out = [gr.skip()] * len(_ResultViews.OUTPUTS)
+    out[_ResultViews.OUTPUTS.index("steps")] = steps_html(cells, "The page after every step (running…)", running=running or True, detail=detail)
+    found = live.diagrams_to_show()
+    if found is not None:
+        for name, value in zip(_DIAGRAM_VIEWS, _diagram_views(gr, *found, page_path)):
+            out[_ResultViews.OUTPUTS.index(name)] = value
+        if not any(d.get("check") for d in found[1].diagrams):  # not "no VLM": the check has not run yet
+            out[_ResultViews.OUTPUTS.index("check_md")] = CHECK_PENDING
+    return (*out, gr.Tabs(selected="steps") if open_steps else gr.skip())
+
+
+CHECK_PENDING = "*The VLMs check each diagram near the end of the analysis: their readings appear here when it is done.*"
+
+# the views of the Diagrams tab, filled while the analysis runs as soon as the diagrams are found
+_DIAGRAM_VIEWS = ("diagrams_gal", "diagrams_md", *DiagramSegments.ANALYSIS_OUTPUTS)
+
+
+def _diagram_views(gr, image, graph, page_path: str | None = None) -> tuple:
+    """The Diagrams tab's views (``_DIAGRAM_VIEWS`` order) for a working image and its graph: each
+    diagram cropped with its caption, the list under them, and the first diagram with its segments."""
+    from .ui_vlm import diagram_caption, diagrams_markdown
+    from .vision.diagrams import crop
+
+    gallery = [(crop(image, d)[:, :, ::-1], diagram_caption(d)) for d in graph.diagrams]
+    path = page_path if isinstance(page_path, str) else None
+    return (gallery, diagrams_markdown(graph, True), *DiagramSegments(gr).after_analysis(image, graph, path))
 
 
 def _stopped_views(gr, live) -> tuple:

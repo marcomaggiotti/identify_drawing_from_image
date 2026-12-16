@@ -115,3 +115,22 @@ def test_stop_in_the_ui_keeps_the_steps_done(tmp_path, simple_drawing):
     assert "Stopped by you" in steps and "[*]" not in steps
     with pytest.raises(StopIteration):
         next(run)
+
+
+def test_the_diagrams_tab_fills_in_as_soon_as_the_diagrams_are_found(tmp_path):
+    """While the analysis runs, the Diagrams tab gets the gallery once the diagrams step is done,
+    before the end, and only again when the diagrams change."""
+    gr = pytest.importorskip("gradio")
+    from drawing_identifier.ui import _ResultViews, _analysis_handler
+
+    outs = list(_analysis_handler(gr, None)(None, *_handler_values("examples/images/two_diagrams_rotated.png"), progress=lambda *a, **k: None))
+    gal, steps = _ResultViews.OUTPUTS.index("diagrams_gal"), _ResultViews.OUTPUTS.index("steps")
+    live = outs[:-1]
+    filled = [i for i, o in enumerate(live) if isinstance(o[gal], list)]
+    assert filled, "the gallery was only filled at the end"
+    first = live[filled[0]]
+    assert len(first[gal]) >= 1 and "diagrams</b>" in first[steps]  # right after the diagrams step's cell
+    assert "In&nbsp;[*]:" in first[steps]  # the analysis is still running
+    assert first[_ResultViews.OUTPUTS.index("shown")] is not None  # the diagram view can be used at once
+    assert "near the end of the analysis" in first[_ResultViews.OUTPUTS.index("check_md")]  # not "no VLM"
+    assert len(filled) < len(live)  # unchanged diagrams are not sent again at every step

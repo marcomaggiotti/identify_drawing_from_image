@@ -44,6 +44,10 @@ class LiveRun:
         self.stop_event = threading.Event()  # set by the Stop button
         self._changed = threading.Event()  # a cell or the running step changed, or the run ended
         self._lock = threading.Lock()
+        # the diagrams found so far, for the Diagrams tab while the analysis runs: (working image,
+        # a copy of the graph, a signature that changes when the diagrams or their readings do)
+        self.diagrams: tuple[Any, Any, tuple] | None = None
+        self.diagrams_shown: tuple | None = None  # the signature last sent to the Diagrams tab
 
     # ------------------------------------------------------------ the analysis side (background thread)
     def __call__(self, event: str, **data: Any) -> None:
@@ -52,6 +56,7 @@ class LiveRun:
             if event == "step_done":
                 self.cells.append(data["cell"])
                 self.running, self.detail = None, None
+                self._note_diagrams(data.get("context"))
             elif event == "agent_start":
                 self.running, self.detail = data.get("agent"), None
             elif event == "detail":
@@ -60,6 +65,31 @@ class LiveRun:
             self._changed.set()
         if self.tracker is not None:
             self.tracker(event, **data)
+
+    def _note_diagrams(self, ctx: Any) -> None:
+        """After a step: keep the diagrams found so far when they changed (new boxes, or what they
+        hold or say). Runs on the analysis thread, between two steps, so the graph is copied while
+        nothing changes it; the handler then shows the copy without racing the next step."""
+        g = getattr(ctx, "graph", None)
+        if g is None or not g.diagrams:
+            return
+        texts = {t.id: t.text for t in g.texts}
+        sig = tuple(
+            (str(d.get("id")), tuple(d.get("bbox", ())), tuple(d.get("shape_ids", ())), tuple(d.get("connection_ids", ())),
+             tuple(texts.get(i, "") for i in d.get("text_ids", ())), bool(d.get("check")))
+            for d in g.diagrams
+        )
+        if self.diagrams is None or self.diagrams[2] != sig:
+            self.diagrams = (ctx.image, g.model_copy(deep=True), sig)
+
+    def diagrams_to_show(self) -> tuple[Any, Any] | None:
+        """The diagrams found so far (working image, graph) when they changed since last asked,
+        else None, so the Diagrams tab is only redrawn (and its picked diagram reset) on a change."""
+        with self._lock:
+            if self.diagrams is None or self.diagrams[2] == self.diagrams_shown:
+                return None
+            self.diagrams_shown = self.diagrams[2]
+            return self.diagrams[0], self.diagrams[1]
 
     def start(self, analysis: Callable[[], Any]) -> "LiveRun":
         """Run ``analysis()`` on a daemon thread. The thread gets a copy of the caller's context variables

@@ -160,7 +160,8 @@ class Agent:
             "seconds": rep.seconds, "skipped": rep.skipped, "data": data, "image": img, "cards": cards,
         }
         ctx.snapshots.append(cell)
-        progress.emit("step_done", cell=cell)  # the UI's live notebook shows the cell right away
+        # the UI's live notebook shows the cell right away (and its Diagrams tab the diagrams found so far)
+        progress.emit("step_done", cell=cell, context=ctx)
 
     def run(self, ctx: AnalysisContext, **params: Any) -> AgentReport:  # pragma: no cover - abstract
         raise NotImplementedError
