@@ -206,3 +206,5 @@ testcases:
   line_tolerance: 0.15     # an app line counts when both ends are this close (share of the diagram's longer side)
   min_line_score: 0.75     # where you drew the lines of a diagram
   min_text_similarity: 0.7 # where you wrote the words of a diagram
+  oval_iou: 0.5            # an app shape counts as your oval when their boxes overlap this much
+  min_oval_score: 0.75     # where you drew the ovals of a diagram

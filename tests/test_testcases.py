@@ -7,8 +7,9 @@ import pytest
 
 from drawing_identifier.cli import main
 from drawing_identifier.testcases import (
-    ExpectedDiagram, ExpectedLine, FoundDiagram, FoundLine, TestCase, TestCaseStore, clip_box, compare, found_diagrams, lines_text,
-    parse_lines, result_markdown, run_case, safe_name,
+    ExpectedDiagram, ExpectedLine, ExpectedOval, FoundDiagram, FoundLine, FoundShape, TestCase, TestCaseStore, clip_box, compare,
+    draw_case, focus_view, found_diagrams, lines_text, ovals_text, parse_lines, parse_ovals, result_markdown, run_case, safe_name,
+    view_to_file,
 )
 from drawing_identifier.config import TestCasesConfig as CasesConfig
 
@@ -153,13 +154,13 @@ def test_tab_handlers(tmp_path):
     gr = FakeGr()
     act = _TestCaseActions(gr, str(cfg), Components())
     TestCaseStore(tmp_path / "cases").create("two", EXAMPLE)
-    pts, box, page, msg, _ = act.on_click("two", [], {}, (219, 461))
+    pts, box, page, msg, *_ = act.on_click("two", [], {}, (219, 461))
     assert pts and box is None and page.shape == (703, 563, 3)
-    pts, box, page, msg, _ = act.on_click("two", pts, {}, (150, 255))
+    pts, box, page, msg, *_ = act.on_click("two", pts, {}, (150, 255))
     assert pts == [] and box == [150, 255, 219, 461]
-    out = act.on_mark("two", box, "", "", "man", "", {})
-    assert out[3]["value"] == "D1" and "Marked **D1**" in out[4] and out[7] == "man"
-    act.on_mark("two", None, "", "", "", "", {})
+    out = act.on_mark("two", box, "", "", "man", "", "", {}, False)
+    assert out[4]["value"] == "D1" and "Marked **D1**" in out[5] and out[8] == "man"
+    act.on_mark("two", None, "", "", "", "", "", {})
     assert "Select a diagram first" in gr.warned
     page, md, results = act.on_run("two", None, True, {})
     assert "1 found" in md and "1 extra" in md and results["two"]["diagrams"][0]["status"] == "found"
@@ -199,6 +200,40 @@ def test_lines_are_compared_roughly():
     found = [FoundLine(id="C1", a=[30, 110], b=[80, 90], heavy=False), FoundLine(id="C2", a=[104, 10], b=[96, 170])]
     d = compare(case, [FoundDiagram(id="A", bbox=[0, 0, 200, 200], lines=found)]).diagrams[0]
     assert d.lines_matched == 2 and d.lines_wrong_weight == 1 and d.line_score == pytest.approx(0.75)
+
+
+def test_ovals_are_compared_with_a_margin():
+    outer = ExpectedOval(bbox=[10, 10, 190, 190])
+    inner = ExpectedOval(bbox=[60, 60, 140, 140])
+    case = TestCase(name="t", image="image.png", width=1000, height=1000,
+                    diagrams=[ExpectedDiagram(label="D1", bbox=[0, 0, 200, 200], ovals=[outer, inner])])
+    shapes = [FoundShape(id="S1", bbox=[18, 4, 185, 180], type="ellipse"),  # the outer one, drawn a bit off: still it
+              FoundShape(id="S2", bbox=[150, 150, 198, 198], type="rectangle")]  # somewhere else
+    r = compare(case, [FoundDiagram(id="A", bbox=[0, 0, 200, 200], shapes=shapes)])
+    d = r.diagrams[0]
+    assert (d.ovals_expected, d.ovals_matched, d.ovals_found, d.ovals_missing) == (2, 1, 2, [2])
+    assert d.oval_score == pytest.approx(0.5) and not r.passed and "ovals 1/2 found" in " ".join(r.reasons)
+    assert "missing oval 2" in result_markdown(r)
+    shapes[1] = FoundShape(id="S2", bbox=[66, 52, 150, 135], type="region")  # any closed shape counts as a cut
+    assert compare(case, [FoundDiagram(id="A", bbox=[0, 0, 200, 200], shapes=shapes)]).passed
+    assert parse_ovals(ovals_text([outer, inner])) == [outer, inner]
+    assert parse_ovals("190,10 -> 10,190")[0].bbox == [10, 10, 190, 190]  # corners in any order
+
+
+def test_drawing_a_case_zoomed_on_a_diagram():
+    import numpy as np
+
+    case = TestCase(name="t", image="i.png", width=400, height=300, diagrams=[
+        ExpectedDiagram(label="D1", bbox=[100, 100, 160, 140], lines=[ExpectedLine(a=[105, 120], b=[130, 120], heavy=True)],
+                        ovals=[ExpectedOval(bbox=[125, 105, 158, 138])])])
+    page = np.full((300, 400, 3), 255, np.uint8)
+    whole = draw_case(page, case)
+    assert whole.shape == page.shape and (whole[:, :, 1] > 150).any()
+    view = focus_view(case, "D1")
+    zoomed = draw_case(page, case, view=view)
+    assert zoomed.shape[1] == pytest.approx(view["w"] * view["k"], abs=2) and view["k"] > 3
+    assert view_to_file(view, *[(120 - view["x"]) * view["k"], (130 - view["y"]) * view["k"]]) == (120, 130)
+    assert focus_view(case, "nothing")["k"] == 1
 
 
 def test_words_below_the_threshold_fail_the_case():
@@ -244,6 +279,8 @@ def test_cli_lines(tmp_path):
                  "--lines", "160,300 -> 200,300 heavy; 170,260 -> 170,280"]) == 0
     lines = TestCaseStore(root).load("two").diagrams[0].lines
     assert [ln.heavy for ln in lines] == [True, None]
+    assert main(["testcase", "add", "two", "--root", root, "--box", "231", "266", "294", "473", "--ovals", "240,280 -> 290,320; 235,300 -> 292,470"]) == 0
+    assert len(TestCaseStore(root).load("two").diagrams[1].ovals) == 2
 
 
 class _FakeGr:
@@ -258,26 +295,40 @@ class _FakeGr:
 
 def test_tab_draws_and_edits_lines(tmp_path):
     from drawing_identifier.ui_components import Components
-    from drawing_identifier.ui_testcases import CLICK_HEAVY, CLICK_THIN, _TestCaseActions
+    from drawing_identifier.ui_testcases import CLICK_HEAVY, CLICK_OVAL, CLICK_THIN, _TestCaseActions
 
     cfg = tmp_path / "c.yaml"
     cfg.write_text(f"default_vlm: none\ntestcases:\n  root: {tmp_path / 'cases'}\n", encoding="utf-8")
     act = _TestCaseActions(_FakeGr(), str(cfg), Components())
     TestCaseStore(tmp_path / "cases").create("two", EXAMPLE)
-    act.on_mark("two", [150, 255, 219, 461], "", "", "", "", {})
-    out = act.on_click("two", [], {}, (160, 300), CLICK_HEAVY, None)
+    out = act.on_mark("two", [150, 255, 219, 461], "", "", "", "", "", {}, True)
+    view = out[3]
+    assert view["k"] > 1 and view["x"] < 150 and view["y"] < 255  # zoomed on the new diagram, with room round it
+    assert abs(out[2].shape[1] - view["w"] * view["k"]) <= 1
+
+    def at(x, y):  # where a point of the file is on the zoomed picture
+        return ((x - view["x"]) * view["k"], (y - view["y"]) * view["k"])
+
+    out = act.on_click("two", [], {}, at(160, 300), CLICK_HEAVY, None, view)
     assert "Choose the diagram" in out[3]  # no diagram chosen in the list
-    pts, *_ = act.on_click("two", [], {}, (160, 300), CLICK_HEAVY, "D1")
-    pts, box, page, msg, lines = act.on_click("two", pts, {}, (205, 302), CLICK_HEAVY, "D1")
+    pts, *_ = act.on_click("two", [], {}, at(160, 300), CLICK_HEAVY, "D1", view)
+    assert pts == [[160, 300]]  # the click is mapped back onto the file
+    pts, box, page, msg, lines, _ = act.on_click("two", pts, {}, at(205, 302), CLICK_HEAVY, "D1", view)
     assert pts == [] and box is None and lines == "160,300 -> 205,302 heavy" and "heavy line 1" in msg
-    pts, *_ = act.on_click("two", [], {}, (170, 260), CLICK_THIN, "D1")
-    lines = act.on_click("two", pts, {}, (170, 280), CLICK_THIN, "D1")[4]
+    pts, *_ = act.on_click("two", [], {}, at(170, 260), CLICK_THIN, "D1", view)
+    lines = act.on_click("two", pts, {}, at(170, 280), CLICK_THIN, "D1", view)[4]
     assert lines.endswith("170,260 -> 170,280 thin")
-    assert act.on_pick_marked("two", "D1") == ("D1", "", "", lines)
-    page, msg = act.on_save("two", "D1", "", "man", "160,300 -> 205,302 heavy", {})
+    pts, *_ = act.on_click("two", [], {}, at(200, 400), CLICK_OVAL, "D1", view)
+    out = act.on_click("two", pts, {}, at(155, 330), CLICK_OVAL, "D1", view)
+    assert out[5] == "155,330 -> 200,400" and "oval O1" in out[3]
+    form = act.on_pick_marked("two", "D1", True, {})
+    assert form[:5] == ("D1", "", "", lines, "155,330 -> 200,400") and form[6]["k"] > 1
+    assert act.on_pick_marked("two", "D1", False, {})[6]["k"] == 1  # zoom off: the whole page
+    page, msg = act.on_save("two", "D1", "", "man", "160,300 -> 205,302 heavy", "150,320 -> 210,410", {}, view)
     case = TestCaseStore(tmp_path / "cases").load("two")
-    assert case.diagrams[0].text == "man" and len(case.diagrams[0].lines) == 1 and "Saved **D1**" in msg
-    act.on_save("two", "D1", "", "", "not a line", {})
+    d = case.diagrams[0]
+    assert d.text == "man" and len(d.lines) == 1 and d.ovals[0].bbox == [150, 320, 210, 410] and "1 oval(s)" in msg
+    act.on_save("two", "D1", "", "", "not a line", "", {})
     assert "line 1" in act.gr.warned
 
 
@@ -297,13 +348,15 @@ def test_diagram_view_adds_a_diagram_to_a_case(tmp_path):
     shown = Shown(res.context.image, res.graph, EXAMPLE)
     gr = _FakeGr()
     form = DiagramToCase(gr, str(cfg))
-    names, label, words, egif, lines, msg = form.prefill(shown, 0)
+    names, label, words, egif, lines, ovals, msg = form.prefill(shown, 0)
     d = res.graph.diagrams[0]
     assert label == d["id"] and lines.count("->") == len(d.get("connection_ids", [])) and label in msg
-    cases, msg = form.on_add(shown, {"diagram": 0}, "my page", "", "man disgraced", "", "160,300 -> 205,302 heavy")
+    assert ovals.count("->") == len(d.get("shape_ids", []))
+    cases, msg = form.on_add(shown, {"diagram": 0}, "my page", "", "man disgraced", "", "160,300 -> 205,302 heavy", ovals)
     assert cases["value"] == "my-page" and "Created the test case **my-page**" in msg
     case = TestCaseStore(tmp_path / "cases").load("my-page")
     assert case.diagrams[0].label == d["id"] and case.diagrams[0].text == "man disgraced" and len(case.diagrams[0].lines) == 1
+    assert len(case.diagrams[0].ovals) == len(d.get("shape_ids", []))
     _, msg = form.on_add(shown, {"diagram": 0}, "my-page", "", "man", "", "")  # the same diagram again: replaced
     assert "Added to **my-page**" in msg and len(TestCaseStore(tmp_path / "cases").load("my-page").diagrams) == 1
     other = tmp_path / "other.png"
