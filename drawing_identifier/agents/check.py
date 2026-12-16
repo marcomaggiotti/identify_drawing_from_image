@@ -46,7 +46,7 @@ ANSWERS_KEY = "diagram_checks"  # ctx.artifacts key of the VLMs' raw answers
 SAME_DIAGRAM_IOU = 0.5  # a diagram found again at the end is the checked one when the boxes overlap this much
 VERDICTS = ("correct", "partly", "wrong")
 SAME_WORD = 0.8  # two readings of a word are the same word (1 - normalised edit distance)
-CHECK_MAX_TOKENS = 1200
+CHECK_MAX_TOKENS = 1800  # the observations list makes the answer longer
 PANEL_MIN_SIDE = 360  # small crops are enlarged so the handwriting is legible to the VLM
 HEADER = 34  # pixels of the label strip above each half of the picture
 
@@ -213,6 +213,8 @@ def parse_check(data: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("the answer is not a JSON object")
     return {
+        "kind": str(data.get("kind") or "").strip()[:60],
+        "observations": _strings(data.get("observations")),
         "verdict": _verdict(data.get("verdict")),
         "cuts": _number(data.get("cuts")),
         "words": _strings(data.get("words")),

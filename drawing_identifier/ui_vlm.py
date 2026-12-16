@@ -204,14 +204,22 @@ def diagram_check_markdown(d: dict | None) -> str:
         out += ["", f"**Agreed reading:** `{c['value']}`"]
         if c.get("details", {}).get("fol"):
             out += ["", f"**Logic:** {c['details']['fol']}"]
-    out += ["", "| reading | EGIF | cuts | words | verdict | backs the agreed reading |", "|---|---|---|---|---|---|"]
-    out += [_check_row(r) for r in check.get("rows", [])]
+    from .export.diagram_cards import check_sections
+
+    for sec in check_sections(d)[:-1]:  # what each VLM sees in the diagram (the comparison is below)
+        out += ["", f"**What {sec['title']} sees**", *[f"- {_md(p)}" for p in sec["points"]]]
     if check["differences"]:
-        out += ["", "**Where the VLMs disagree with the pipeline**", *[f"- {x}" for x in check["differences"][:20]]]
-    comments = [f"- **{a['model']}**: {a['comment']}" for a in check["checks"] if a.get("comment")]
-    if comments:
-        out += ["", "<details><summary>What each VLM says the diagram means</summary>", "", *comments, "", "</details>"]
+        out += ["", "**Where the VLMs disagree with the pipeline**", *[f"- {_md(x)}" for x in check["differences"][:20]]]
+    out += ["", "<details><summary>Every reading side by side</summary>", ""]
+    out += ["| reading | EGIF | cuts | words | verdict | backs the agreed reading |", "|---|---|---|---|---|---|"]
+    out += [_check_row(r) for r in check.get("rows", [])]
+    out += ["", "</details>"]
     return "\n".join(out)
+
+
+def _md(s: str) -> str:
+    """A VLM's sentence safe in a Markdown list item (no markup taken from it)."""
+    return str(s).replace("*", "\\*").replace("_", "\\_").replace("<", "&lt;").replace("\n", " ")
 
 
 def _check_row(r: dict) -> str:

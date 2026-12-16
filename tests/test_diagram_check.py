@@ -42,7 +42,8 @@ class _Checker:
         if prompt.startswith(CHECK_PROMPT):
             assert "EGIF:" in prompt  # the pipeline's reading is given to check
             self.pictures.append(images[0].size)
-            return {"verdict": "partially correct", "cuts": "1", "words": ["man", "wounded"], "missing": [],
+            return {"kind": "existential graph", "observations": ["one oval holds 'wounded'", "a heavy line joins 'man' to the oval"],
+                    "verdict": "partially correct", "cuts": "1", "words": ["man", "wounded"], "missing": [],
                     "wrong": ["C9 is part of S1"], "misread": {"T1": "man"}, "egif": self.egif, "comment": "No man is wounded."}
         return {}
 
@@ -94,7 +95,13 @@ def test_every_vlm_checks_every_diagram_and_the_readings_are_compared(tmp_path):
     assert {"vlm-check:vlm-a", "vlm-check:vlm-b"} <= set(check["consensus"]["supporters"])
     assert any("C9 is part of S1" in x for x in check["differences"])
 
+    from drawing_identifier.export.diagram_cards import check_sections
+
+    sections = check_sections(checked[0])
+    assert [s["title"] for s in sections] == ["vlm-a", "vlm-b", "vlm-broken", "All readings compared"]
+    assert "kind: existential graph" in sections[0]["points"] and "a heavy line joins 'man' to the oval" in sections[0]["points"]
     md = diagram_check_markdown(checked[0])
+    assert "**What vlm-a sees**" in md and "- one oval holds 'wounded'" in md
     assert "| pipeline (the agents' detections) |" in md and "VLM check · vlm-a" in md and "🟡 partly" in md
     rep = next(r for r in res.context.reports if r.agent == "diagram_check")
     assert "verdicts: partly" in rep.summary

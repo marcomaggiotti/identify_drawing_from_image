@@ -47,10 +47,16 @@ def test_a_picture_after_every_step(tmp_path):
     snaps = res.context.snapshots
     first = [s["agent"] for s in snaps if s["agent"] in ("preprocess", "triage", "separate", "shapes")]
     assert first == ["preprocess", "triage", "separate", "shapes"]
-    assert all(s["image"] is not None for s in snaps if not s["skipped"])
+    gallery = ("diagrams", "vlm_analyst", "diagram_check")  # one card per diagram instead of the page
+    assert all(s["image"] is not None for s in snaps if not s["skipped"] and s["agent"] not in gallery)
+    cell = next(s for s in snaps if s["agent"] == "diagrams")
+    assert cell["image"] is None and len(cell["cards"]) == len(res.graph.diagrams) >= 1
+    card = cell["cards"][0]
+    assert card["image"].shape[2] == 3 and card["sections"][0]["points"]  # its own crop, with bullet points
     assert all(max(s["image"].shape[:2]) <= MAX_SIDE for s in snaps if s["image"] is not None)
     page = steps_html(snaps)
     assert page.count("In&nbsp;[") == len(snaps) and "data:image/jpeg;base64," in page
+    assert f"{res.graph.diagrams[0]['id']} · " in page  # the diagrams' gallery
     paths = res.save(tmp_path)
     assert "steps" in paths and "drawings_only" in paths
     page = steps_page(snaps, "t")

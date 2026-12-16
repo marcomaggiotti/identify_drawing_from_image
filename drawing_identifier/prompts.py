@@ -115,7 +115,12 @@ In an existential graph each oval (a "cut") means NOT, a word is a predicate, a 
 EGIF notation: ~[ ... ] is a cut, (word x) a predicate on the line x, [*x] introduces the line x,
 e.g. ~[ [*x] (man x) ~[ (mortal x) ] ] means "every man is mortal".
 
-Look at the LEFT half carefully and compare it with the program's reading. Return ONLY a JSON object with these keys:
+Look at the LEFT half carefully: describe everything you can see in this one diagram, then compare it with the
+program's reading. Return ONLY a JSON object with these keys:
+- "kind": what the diagram is: "existential graph", "Euler/Venn diagram", "flowchart", "tree", "table", "sketch" or "other"
+- "observations": every fact you can see, one short sentence each: each oval or box and what is written inside it,
+  which shape is inside which, each line and the words or shapes at its two ends, lines crossing an oval, words
+  outside every shape, anything crossed out, unclear or hard to read
 - "verdict": "correct", "partly" or "wrong" (is the program's reading of this diagram right?)
 - "cuts": how many ovals / closed curves you see in the diagram (a number)
 - "words": every word written inside or next to the diagram, as you read them, e.g. ["man", "wounded"]
@@ -124,7 +129,7 @@ Look at the LEFT half carefully and compare it with the program's reading. Retur
 - "misread": words the program read wrongly or did not read, e.g. {{"T5": "man"}}
 - "egif": your own reading of the diagram in EGIF ("" if it is not an existential graph)
 - "comment": one sentence on what the diagram says
-Example: {{"verdict": "partly", "cuts": 2, "words": ["man", "mortal"], "missing": [], "wrong": ["C2 is part of S1"], "misread": {{"T3": "mortal"}}, "egif": "~[ [*x] (man x) ~[ (mortal x) ] ]", "comment": "Every man is mortal."}}"""
+Example: {{"kind": "existential graph", "observations": ["one oval holds the word 'mortal'", "a heavy line joins 'man' to the oval"], "verdict": "partly", "cuts": 2, "words": ["man", "mortal"], "missing": [], "wrong": ["C2 is part of S1"], "misread": {{"T3": "mortal"}}, "egif": "~[ [*x] (man x) ~[ (mortal x) ] ]", "comment": "Every man is mortal."}}"""
 
 
 def diagram_check_prompt(reading: str) -> str:
