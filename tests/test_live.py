@@ -78,7 +78,7 @@ def _handler_values(path):
     from drawing_identifier.ui import AGENT_SLOTS, DEFAULT
 
     settings = dict(
-        image=str(path), vlm="none", custom="", mode="pipeline", detector="cv", weights="", ocr="none", read_page=False,
+        image=str(path), vlm="none", custom="", diagram_vlms=[], mode="pipeline", detector="cv", weights="", ocr="none", read_page=False,
         verify=False, cut_far=False, reach=0.01, crop_diagrams=True, save_db=False,
     )
     from drawing_identifier.ui import _AnalyseControls

@@ -46,10 +46,12 @@ def build_app(config_path: str | None = None):
         gr.Markdown("## Hand drawing identifier\nShapes, how they are nested and connected, and the text inside/near them.")
         with gr.Tab("Analyse"):
             with gr.Row():
-                with gr.Column(scale=1):
+                with gr.Column(scale=1) as settings_column:
                     controls = _analyse_controls(gr, base_cfg)
                 with gr.Column(scale=2):
+                    wide = gr.Button(WIDE_OFF, size="sm")
                     views = _result_views(gr, config_path)
+            _connect_wide_view(gr, wide, settings_column)
         build_benchmark_tab(gr, config_path)
         workflow = build_workflow_tab(gr)
         build_agents_tab(gr, config_path, workflow, dict(zip(AGENT_SLOTS, controls.agent_dd)))
@@ -59,6 +61,23 @@ def build_app(config_path: str | None = None):
         DiagramSegments(gr, views).connect()
         views.to_case.connect(views, analysed)
     return app
+
+
+WIDE_OFF = "⇔ Wider results: hide the settings (the Steps notebook and the pictures get the whole width)"
+WIDE_ON = "⇔ Show the settings again"
+
+
+def _connect_wide_view(gr, button, settings_column) -> None:
+    """The button over the results hides the settings column, so the results (the Steps notebook
+    above all) take the whole width of the page; pressed again, it brings the settings back."""
+    wide = gr.State(False)
+
+    def toggle(on: bool):
+        """Switch: the new state, the settings column shown or hidden, the button's new text."""
+        on = not on
+        return on, gr.update(visible=not on), gr.update(value=WIDE_ON if on else WIDE_OFF)
+
+    button.click(toggle, wide, [wide, settings_column, button], queue=False)
 
 
 def _connect_analysis(gr, config_path: str | None, controls, views, workflow):
@@ -101,7 +120,7 @@ def _stop_handler(gr):
 class _AnalyseControls(Components):
     """The Analyse tab's left column: the upload, the VLM and detector choices, the options."""
 
-    SETTINGS = ("image", "vlm", "custom", "mode", "detector", "weights", "ocr", "read_page", "verify", "cut_far", "reach", "crop_diagrams", "save_db")
+    SETTINGS = ("image", "vlm", "custom", "diagram_vlms", "mode", "detector", "weights", "ocr", "read_page", "verify", "cut_far", "reach", "crop_diagrams", "save_db")
 
     def settings(self) -> list:
         """The components whose values the analysis reads, in the handler's argument order."""
@@ -114,6 +133,7 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
 
     profiles = list(base_cfg.vlms)
     choices = ["auto", "none"] + profiles + ["custom"]
+    status = VLMRegistry(base_cfg).describe()  # each profile, whether it can be used now (checked once, at start)
     # filepath + image_mode None: the uploaded file as it is (name, bytes, colour mode) for the database
     image = gr.Image(type="filepath", image_mode=None, label="Drawing", sources=["upload", "clipboard"])  # no webcam
     with gr.Row():  # right under the drawing, before the options
@@ -125,6 +145,7 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
         stop=stop,
         vlm=gr.Dropdown(choices, value=base_cfg.default_vlm if base_cfg.default_vlm in choices else "auto", label="VLM for all agents (auto = every available VLM reads the picture)"),
         custom=gr.Textbox(label="custom VLM spec", placeholder="ollama:qwen2.5vl:7b  |  openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1"),
+        diagram_vlms=_diagram_vlms_picker(gr, base_cfg, status),
     )
     with gr.Accordion("Per-agent VLM", open=False):
         c.agent_dd = [gr.Dropdown([DEFAULT, "none"] + profiles, value=DEFAULT, label=a) for a in AGENT_SLOTS]
@@ -152,9 +173,31 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
         label="Save to the drawings database (file, diagrams, text zones; see the Database tab)",
     )
     with gr.Accordion("VLM availability", open=False):
-        rows = [[r["name"], r["provider"], r["model"], r["available"], r["status"]] for r in VLMRegistry(base_cfg).describe()]
+        rows = [[r["name"], r["provider"], r["model"], r["available"], r["status"]] for r in status]
         gr.Dataframe(rows, headers=["profile", "provider", "model", "available", "status"], interactive=False)
     return c
+
+
+def _diagram_vlms_picker(gr, base_cfg, status: list[dict]):
+    """Which VLMs read each diagram, one diagram at a time (the config's ``diagram_vlms``).
+
+    A multiple choice that keeps the order the models are picked in: the first one's reading is
+    merged into the detections, the others are second opinions compared with it. Each profile says
+    whether it could be used when the UI started; one that cannot is left out of the analysis.
+    Nothing picked: the diagrams are read as *VLM for all agents* says.
+    """
+    def label(r: dict) -> str:
+        """The profile, its model and whether it can be used now."""
+        return f"{r['name']} ({r['model']})" + ("" if r["available"] == "yes" else " · not available")
+
+    known = {r["name"] for r in status}
+    return gr.Dropdown(
+        [(label(r), r["name"]) for r in status],
+        value=[n for n in base_cfg.diagram_vlms if n in known],
+        multiselect=True,
+        label="VLMs that read each diagram, one at a time (in the order picked: the first is merged into the detections, "
+              "the others compared with it; empty = the VLM above)",
+    )
 
 
 class _ResultViews(Components):
@@ -237,6 +280,7 @@ class _AnalyseChoices:
     image: Any
     vlm: str
     custom: str
+    diagram_vlms: list
     mode: str
     detector: str
     weights: str
@@ -265,6 +309,7 @@ class _AnalyseChoices:
         """These choices as config overrides (the step pictures are always on in the UI)."""
         return {
             "default_vlm": self.vlm_selector(),
+            "diagram_vlms": list(self.diagram_vlms or []),
             "orchestrator": {"mode": self.mode, "workflow": workflow, "step_images": True},
             "separate": {"enabled": bool(self.cut_far), "margin_lines": float(self.reach)},
             "diagrams": {"enabled": bool(self.crop_diagrams)},

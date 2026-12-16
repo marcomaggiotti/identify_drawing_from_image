@@ -13,6 +13,12 @@ auto_preference: [claude, gpt, gemini, ollama-qwen, ollama-qwen-small, vllm-qwen
 #   agent_vlms: {text_reader: ollama-qwen, verifier: claude, planner: claude}
 agent_vlms: {}
 
+# The VLMs that read each diagram, one diagram at a time (the VLM analyst on the crops and the
+# diagram check), in this order: the first one's reading is merged into the detections, the others
+# are second opinions compared with it. Empty: as default_vlm / agent_vlms say. Example:
+#   diagram_vlms: [hf-qwen, ollama-qwen-small]
+diagram_vlms: []
+
 vlms:
   claude:
     provider: anthropic

@@ -18,14 +18,16 @@ import numpy as np
 from .render import render_overlay
 
 MAX_SIDE = 1800  # the working image's size: enough detail to zoom into (click a picture)
+MAX_TALL = 2400  # a picture of two pages one above the other may be this tall (at most MAX_SIDE wide)
 PAPER = (255, 255, 255)
 CUT_COLOR = (60, 60, 230)  # BGR red: text cut out as far from the drawings
 
 
-def _fit(img: np.ndarray, max_side: int = MAX_SIDE) -> np.ndarray:
-    """Shrink ``img`` so its longer side is at most ``max_side``; smaller images are returned unchanged."""
+def _fit(img: np.ndarray, max_side: int = MAX_SIDE, max_tall: int = MAX_TALL) -> np.ndarray:
+    """Shrink ``img`` to at most ``max_side`` wide and ``max_tall`` high (a tall picture of two
+    stacked pages keeps its width); smaller images are returned unchanged."""
     h, w = img.shape[:2]
-    s = max_side / max(h, w)
+    s = min(max_side / w, max_tall / h)
     if s >= 1:
         return img
     return cv2.resize(img, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
@@ -43,11 +45,23 @@ def _caption(img: np.ndarray, text: str) -> np.ndarray:
     return out
 
 
+WIDEST_PAIR = 1.6  # two pictures side by side wider than this (width / height) are put one above the other
+
+
 def _side_by_side(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Put two images next to each other at the same height, with a white gap between them."""
+    """Put two images next to each other at the same height, with a white gap between them; or,
+    when that would make a strip much wider than a screen (two landscape pages), one above the
+    other at the same width, so each is shown as large as the notebook allows."""
     h = max(a.shape[0], b.shape[0])
-    a = cv2.resize(a, (max(1, int(a.shape[1] * h / a.shape[0])), h))
-    b = cv2.resize(b, (max(1, int(b.shape[1] * h / b.shape[0])), h))
+    wa, wb = a.shape[1] * h / a.shape[0], b.shape[1] * h / b.shape[0]
+    if (wa + wb) / h > WIDEST_PAIR:
+        w = max(a.shape[1], b.shape[1])
+        a = cv2.resize(a, (w, max(1, int(a.shape[0] * w / a.shape[1]))))
+        b = cv2.resize(b, (w, max(1, int(b.shape[0] * w / b.shape[1]))))
+        gap = np.full((max(8, w // 60), w, 3), 255, np.uint8)
+        return cv2.vconcat([a, gap, b])
+    a = cv2.resize(a, (max(1, int(wa)), h))
+    b = cv2.resize(b, (max(1, int(wb)), h))
     gap = np.full((h, max(8, h // 60), 3), 255, np.uint8)
     return cv2.hconcat([a, gap, b])
 
@@ -62,8 +76,8 @@ def _preprocess(ctx) -> np.ndarray | None:
     far = ctx.artifacts.get("far_text_mask")
     if far is not None:
         ink[far] = CUT_COLOR
-    left = _caption(_fit(_bgr(ctx.original), 1200), "scan")
-    right = _caption(_fit(ink, 1200), "polished ink" + (" (red: text far from the drawings, cut out)" if far is not None else ""))
+    left = _caption(_fit(_bgr(ctx.original), 1200, 1200), "scan")
+    right = _caption(_fit(ink, 1200, 1200), "polished ink" + (" (red: text far from the drawings, cut out)" if far is not None else ""))
     return _side_by_side(left, right)
 
 
@@ -277,7 +291,7 @@ def steps_html(
     head = f"<h3>{html.escape(title)}</h3>" if title else ""
     if running or note:
         head += _status_line(len(snapshots), running, detail, note)
-    return f'<div style="max-width:1150px">{head}{"".join(cells)}</div>'
+    return f'<div style="width:100%;font-size:15px">{head}{"".join(cells)}</div>'
 
 
 # A small image viewer for the notebook: click a picture to open it full screen; the mouse wheel

@@ -237,6 +237,7 @@ class Orchestrator:
         self.planner_vlm = self.registry.for_agent("planner")
         self.agents["vlm_analyst"].others = self._comparison_vlms("vlm_analyst", self.config.vlm_analyst.compare)
         self.agents["diagram_check"].others = self._comparison_vlms("diagram_check", self.config.diagram_check.compare)
+        self._use_diagram_vlms()
         self.workflow = self._load_workflow()
 
     def _make_agents(self) -> dict[str, Agent]:
@@ -255,6 +256,32 @@ class Orchestrator:
         if errors:
             raise WorkflowError("invalid workflow: " + "; ".join(errors))
         return workflow
+
+    def _use_diagram_vlms(self) -> None:
+        """When ``diagram_vlms`` names the VLMs that read each diagram, give them to the two agents
+        that read the diagrams one at a time: the VLM analyst (its first VLM's reading is merged into
+        the detections, the others are second opinions) and the diagram check (every one checks).
+
+        A profile that is unknown or cannot be used now is left out, with a warning, so one model
+        that is not running does not stop the others. A backend forced in code wins over the config.
+        """
+        names = [n.strip() for n in self.config.diagram_vlms if n and n.strip()]
+        if not names or self.registry.has_overrides:
+            return
+        chosen: list[VLMBackend] = []
+        for name in names:
+            b = self.registry.get(name)
+            ok, why = (False, "unknown profile") if b is None else b.is_available()
+            if not ok:
+                log.warning("diagram VLM %s left out: %s", name, why)
+                continue
+            if all(b.name != c.name for c in chosen):
+                chosen.append(b)
+        if not chosen:
+            log.warning("none of the diagram VLMs %s can be used: the diagrams are read as default_vlm says", names)
+            return
+        for agent in ("vlm_analyst", "diagram_check"):
+            self.agents[agent].vlm, self.agents[agent].others = chosen[0], chosen[1:]
 
     def _comparison_vlms(self, agent: str, compare: str | None) -> list[VLMBackend]:
         """No model chosen for ``agent`` (auto) -> the other available VLMs also answer, so the

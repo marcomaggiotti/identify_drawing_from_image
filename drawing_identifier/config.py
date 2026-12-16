@@ -227,6 +227,10 @@ class AppConfig(BaseModel):
     default_vlm: str = "auto"
     auto_preference: list[str] = Field(default_factory=list)
     agent_vlms: dict[str, str] = Field(default_factory=dict)
+    # The VLMs that read each diagram, one diagram at a time (vlm_analyst on the crops, diagram_check),
+    # in this order: the first one's reading is merged into the detections, the others are second
+    # opinions that are compared with it. Empty: as default_vlm / agent_vlms say (auto = every one available).
+    diagram_vlms: list[str] = Field(default_factory=list)
     vlms: dict[str, VLMProfile] = Field(default_factory=dict)
     orchestrator: OrchestratorConfig = Field(default_factory=OrchestratorConfig)
     preprocess: PreprocessConfig = Field(default_factory=PreprocessConfig)
