@@ -46,10 +46,12 @@ def build_app(config_path: str | None = None):
         gr.Markdown("## Hand drawing identifier\nShapes, how they are nested and connected, and the text inside/near them.")
         with gr.Tab("Analyse"):
             with gr.Row():
-                with gr.Column(scale=1):
+                with gr.Column(scale=1) as settings_column:
                     controls = _analyse_controls(gr, base_cfg)
                 with gr.Column(scale=2):
+                    wide = gr.Button(WIDE_OFF, size="sm")
                     views = _result_views(gr, config_path)
+            _connect_wide_view(gr, wide, settings_column)
         build_benchmark_tab(gr, config_path)
         workflow = build_workflow_tab(gr)
         build_agents_tab(gr, config_path, workflow, dict(zip(AGENT_SLOTS, controls.agent_dd)))
@@ -59,6 +61,23 @@ def build_app(config_path: str | None = None):
         DiagramSegments(gr, views).connect()
         views.to_case.connect(views, analysed)
     return app
+
+
+WIDE_OFF = "⇔ Wider results: hide the settings (the Steps notebook and the pictures get the whole width)"
+WIDE_ON = "⇔ Show the settings again"
+
+
+def _connect_wide_view(gr, button, settings_column) -> None:
+    """The button over the results hides the settings column, so the results (the Steps notebook
+    above all) take the whole width of the page; pressed again, it brings the settings back."""
+    wide = gr.State(False)
+
+    def toggle(on: bool):
+        """Switch: the new state, the settings column shown or hidden, the button's new text."""
+        on = not on
+        return on, gr.update(visible=not on), gr.update(value=WIDE_ON if on else WIDE_OFF)
+
+    button.click(toggle, wide, [wide, settings_column, button], queue=False)
 
 
 def _connect_analysis(gr, config_path: str | None, controls, views, workflow):
@@ -101,7 +120,7 @@ def _stop_handler(gr):
 class _AnalyseControls(Components):
     """The Analyse tab's left column: the upload, the VLM and detector choices, the options."""
 
-    SETTINGS = ("image", "vlm", "custom", "mode", "detector", "weights", "ocr", "read_page", "verify", "cut_far", "reach", "crop_diagrams", "save_db")
+    SETTINGS = ("image", "vlm", "custom", "diagram_vlms", "mode", "detector", "weights", "ocr", "read_page", "verify", "cut_far", "reach", "crop_diagrams", "save_db")
 
     def settings(self) -> list:
         """The components whose values the analysis reads, in the handler's argument order."""
@@ -114,6 +133,7 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
 
     profiles = list(base_cfg.vlms)
     choices = ["auto", "none"] + profiles + ["custom"]
+    status = VLMRegistry(base_cfg).describe()  # each profile, whether it can be used now (checked once, at start)
     # filepath + image_mode None: the uploaded file as it is (name, bytes, colour mode) for the database
     image = gr.Image(type="filepath", image_mode=None, label="Drawing", sources=["upload", "clipboard"])  # no webcam
     with gr.Row():  # right under the drawing, before the options
@@ -125,6 +145,7 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
         stop=stop,
         vlm=gr.Dropdown(choices, value=base_cfg.default_vlm if base_cfg.default_vlm in choices else "auto", label="VLM for all agents (auto = every available VLM reads the picture)"),
         custom=gr.Textbox(label="custom VLM spec", placeholder="ollama:qwen2.5vl:7b  |  openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1"),
+        diagram_vlms=_diagram_vlms_picker(gr, base_cfg, status),
     )
     with gr.Accordion("Per-agent VLM", open=False):
         c.agent_dd = [gr.Dropdown([DEFAULT, "none"] + profiles, value=DEFAULT, label=a) for a in AGENT_SLOTS]
@@ -152,9 +173,31 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
         label="Save to the drawings database (file, diagrams, text zones; see the Database tab)",
     )
     with gr.Accordion("VLM availability", open=False):
-        rows = [[r["name"], r["provider"], r["model"], r["available"], r["status"]] for r in VLMRegistry(base_cfg).describe()]
+        rows = [[r["name"], r["provider"], r["model"], r["available"], r["status"]] for r in status]
         gr.Dataframe(rows, headers=["profile", "provider", "model", "available", "status"], interactive=False)
     return c
+
+
+def _diagram_vlms_picker(gr, base_cfg, status: list[dict]):
+    """Which VLMs read each diagram, one diagram at a time (the config's ``diagram_vlms``).
+
+    A multiple choice that keeps the order the models are picked in: the first one's reading is
+    merged into the detections, the others are second opinions compared with it. Each profile says
+    whether it could be used when the UI started; one that cannot is left out of the analysis.
+    Nothing picked: the diagrams are read as *VLM for all agents* says.
+    """
+    def label(r: dict) -> str:
+        """The profile, its model and whether it can be used now."""
+        return f"{r['name']} ({r['model']})" + ("" if r["available"] == "yes" else " · not available")
+
+    known = {r["name"] for r in status}
+    return gr.Dropdown(
+        [(label(r), r["name"]) for r in status],
+        value=[n for n in base_cfg.diagram_vlms if n in known],
+        multiselect=True,
+        label="VLMs that read each diagram, one at a time (in the order picked: the first is merged into the detections, "
+              "the others compared with it; empty = the VLM above)",
+    )
 
 
 class _ResultViews(Components):
@@ -237,6 +280,7 @@ class _AnalyseChoices:
     image: Any
     vlm: str
     custom: str
+    diagram_vlms: list
     mode: str
     detector: str
     weights: str
@@ -265,6 +309,7 @@ class _AnalyseChoices:
         """These choices as config overrides (the step pictures are always on in the UI)."""
         return {
             "default_vlm": self.vlm_selector(),
+            "diagram_vlms": list(self.diagram_vlms or []),
             "orchestrator": {"mode": self.mode, "workflow": workflow, "step_images": True},
             "separate": {"enabled": bool(self.cut_far), "margin_lines": float(self.reach)},
             "diagrams": {"enabled": bool(self.crop_diagrams)},
@@ -300,7 +345,7 @@ def _analysis_handler(gr, config_path: str | None):
         with _registered(request, live):
             yield _live_views(gr, live, open_steps=True)  # show the notebook from the first step
             for _ in live.changes():
-                yield _live_views(gr, live)
+                yield _live_views(gr, live, page_path=choices.image)
         if not live.done or live.stopped:  # Stop pressed: show what is done, do not wait for the running call
             yield _stopped_views(gr, live)
             return
@@ -333,15 +378,40 @@ def _start_analysis(cfg, image, progress):
     return LiveRun(ProgressTracker(progress, "Analysing")).start(lambda: Orchestrator(cfg).analyze(bgr, source=source))
 
 
-def _live_views(gr, live, open_steps: bool = False) -> tuple:
-    """While the analysis runs: the notebook so far (with the running step) and nothing else changed.
+def _live_views(gr, live, open_steps: bool = False, page_path: str | None = None) -> tuple:
+    """While the analysis runs: the notebook so far (with the running step) and, as soon as the
+    diagrams are found (and whenever they change), the Diagrams tab: the gallery, the list and the
+    first diagram with its segments. Nothing else changes until the end.
     ``open_steps`` also brings the Steps tab to the front, at the start of the run."""
     from .export.steps import steps_html
 
     cells, running, detail = live.snapshot()
-    skip = [gr.skip()] * len(_ResultViews.OUTPUTS)
-    skip[_ResultViews.OUTPUTS.index("steps")] = steps_html(cells, "The page after every step (running…)", running=running or True, detail=detail)
-    return (*skip, gr.Tabs(selected="steps") if open_steps else gr.skip())
+    out = [gr.skip()] * len(_ResultViews.OUTPUTS)
+    out[_ResultViews.OUTPUTS.index("steps")] = steps_html(cells, "The page after every step (running…)", running=running or True, detail=detail)
+    found = live.diagrams_to_show()
+    if found is not None:
+        for name, value in zip(_DIAGRAM_VIEWS, _diagram_views(gr, *found, page_path)):
+            out[_ResultViews.OUTPUTS.index(name)] = value
+        if not any(d.get("check") for d in found[1].diagrams):  # not "no VLM": the check has not run yet
+            out[_ResultViews.OUTPUTS.index("check_md")] = CHECK_PENDING
+    return (*out, gr.Tabs(selected="steps") if open_steps else gr.skip())
+
+
+CHECK_PENDING = "*The VLMs check each diagram near the end of the analysis: their readings appear here when it is done.*"
+
+# the views of the Diagrams tab, filled while the analysis runs as soon as the diagrams are found
+_DIAGRAM_VIEWS = ("diagrams_gal", "diagrams_md", *DiagramSegments.ANALYSIS_OUTPUTS)
+
+
+def _diagram_views(gr, image, graph, page_path: str | None = None) -> tuple:
+    """The Diagrams tab's views (``_DIAGRAM_VIEWS`` order) for a working image and its graph: each
+    diagram cropped with its caption, the list under them, and the first diagram with its segments."""
+    from .ui_vlm import diagram_caption, diagrams_markdown
+    from .vision.diagrams import crop
+
+    gallery = [(crop(image, d)[:, :, ::-1], diagram_caption(d)) for d in graph.diagrams]
+    path = page_path if isinstance(page_path, str) else None
+    return (gallery, diagrams_markdown(graph, True), *DiagramSegments(gr).after_analysis(image, graph, path))
 
 
 def _stopped_views(gr, live) -> tuple:

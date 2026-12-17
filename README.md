@@ -142,6 +142,8 @@ for c in res.graph.connections:
 
 ## Choosing the VLM
 
+**The VLMs that read each diagram.** In the Analyse tab, under *VLM for all agents*, **VLMs that read each diagram** chooses the models that read the diagrams one at a time: the VLM analyst on each crop, and the diagram check. They are used in the order you pick them: the first one's reading is merged into the detections, the others are second opinions compared with it. Each profile says whether it could be used when the UI started; one that cannot (its server is not running, a key is missing) is left out with a warning in the console. Pick nothing and the diagrams are read as *VLM for all agents* says (`auto` = every available model). In a config file: `diagram_vlms: [hf-qwen, ollama-qwen-small]`.
+
 **Local models on an NVIDIA GPU.** Only one local Hugging Face model (`hf-qwen`, `hf-smolvlm`, a fine-tuned one) is kept in the GPU's memory at a time: loading one unloads the others, and each step asks one model about everything before the next. Two models side by side need about 12 GB, and when they do not fit, accelerate moves part of one to the CPU ("Some parameters are on the meta device because they were offloaded to the cpu"), which makes every answer slow. When a model loads, the console says which GPU it is on, how much of its memory is in use, and whether any part had to go to the CPU. Set `keep_loaded: true` in a profile's `extra` to keep that model loaded beside the others, if your GPU has room.
 
 ```bash
@@ -340,7 +342,9 @@ On the example pages, the default reads 9 of the 68 text regions on `two_diagram
 
 ## The page after every step
 
-The **Steps** tab in the Analyse tab shows the analysis like a notebook: one cell per workflow step (`In [n]: agent`), with the step's time, what it found and a picture of the page after it. The notebook fills in while the analysis runs: Analyse brings the **Steps (notebook)** tab to the front, each step's cell appears as soon as the step is done, and an `In [*]` cell (also summed up in a line at the top) shows the step running now and what it is on, e.g. `vlm_analyst · D2 (2/5)`. The other result tabs are filled at the end.
+The **Steps** tab in the Analyse tab shows the analysis like a notebook: one cell per workflow step (`In [n]: agent`), with the step's time, what it found and a picture of the page after it. The notebook fills in while the analysis runs: Analyse brings the **Steps (notebook)** tab to the front, each step's cell appears as soon as the step is done, and an `In [*]` cell (also summed up in a line at the top) shows the step running now and what it is on, e.g. `vlm_analyst · D2 (2/5)`. The **Diagrams** tab is filled as soon as the `diagrams` step is done, while the rest still runs: the gallery, the list and the first diagram with its segments can be used at once, and they are updated when a later step changes the diagrams (words read, the VLM check). The other result tabs are filled at the end.
+
+**Larger view:** the button over the result tabs, **⇔ Wider results**, hides the settings column, so the notebook and the other results take the whole width of the page; press it again (**Show the settings again**) to get Analyse back. When a step shows two pictures of a landscape page (the scan and the polished ink, the diagrams found and the diagrams only), they are put one above the other at the full width of the notebook instead of side by side.
 
 **■ Stop** (next to Analyse, enabled while an analysis runs) ends it: the steps done so far stay in the notebook, with a note saying where it stopped. A VLM or OCR call already running cannot be cut in half, so it finishes in the background and the analysis stops right after it, without anything more being shown; Analyse can be pressed again at once. The preprocessing cell shows the scan next to the polished ink (the cut text in red), the page survey its diagram regions, the text-only step its blocks, and every other step the detections so far. Skipped steps are greyed out. Click any picture to zoom: the mouse wheel zooms at the pointer, dragging moves the picture, a double-click switches between fit and actual pixels (keys `+`, `-`, `0`, `1`), and Esc closes it. The pictures are kept at the working image's resolution so there is detail to zoom into. From the command line, `drawid analyze page.jpg --steps` writes the same notebook as `<name>_steps.html` (`orchestrator.step_images: true`).
 
@@ -433,25 +437,28 @@ Not tested yet: the Cosmos code was only checked against a stand-in for the `azu
 Mark the diagrams of a page yourself, and the app checks whether its analysis finds the same ones.
 
 1. In the **Test cases** tab, open **New case**, give it a name and upload the page.
-2. Click two opposite corners round a diagram, optionally type its label, its EGIF, its words and
-   its lines, then **Mark the selected box**. Repeat for every diagram; **Unmark** removes one.
+2. Click two opposite corners round a diagram, optionally type its label, its EGIF and its words,
+   then **Mark the selected box**. Repeat for every diagram; **Unmark** removes one.
    **Start from the app's diagrams** marks what the app finds now, for you to correct (the case is
    only a fair test once you have corrected it).
-3. **Expected lines and ovals:** pick the diagram in **Marked diagrams**; the page zooms on it
-   (untick *Zoom on the diagram chosen in the list* to see the whole page). Set **Click on the page
-   to draw** to a heavy or a thin line and click the two ends of each line, or to an oval and click
-   two opposite corners of the box round it. Roughly is enough. They are drawn in green and
-   numbered (lines 1, 2…, ovals O1, O2…). Picking a diagram in the list also shows its words, EGIF,
-   lines and ovals in the form, and **Save changes to the chosen diagram** keeps your corrections.
-   They can also be typed, one per row, in the page's pixels: a line `120,340 -> 210,342 heavy` (or
-   `thin`, or nothing for either), an oval `200,300 -> 320,360` (the corners of the box round it).
+3. **Expected lines and ovals: draw them by hand.** Pick the diagram in **Marked diagrams**: it
+   opens, enlarged, in the drawing pad under the page. Draw over it with the brushes:
+   - **red**: a heavy line (line of identity);
+   - **blue**: a thin line;
+   - **green**: an oval, or any closed shape (a cut).
+
+   Draw each line in one stroke and keep strokes of the same colour apart; the eraser corrects.
+   Roughly is enough. Press **Save the drawing**: the pad is redrawn from what was understood
+   (straight lines from end to end, ovals), so you can check it. **Undo the changes** shows what is
+   saved. No coordinates are typed anywhere.
 4. **Run this case** analyses the page with the current settings and the workflow drawn in the
    Workflow tab, and shows your boxes in green and the app's in blue (orange when extra).
 
 **From the Analyse tab:** after an analysis, pick a diagram in **Diagrams** and open **Add this
 diagram to a test case**. The form starts with what the app found in that diagram: its words, its
-EGIF, its lines and its ovals (every closed shape). Correct it to what is really drawn, pick a case or type a new name (a new case is
-made from the analysed page), and press **Add to the test case**. Adding the same diagram again
+EGIF, and a drawing pad with its lines and ovals (every closed shape) drawn over the enlarged
+diagram. Correct it to what is really drawn (erase, then draw with the red, blue or green brush),
+pick a case or type a new name (a new case is made from the analysed page), and press **Add to the test case**. Adding the same diagram again
 replaces it instead of marking it twice. A case of another page (another image size) is refused.
 
 Each of your diagrams is paired with one of the app's by box overlap (IoU):
