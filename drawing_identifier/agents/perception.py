@@ -30,17 +30,21 @@ class PreprocessAgent(Agent):
     description = "Crop the page from the scanner frame, fix orientation (asks the VLM when unsure), flatten the background and binarise the ink."
     provides = ("preprocessed",)
     uses_vlm = True
-    invalidates = ("triaged", "separated", "shapes", "connections", "text_regions", "topology", "vlm_analysis", "text_read", "verified", "eg", "text_blocks", "diagrams")
+    # Preprocessing runs once per analysis: it makes the cleaned working image that every later
+    # step measures its coordinates on, so it never makes anything stale (and never re-runs).
+    invalidates = ()
 
     def run(self, ctx: AnalysisContext, rotation: int | None = None, **_: Any) -> AgentReport:
-        """Make the working image: crop, turn upright, binarise; optionally cut out far text.
+        """Make the working image once: crop, turn upright, binarise; optionally cut out far text.
 
-        Steps, in order: empty the blackboard (a new working image invalidates every
-        coordinate), preprocess with a fixed or estimated rotation, let the VLM settle
-        upright vs upside down when unsure, cut out text far from the drawings when
-        ``clean_prose`` is on, and record the image facts on the graph.
+        Steps, in order: preprocess with a fixed (``rotation``, a workflow node setting) or
+        estimated rotation, let the VLM settle upright vs upside down when unsure, cut out
+        text far from the drawings when ``clean_prose`` is on, and record the image facts on
+        the graph. A second call on the same analysis is skipped: the image is already made
+        and the later steps' coordinates are measured on it.
         """
-        _reset_blackboard(ctx)
+        if ctx.prep is not None:
+            return AgentReport(self.name, "skipped: the page is already preprocessed (it is done once)", skipped=True)
         fixed = rotation if rotation is not None else _configured_rotation(self.config.preprocess.orientation)
         prep = self._preprocess(ctx, fixed)
         how = "fixed" if fixed is not None else "classical"
@@ -99,14 +103,6 @@ class PreprocessAgent(Agent):
         except Exception as e:  # VLM trouble must never break the pipeline
             log.warning("orientation VLM call failed: %s", e)
             return None
-
-
-def _reset_blackboard(ctx: AnalysisContext) -> None:
-    """Forget everything found on the previous working image: its coordinates no longer hold."""
-    g = ctx.graph
-    g.shapes, g.connections, g.texts, g.relations = [], [], [], []
-    ctx.artifacts.clear()
-    ctx.text_height = None
 
 
 def _configured_rotation(orientation: Any) -> int | None:

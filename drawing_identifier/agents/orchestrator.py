@@ -64,7 +64,6 @@ AGENT_CLASSES: list[type[Agent]] = [
 PIPELINE = [n.agent for n in default_workflow().order() if n.agent != "verifier"]
 
 PLANNER_PARAMS = {
-    "preprocess": {"rotation"},
     "shapes": {"relax", "mode", "min_shape_scale", "fit_threshold", "gap_close_scale"},
     "text_reader": {"force", "ids"},
 }
