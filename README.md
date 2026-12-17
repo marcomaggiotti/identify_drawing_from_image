@@ -437,25 +437,28 @@ Not tested yet: the Cosmos code was only checked against a stand-in for the `azu
 Mark the diagrams of a page yourself, and the app checks whether its analysis finds the same ones.
 
 1. In the **Test cases** tab, open **New case**, give it a name and upload the page.
-2. Click two opposite corners round a diagram, optionally type its label, its EGIF, its words and
-   its lines, then **Mark the selected box**. Repeat for every diagram; **Unmark** removes one.
+2. Click two opposite corners round a diagram, optionally type its label, its EGIF and its words,
+   then **Mark the selected box**. Repeat for every diagram; **Unmark** removes one.
    **Start from the app's diagrams** marks what the app finds now, for you to correct (the case is
    only a fair test once you have corrected it).
-3. **Expected lines and ovals:** pick the diagram in **Marked diagrams**; the page zooms on it
-   (untick *Zoom on the diagram chosen in the list* to see the whole page). Set **Click on the page
-   to draw** to a heavy or a thin line and click the two ends of each line, or to an oval and click
-   two opposite corners of the box round it. Roughly is enough. They are drawn in green and
-   numbered (lines 1, 2…, ovals O1, O2…). Picking a diagram in the list also shows its words, EGIF,
-   lines and ovals in the form, and **Save changes to the chosen diagram** keeps your corrections.
-   They can also be typed, one per row, in the page's pixels: a line `120,340 -> 210,342 heavy` (or
-   `thin`, or nothing for either), an oval `200,300 -> 320,360` (the corners of the box round it).
+3. **Expected lines and ovals: draw them by hand.** Pick the diagram in **Marked diagrams**: it
+   opens, enlarged, in the drawing pad under the page. Draw over it with the brushes:
+   - **red**: a heavy line (line of identity);
+   - **blue**: a thin line;
+   - **green**: an oval, or any closed shape (a cut).
+
+   Draw each line in one stroke and keep strokes of the same colour apart; the eraser corrects.
+   Roughly is enough. Press **Save the drawing**: the pad is redrawn from what was understood
+   (straight lines from end to end, ovals), so you can check it. **Undo the changes** shows what is
+   saved. No coordinates are typed anywhere.
 4. **Run this case** analyses the page with the current settings and the workflow drawn in the
    Workflow tab, and shows your boxes in green and the app's in blue (orange when extra).
 
 **From the Analyse tab:** after an analysis, pick a diagram in **Diagrams** and open **Add this
 diagram to a test case**. The form starts with what the app found in that diagram: its words, its
-EGIF, its lines and its ovals (every closed shape). Correct it to what is really drawn, pick a case or type a new name (a new case is
-made from the analysed page), and press **Add to the test case**. Adding the same diagram again
+EGIF, and a drawing pad with its lines and ovals (every closed shape) drawn over the enlarged
+diagram. Correct it to what is really drawn (erase, then draw with the red, blue or green brush),
+pick a case or type a new name (a new case is made from the analysed page), and press **Add to the test case**. Adding the same diagram again
 replaces it instead of marking it twice. A case of another page (another image size) is refused.
 
 Each of your diagrams is paired with one of the app's by box overlap (IoU):

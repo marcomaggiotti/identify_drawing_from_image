@@ -1,15 +1,16 @@
 """Test cases tab: mark the diagrams of a page yourself, then check the analysis against them.
 
 The person picks or creates a case, clicks two opposite corners round each diagram on the page and
-marks it (optionally with its expected EGIF and words). Picking a marked diagram in the list zooms
-the page on it and shows what it is expected to say, which **Save changes** corrects. With the
-click mode set to a line, two clicks draw one expected line (its two ends, roughly); set to an
-oval, two clicks draw one expected oval (two opposite corners of the box round it).
-Diagrams also come from the Analyse tab's Diagrams view (*Add this diagram to a test case*). **Run this case** analyses the page with the
-current settings (the config file and the workflow drawn in the Workflow tab) and shows, on the
-page, the marked diagrams in green and the app's in blue (orange when extra), with a table of what
-was found, similar, merged or missed. The cases are plain folders (:mod:`drawing_identifier.testcases`),
-so ``drawid testcase run`` and the test suite check the same cases.
+marks it (optionally with its expected EGIF and words). Picking a marked diagram in the list shows
+it, enlarged, in a drawing pad: the person draws its expected lines and ovals **by hand** (red: a
+heavy line, blue: a thin line, green: an oval or any closed shape) and saves the drawing
+(:mod:`drawing_identifier.testcase_drawing` reads the strokes). Nothing is typed as coordinates.
+Diagrams also come from the Analyse tab's Diagrams view (*Add this diagram to a test case*).
+**Run this case** analyses the page with the current settings (the config file and the workflow
+drawn in the Workflow tab) and shows, on the page, the marked diagrams in green and the app's in
+blue (orange when extra), with a table of what was found, similar, merged or missed. The cases are
+plain folders (:mod:`drawing_identifier.testcases`), so ``drawid testcase run`` and the test suite
+check the same cases.
 """
 
 from __future__ import annotations
@@ -19,30 +20,25 @@ from typing import Any
 import numpy as np
 
 from .config import load_config
-from .testcases import (
-    CaseResult, TestCaseStore, draw_case, focus_view, lines_text, ovals_text, page_view, parse_lines, parse_ovals, result_markdown,
-    run_case, summary_markdown, view_to_file,
-)
+from .testcase_drawing import LEGEND, describe, editor_value, pad, read_strokes
+from .testcases import CaseResult, TestCaseStore, draw_case, result_markdown, run_case, summary_markdown
 from .ui_components import Components
 
 HELP = (
     "### Test cases\n"
     "Mark the diagrams of a page **yourself**: click two opposite corners round a diagram, give it a label "
-    "(and, if you like, its EGIF, words and lines), then **Mark the selected box**. **Run** analyses the page with "
+    "(and, if you like, its EGIF and words), then **Mark the selected box**. **Run** analyses the page with "
     "the current settings and the workflow of the Workflow tab, and compares: "
     "✅ found (overlap ≥ `found_iou`), 🟡 similar (right place, wrong size), 🟠 merged (cropped together with "
     "another diagram), ❌ missed, ➕ extra. Green boxes are yours, blue the app's, orange the app's extras.\n\n"
-    "**Expected lines and ovals:** pick a marked diagram in the list (the page zooms on it), set *Click on the page "
-    "to draw* to a heavy or thin line and click its two ends, or to an oval and click two opposite corners round it. "
-    "Roughly is enough (green, numbered; red after a run when the app did not find it): an app line counts when both "
-    "its ends are within `line_tolerance` of yours, an app shape counts as your oval when their boxes overlap by `oval_iou`. "
+    "**Expected lines and ovals: draw them by hand.** Pick a marked diagram in the list: it appears enlarged in the "
+    "drawing pad under the page. Draw over it, roughly, then **Save the drawing**. "
+    + LEGEND + ". Draw each line in one stroke and keep strokes of the same colour apart. The eraser corrects. "
+    "After saving, the pad shows how your drawing was understood (straight lines, ovals). "
+    "An app line counts when both its ends are within `line_tolerance` of yours, an app shape counts as your oval "
+    "when their boxes overlap by `oval_iou`. "
     "You can also add a diagram from the Analyse tab: **Diagrams → Add this diagram to a test case**."
 )
-CLICK_BOX = "a diagram box (two corners)"
-CLICK_HEAVY = "a heavy line of the chosen diagram (two ends)"
-CLICK_THIN = "a thin line of the chosen diagram (two ends)"
-CLICK_OVAL = "an oval of the chosen diagram (two opposite corners round it)"
-DRAWING = (CLICK_HEAVY, CLICK_THIN, CLICK_OVAL)  # the modes that draw inside the chosen diagram
 
 
 def build_testcases_tab(gr, config_path: str | None = None, workflow=None) -> Any:
@@ -57,19 +53,25 @@ def build_testcases_tab(gr, config_path: str | None = None, workflow=None) -> An
 
 
 def _layout(gr, store: TestCaseStore) -> Components:
-    """The case list and creation on the left, the clickable page in the middle, the marking form and
-    the results underneath. ``State`` values keep the case, the corners clicked and the last results."""
-    ui = Components(case=gr.State(None), points=gr.State([]), box=gr.State(None), results=gr.State({}), view=gr.State(None))
+    """The case list and creation on the left, the clickable page in the middle, the marking form on
+    the right; under them the drawing pad of the chosen diagram, then the results. ``State`` values
+    keep the case, the corners clicked, the pad's view and the last results."""
+    ui = Components(case=gr.State(None), points=gr.State([]), box=gr.State(None), results=gr.State({}), pad_view=gr.State(None))
     with gr.Row():
         with gr.Column(scale=1):
             _cases_column(gr, store, ui)
         with gr.Column(scale=3):
             ui.page = gr.Image(label="Page: click two opposite corners round a diagram", interactive=False, height=620)
-            ui.zoom = gr.Checkbox(True, label="Zoom on the diagram chosen in the list (to draw its lines and ovals)")
             ui.sel = gr.Markdown("Pick or create a case.")
         with gr.Column(scale=2):
             _mark_column(gr, ui)
             _run_column(gr, ui)
+    with gr.Group():
+        gr.Markdown("#### Draw the expected result of the chosen diagram\n" + LEGEND)
+        ui.pad = pad(gr, "The chosen diagram, enlarged: draw its lines and ovals by hand", height=640)
+        with gr.Row():
+            ui.save_drawing = gr.Button("Save the drawing", variant="primary")
+            ui.reset_drawing = gr.Button("Undo the changes (show what is saved)")
     with gr.Row():  # full width, so the table of results stays readable
         with gr.Column(scale=3):
             ui.result = gr.Markdown()
@@ -90,27 +92,18 @@ def _cases_column(gr, store: TestCaseStore, ui: Components) -> None:
 
 
 def _mark_column(gr, ui: Components) -> None:
-    """The click mode, the form that marks the selected box as a diagram (or corrects the diagram
-    chosen in the list), and the list to unmark one."""
-    ui.click_mode = gr.Radio([CLICK_BOX, *DRAWING], value=CLICK_BOX, label="Click on the page to draw")
+    """The list of marked diagrams (picking one opens it in the drawing pad), and the form that marks
+    the selected box as a diagram or corrects the chosen one's EGIF and words."""
     with gr.Row():
-        ui.marked = gr.Dropdown([], label="Marked diagrams (pick one to see or correct it)", scale=3)
+        ui.marked = gr.Dropdown([], label="Marked diagrams (pick one to draw or correct it)", scale=3)
         ui.unmark = gr.Button("Unmark", size="sm", scale=1)
     with gr.Group():
         ui.label = gr.Textbox(label="Label (empty = next D1, D2…)", max_lines=1)
         ui.egif = gr.Textbox(label="Expected EGIF (optional)", max_lines=2)
         ui.text = gr.Textbox(label="Expected words (optional)", max_lines=2)
-        ui.lines = gr.Textbox(
-            label="Expected lines (optional): one per row, x0,y0 -> x1,y1 heavy|thin, in the page's pixels",
-            lines=3, max_lines=12, placeholder="120,340 -> 210,342 heavy",
-        )
-        ui.ovals = gr.Textbox(
-            label="Expected ovals (optional): one per row, x0,y0 -> x1,y1, the corners of the box round the oval",
-            lines=2, max_lines=12, placeholder="200,300 -> 320,360",
-        )
         with gr.Row():
             ui.mark = gr.Button("Mark the selected box", variant="primary")
-            ui.save = gr.Button("Save changes to the chosen diagram")
+            ui.save = gr.Button("Save the EGIF and words of the chosen diagram")
     ui.prefill = gr.Button("Start from the app's diagrams (then correct them)", size="sm")
 
 
@@ -132,50 +125,43 @@ class _TestCaseActions:
     def connect(self, tab) -> None:
         """Wire every event of the tab to its handler."""
         ui = self.ui
-        shown = [ui.case, ui.points, ui.box, ui.page, ui.view, ui.marked, ui.sel, ui.result]
-        form = [ui.label, ui.egif, ui.text, ui.lines, ui.ovals]
+        drawing = [ui.pad, ui.pad_view]
+        shown = [ui.case, ui.points, ui.box, ui.page, ui.marked, ui.sel, ui.result, *drawing]
+        form = [ui.label, ui.egif, ui.text]
         tab.select(self.on_refresh, ui.case, ui.cases)
         ui.refresh.click(self.on_refresh, ui.case, ui.cases)
         ui.cases.input(self.on_case, [ui.cases, ui.results], shown)
         ui.create.click(self.on_create, [ui.new_name, ui.new_image, ui.results], [ui.cases, *shown, ui.new_name, ui.new_image])
         ui.delete.click(self.on_delete, ui.case, [ui.cases, *shown])
-        ui.page.select(
-            self._click_handler(), [ui.case, ui.points, ui.results, ui.click_mode, ui.marked, ui.view],
-            [ui.points, ui.box, ui.page, ui.sel, ui.lines, ui.ovals],
-        )
-        ui.click_mode.input(lambda: ([], None), None, [ui.points, ui.box])  # a half-drawn box, line or oval is dropped
-        ui.mark.click(
-            self.on_mark, [ui.case, ui.box, *form, ui.results, ui.zoom],
-            [ui.points, ui.box, ui.page, ui.view, ui.marked, ui.sel, *form],
-        )
-        ui.marked.input(self.on_pick_marked, [ui.case, ui.marked, ui.zoom, ui.results], [*form, ui.page, ui.view, ui.points, ui.box])
-        ui.zoom.input(self.on_zoom, [ui.case, ui.marked, ui.zoom, ui.results], [ui.page, ui.view, ui.points, ui.box])
-        ui.save.click(self.on_save, [ui.case, ui.marked, *form[1:], ui.results, ui.view], [ui.page, ui.sel])
-        ui.unmark.click(self.on_unmark, [ui.case, ui.marked, ui.results], [ui.page, ui.view, ui.marked, ui.sel])
+        ui.page.select(self._click_handler(), [ui.case, ui.points, ui.results], [ui.points, ui.box, ui.page, ui.sel])
+        ui.mark.click(self.on_mark, [ui.case, ui.box, *form, ui.results], [ui.points, ui.box, ui.page, ui.marked, ui.sel, *form, *drawing])
+        ui.marked.input(self.on_pick_marked, [ui.case, ui.marked], [*form, *drawing])
+        ui.save.click(self.on_save, [ui.case, ui.marked, ui.egif, ui.text, ui.results], [ui.page, ui.sel])
+        ui.save_drawing.click(self.on_save_drawing, [ui.case, ui.marked, *drawing, ui.results], [ui.page, ui.sel, *drawing])
+        ui.reset_drawing.click(lambda name, label: self.on_pick_marked(name, label)[3:], [ui.case, ui.marked], drawing)
+        ui.unmark.click(self.on_unmark, [ui.case, ui.marked, ui.results], [ui.page, ui.marked, ui.sel, *drawing])
         settings = [ui.workflow, ui.no_vlm]
-        ui.prefill.click(self._with_progress(self.on_prefill), [ui.case, *settings, ui.results, ui.view], [ui.page, ui.marked, ui.sel])
-        ui.run.click(self._with_progress(self.on_run), [ui.case, *settings, ui.results, ui.view], [ui.page, ui.result, ui.results])
-        ui.run_all.click(
-            self._with_progress(self.on_run_all), [*settings, ui.case, ui.results, ui.view], [ui.summary, ui.results, ui.page, ui.result]
-        )
+        ui.prefill.click(self._with_progress(self.on_prefill), [ui.case, *settings, ui.results], [ui.page, ui.marked, ui.sel])
+        ui.run.click(self._with_progress(self.on_run), [ui.case, *settings, ui.results], [ui.page, ui.result, ui.results])
+        ui.run_all.click(self._with_progress(self.on_run_all), [*settings, ui.case, ui.results], [ui.summary, ui.results, ui.page, ui.result])
 
     # ------------------------------------------------------------ Gradio-specific wrappers
     def _click_handler(self):
         """``on_click`` with the click position (Gradio fills an argument annotated ``SelectData``)."""
-        def handler(name, pts, results, mode, label, view, evt):
-            return self.on_click(name, pts, results, (float(evt.index[0]), float(evt.index[1])), mode, label, view)
+        def handler(name, pts, results, evt):
+            return self.on_click(name, pts, results, (float(evt.index[0]), float(evt.index[1])))
 
         handler.__annotations__["evt"] = self.gr.SelectData
         return handler
 
     def _with_progress(self, fn):
-        """``fn`` (five inputs) with a progress bar.
+        """``fn`` (four inputs) with a progress bar.
 
         Gradio fills an argument whose default is ``gr.Progress()``, but only a named positional one,
-        so the wrapper spells the five inputs out instead of taking ``*args``.
+        so the wrapper spells the four inputs out instead of taking ``*args``.
         """
-        def handler(a, b, c, d, e, progress=self.gr.Progress()):
-            return fn(a, b, c, d, e, progress=progress)
+        def handler(a, b, c, d, progress=self.gr.Progress()):
+            return fn(a, b, c, d, progress=progress)
 
         return handler
 
@@ -194,26 +180,33 @@ class _TestCaseActions:
         """The case store at the config's ``testcases.root``."""
         return TestCaseStore(load_config(self.config_path).testcases.root)
 
-    def _view(self, name: str | None, label: str | None, zoom: bool) -> dict | None:
-        """What the page shows: zoomed on the chosen diagram (when ``zoom``), else the whole page."""
-        if not name:
-            return None
-        case = self._store().load(name)
-        return focus_view(case, label) if zoom and label else page_view(case)
-
-    def _page(self, name: str | None, results: dict | None, view: dict | None = None, pending: list | None = None,
-              box: list | None = None) -> np.ndarray | None:
-        """The case's page (RGB), or the ``view``'s part of it, with the marked diagrams, their lines
-        and ovals, the last run's result and what is being selected."""
+    def _image(self, store: TestCaseStore, case) -> np.ndarray:
+        """The case's page (BGR), as the image file is."""
         from .vision.image_utils import load_image
 
+        return load_image(str(store.image_path(case)))
+
+    def _page(self, name: str | None, results: dict | None, pending: list | None = None, box: list | None = None) -> np.ndarray | None:
+        """The case's page (RGB) with the marked diagrams, their lines and ovals, the last run's
+        result and what is being selected."""
         if not name:
             return None
         store = self._store()
         case = store.load(name)
         result = CaseResult.model_validate(results[name]) if results and name in results else None
-        img = draw_case(load_image(str(store.image_path(case))), case, result, pending, view or page_view(case), box)
-        return img[:, :, ::-1]
+        return draw_case(self._image(store, case), case, result, pending, selection=box)[:, :, ::-1]
+
+    def _drawing(self, name: str | None, label: str | None) -> tuple:
+        """The drawing pad for a marked diagram (its expected lines and ovals drawn on it) and the
+        pad's view; an empty pad when there is no such diagram."""
+        d = None
+        if name and label:
+            store = self._store()
+            case = store.load(name)
+            d = next((x for x in case.diagrams if x.label == label), None)
+        if d is None:
+            return None, None
+        return editor_value(self._image(store, case), d.bbox, d.lines, d.ovals)
 
     def _marked(self, name: str | None, value: str | None = None):
         """The dropdown of marked diagrams of a case."""
@@ -232,124 +225,89 @@ class _TestCaseActions:
         return self.gr.update(choices=names, value=name if name in names else None)
 
     def on_case(self, name, results):
-        """A case was picked: show its whole page and marked diagrams, clear the selection."""
+        """A case was picked: show its page and marked diagrams, clear the selection and the pad."""
         res = (results or {}).get(name)
         text = result_markdown(CaseResult.model_validate(res)) if res else ""
-        msg = "Click two opposite corners round a diagram." if name else "Pick or create a case."
-        view = self._view(name, None, False)
-        return name, [], None, self._page(name, results, view), view, self._marked(name), msg, text
+        msg = "Click two opposite corners round a diagram, or pick a marked diagram to draw it." if name else "Pick or create a case."
+        return name, [], None, self._page(name, results), self._marked(name), msg, text, None, None
 
     def on_create(self, name, image_path, results):
         """Create a case from the uploaded page and open it."""
         if not image_path or not (name or "").strip():
-            return self._hint("Give the case a name and an image.", 11)
+            return self._hint("Give the case a name and an image.", 12)
         try:
             case = self._store().create(name, image_path)
         except (FileExistsError, ValueError) as e:
-            return self._hint(str(e), 11)
+            return self._hint(str(e), 12)
         cases = self.gr.update(choices=self._store().names(), value=case.name)
         return (cases, *self.on_case(case.name, results), "", None)
 
     def on_delete(self, name):
         """Delete the open case with its image."""
         if not name:
-            return self._hint("Pick a case first.", 9)
+            return self._hint("Pick a case first.", 10)
         self._store().delete(name)
-        return (self.gr.update(choices=self._store().names(), value=None), None, [], None, None, None,
-                self.gr.update(choices=[], value=None), f"Deleted **{name}**.", "")
+        return (self.gr.update(choices=self._store().names(), value=None), None, [], None, None,
+                self.gr.update(choices=[], value=None), f"Deleted **{name}**.", "", None, None)
 
-    # ------------------------------------------------------------ marking and drawing
-    def on_click(self, name, pts, results, xy: tuple[float, float], mode: str = CLICK_BOX, label: str | None = None,
-                 view: dict | None = None):
-        """A click on the page, at ``xy`` of the picture shown (outputs: points, box, page, message,
-        lines, ovals). The click is mapped back onto the image file through ``view``.
-
-        * box mode: first click a corner, second click the box is selected, ready to be marked;
-        * a line mode: first click one end, second the other, and the line is added at once to the
-          diagram chosen in the list (heavy or thin as the mode says);
-        * oval mode: two opposite corners of the box round the oval, added at once the same way.
-        """
-        keep = self.gr.update()
+    # ------------------------------------------------------------ marking
+    def on_click(self, name, pts, results, xy: tuple[float, float]):
+        """First click: a corner; second click: the box is selected, ready to be marked."""
         if not name:
-            return pts, None, keep, "Pick or create a case first.", keep, keep
-        xy = view_to_file(view, *xy)
-        drawing = mode in DRAWING
-        if drawing and not label:
-            return [], None, keep, "Choose the diagram to draw in from **Marked diagrams** first.", keep, keep
+            return pts, None, self.gr.update(), "Pick or create a case first."
         if not pts:
-            first = {
-                CLICK_OVAL: "First corner set: click the opposite corner round the oval.",
-                CLICK_BOX: "First corner set: click the opposite corner.",
-            }.get(mode, "First end set: click the other end of the line.")
-            return [list(xy)], None, self._page(name, results, view, list(xy)), first, keep, keep
-        if mode == CLICK_OVAL:
-            d = self._find(self._store().add_oval(name, label, pts[0], xy), label)
-            msg = f"Added oval O{len(d.ovals)} to **{label}**: click the next oval's first corner."
-            return [], None, self._page(name, results, view), msg, keep, ovals_text(d.ovals)
-        if drawing:
-            d = self._find(self._store().add_line(name, label, pts[0], xy, heavy=mode == CLICK_HEAVY), label)
-            kind = "heavy" if mode == CLICK_HEAVY else "thin"
-            msg = f"Added {kind} line {len(d.lines)} to **{label}**: click the next line's first end."
-            return [], None, self._page(name, results, view), msg, lines_text(d.lines), keep
+            return [list(xy)], None, self._page(name, results, list(xy)), "First corner set: click the opposite corner."
         (x0, y0), (x1, y1) = pts[0], xy
         box = [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
-        msg = f"Selected {[int(v) for v in box]}: press **Mark the selected box**."
-        return [], box, self._page(name, results, view, None, box), msg, keep, keep
+        return [], box, self._page(name, results, None, box), f"Selected {[int(v) for v in box]}: press **Mark the selected box**."
 
-    @staticmethod
-    def _find(case, label: str):
-        """The marked diagram called ``label`` of ``case``."""
-        return next(d for d in case.diagrams if d.label == label)
-
-    def on_mark(self, name, box, label, egif, text, lines, ovals, results, zoom: bool = True):
-        """Mark the selected box as a diagram of the case, with what it is expected to say; the new
-        diagram is chosen in the list (and zoomed on), ready for its lines and ovals."""
+    def on_mark(self, name, box, label, egif, text, results):
+        """Mark the selected box as a diagram of the case; it is chosen in the list and opened in
+        the drawing pad, ready for its lines and ovals."""
         if not name or not box:
-            return self._hint("Select a diagram first: click two opposite corners on the page.", 11)
+            return self._hint("Select a diagram first: click two opposite corners on the page.", 10)
         try:
-            case = self._store().add_diagram(name, box, label or "", egif or "", text or "", parse_lines(lines), parse_ovals(ovals))
+            case = self._store().add_diagram(name, box, label or "", egif or "", text or "")
         except ValueError as e:
-            return self._hint(str(e), 11)
+            return self._hint(str(e), 10)
         d = case.diagrams[-1]
-        view = self._view(name, d.label, zoom)
-        msg = f"Marked **{d.label}** ({len(case.diagrams)} in all). Now draw its lines and ovals: set the click mode to a line or an oval."
-        return ([], None, self._page(name, results, view), view, self._marked(name, d.label), msg,
-                d.label, d.egif, d.text, lines_text(d.lines), ovals_text(d.ovals))
+        msg = f"Marked **{d.label}** ({len(case.diagrams)} in all). Now draw its lines and ovals in the pad under the page."
+        return ([], None, self._page(name, results), self._marked(name, d.label), msg, d.label, d.egif, d.text,
+                *self._drawing(name, d.label))
 
-    def on_pick_marked(self, name, label, zoom: bool = True, results=None):
-        """A marked diagram was chosen in the list: show what it is expected to say (label, EGIF,
-        words, lines, ovals) and zoom the page on it (outputs: the form, page, view, points, box)."""
+    def on_pick_marked(self, name, label):
+        """A marked diagram was chosen in the list: its label, EGIF and words in the form, and the
+        diagram in the drawing pad with its expected lines and ovals (outputs: form, pad, view)."""
         d = next((d for d in self._store().load(name).diagrams if d.label == label), None) if name and label else None
-        view = self._view(name, d.label if d else None, zoom)
-        form = (d.label, d.egif, d.text, lines_text(d.lines), ovals_text(d.ovals)) if d else ("", "", "", "", "")
-        return (*form, self._page(name, results, view), view, [], None)
+        form = (d.label, d.egif, d.text) if d else ("", "", "")
+        return (*form, *self._drawing(name, label))
 
-    def on_zoom(self, name, label, zoom, results):
-        """The zoom was switched on or off: the page shows the chosen diagram or the whole page."""
-        view = self._view(name, label, zoom)
-        return self._page(name, results, view), view, [], None
-
-    def on_save(self, name, label, egif, text, lines, ovals, results, view=None):
-        """Save the form's EGIF, words, lines and ovals to the diagram chosen in the list."""
+    def on_save(self, name, label, egif, text, results):
+        """Save the form's EGIF and words to the diagram chosen in the list."""
         if not name or not label:
             return self._hint("Choose a marked diagram in the list first.", 2)
-        try:
-            case = self._store().update_diagram(name, label, egif or "", text or "", parse_lines(lines), parse_ovals(ovals))
-        except ValueError as e:
-            return self._hint(str(e), 2)
-        d = self._find(case, label)
-        said = f"{len(d.lines)} line(s), {len(d.ovals)} oval(s), {'words' if d.text else 'no words'}, {'EGIF' if d.egif else 'no EGIF'}"
-        return self._page(name, results, view), f"Saved **{label}**: {said}."
+        self._store().update_diagram(name, label, egif or "", text or "")
+        return self._page(name, results), f"Saved the EGIF and words of **{label}**."
+
+    def on_save_drawing(self, name, label, value, view, results):
+        """Read the lines and ovals drawn on the pad and save them as the chosen diagram's expected
+        ones (they replace what was saved). The pad is redrawn from what was read, so the person
+        sees how the drawing was understood (outputs: page, message, pad, view)."""
+        if not name or not label or view is None:
+            return self._hint("Choose a marked diagram in the list first: it opens in the drawing pad.", 4)
+        lines, ovals = read_strokes(value, view)
+        self._store().update_diagram(name, label, lines=lines, ovals=ovals)
+        msg = f"Saved the drawing of **{label}**: {describe(lines, ovals)}."
+        return (self._page(name, results), msg, *self._drawing(name, label))
 
     def on_unmark(self, name, label, results):
-        """Unmark the diagram chosen in the list; the whole page is shown again."""
+        """Unmark the diagram chosen in the list (the pad is emptied)."""
         if not name or not label:
-            return self._hint("Choose a marked diagram first.", 4)
+            return self._hint("Choose a marked diagram first.", 5)
         case = self._store().remove_diagram(name, label)
-        view = self._view(name, None, False)
-        return self._page(name, results, view), view, self._marked(name), f"Unmarked **{label}** ({len(case.diagrams)} left)."
+        return self._page(name, results), self._marked(name), f"Unmarked **{label}** ({len(case.diagrams)} left).", None, None
 
-    def on_prefill(self, name, workflow, no_vlm, results, view=None, progress=None):
+    def on_prefill(self, name, workflow, no_vlm, results, progress=None):
         """Mark the app's own diagrams as a starting point; boxes over an existing mark are skipped.
 
         Saves clicking when the app is nearly right: the person then unmarks the wrong ones and adds
@@ -371,10 +329,10 @@ class _TestCaseActions:
             if all(box_iou(f.bbox, d.bbox) < 0.5 for d in store.load(name).diagrams):
                 store.add_diagram(name, f.bbox)
                 added += 1
-        return self._page(name, results, view), self._marked(name), f"Added the app's {added} diagram(s): now unmark the wrong ones and mark the missing ones."
+        return self._page(name, results), self._marked(name), f"Added the app's {added} diagram(s): now unmark the wrong ones and mark the missing ones."
 
     # ------------------------------------------------------------ running
-    def on_run(self, name, workflow, no_vlm, results, view=None, progress=None):
+    def on_run(self, name, workflow, no_vlm, results, progress=None):
         """Analyse the case's page and compare with the marked diagrams."""
         if not name:
             return self._hint("Pick a case first.", 3)
@@ -383,9 +341,9 @@ class _TestCaseActions:
         store = self._store()
         result, _ = run_case(store, store.load(name), self._config(workflow, no_vlm))
         results = {**(results or {}), name: result.model_dump()}
-        return self._page(name, results, view), result_markdown(result), results
+        return self._page(name, results), result_markdown(result), results
 
-    def on_run_all(self, workflow, no_vlm, name, results, view=None, progress=None):
+    def on_run_all(self, workflow, no_vlm, name, results, progress=None):
         """Run every case; the summary lists them and the open case's page shows its result."""
         store, cfg = self._store(), self._config(workflow, no_vlm)
         names = store.names()
@@ -400,4 +358,4 @@ class _TestCaseActions:
             results[n] = r.model_dump()
             out.append(r)
         shown = result_markdown(CaseResult.model_validate(results[name])) if name in results else ""
-        return summary_markdown(out), results, self._page(name, results, view), shown
+        return summary_markdown(out), results, self._page(name, results), shown

@@ -746,13 +746,24 @@ def focus_view(case: TestCase, label: str | None) -> dict:
     d = next((d for d in case.diagrams if d.label == label), None) if label else None
     if d is None:
         return page_view(case)
-    x0, y0, x1, y1 = d.bbox
+    return focus_box(d.bbox, case.width, case.height)
+
+
+def focus_box(bbox: list[float], width: int, height: int) -> dict:
+    """The view of a box of a ``width`` × ``height`` page, with some room round it, enlarged so its
+    longer side is about :data:`FOCUS_SIDE` screen pixels."""
+    x0, y0, x1, y1 = bbox
     m = max(20.0, FOCUS_MARGIN * max(x1 - x0, y1 - y0))
     # whole pixels, so the picture cut from the page and the click mapping agree exactly
     x0, y0 = float(max(0, int(np.floor(x0 - m)))), float(max(0, int(np.floor(y0 - m))))
-    x1, y1 = float(min(case.width, int(np.ceil(x1 + m)))), float(min(case.height, int(np.ceil(y1 + m))))
+    x1, y1 = float(min(width, int(np.ceil(x1 + m)))), float(min(height, int(np.ceil(y1 + m))))
     k = min(FOCUS_MAX_ZOOM, max(1.0, FOCUS_SIDE / max(1.0, x1 - x0, y1 - y0)))
     return {"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0, "k": k}
+
+
+def picture_of(image_bgr: np.ndarray, view: dict) -> np.ndarray:
+    """The view's part of the page, enlarged (BGR), with nothing drawn on it."""
+    return _Canvas(image_bgr, view).img
 
 
 def view_to_file(view: dict | None, x: float, y: float) -> tuple[float, float]:
