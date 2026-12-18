@@ -348,6 +348,12 @@ The **Steps** tab in the Analyse tab shows the analysis like a notebook: one cel
 
 **■ Stop** (next to Analyse, enabled while an analysis runs) ends it: the steps done so far stay in the notebook, with a note saying where it stopped. A VLM or OCR call already running cannot be cut in half, so it finishes in the background and the analysis stops right after it, without anything more being shown; Analyse can be pressed again at once. The preprocessing cell shows the scan next to the polished ink (the cut text in red), the page survey its diagram regions, the text-only step its blocks, and every other step the detections so far. Skipped steps are greyed out. Click any picture to zoom: the mouse wheel zooms at the pointer, dragging moves the picture, a double-click switches between fit and actual pixels (keys `+`, `-`, `0`, `1`), and Esc closes it. The pictures are kept at the working image's resolution so there is detail to zoom into. From the command line, `drawid analyze page.jpg --steps` writes the same notebook as `<name>_steps.html` (`orchestrator.step_images: true`).
 
+**Step by step** (under Analyse): one button per step, to run the analysis in the order you choose and see what each step does on the result of the others.
+- Each click runs that one step on the same analysis, which is kept between clicks; the Steps notebook gets its cell and every result tab shows the analysis as it is now. **■ Stop** works here too.
+- The buttons show where you are: **✓** done, **▶** ready (highlighted), **·** needs another step first. Clicking a step that is not ready says which step it needs (e.g. *shapes needs preprocessed first: run preprocess*). A done step can be run again, except preprocess, which is done once.
+- Under the buttons: the steps run so far, in order (e.g. `preprocess → triage → shapes`), and what is available for the next ones.
+- **✔ Finish** does what the full analysis does at the end (final nesting, tidy ids, the readings built on them) and saves to the database when that box is ticked. **↺ Start over** begins again; uploading another image or changing a setting does it too, at the next click.
+
 ## The Agents tab and the VLM's own reading
 
 - **Agents tab:** one row per agent, with its step in the workflow from the Workflow tab (`off` when switched off there), the facts it needs and gives, which VLM it would use with the current config, and its parameters. Click a row for details: which agents feed it and which use its output, what re-running it makes stale, and its config section.
