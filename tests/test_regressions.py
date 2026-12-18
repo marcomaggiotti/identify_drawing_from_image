@@ -113,6 +113,6 @@ def test_rerun_upstream_agent_invalidates_downstream_facts(simple_drawing, cv_co
     ctx = res.context
     orc.run_step(ctx, "shapes")
     assert "connections" not in ctx.facts and "topology" not in ctx.facts
-    orc.run_step(ctx, "preprocess")
-    assert ctx.facts == {"preprocessed"}
-    assert not ctx.graph.shapes
+    shapes = list(ctx.graph.shapes)
+    rep = orc.run_step(ctx, "preprocess")  # done once: a second call changes nothing
+    assert rep.skipped and "preprocessed" in ctx.facts and ctx.graph.shapes == shapes

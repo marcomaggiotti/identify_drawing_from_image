@@ -58,6 +58,9 @@ def build_app(config_path: str | None = None):
         build_database_tab(gr, config_path)
         build_testcases_tab(gr, config_path, workflow)
         analysed = _connect_analysis(gr, config_path, controls, views, workflow)
+        from .ui_stepwise import connect_stepwise
+
+        connect_stepwise(gr, config_path, controls.stepwise, controls, views, workflow)
         DiagramSegments(gr, views).connect()
         views.to_case.connect(views, analysed)
     return app
@@ -139,10 +142,14 @@ def _analyse_controls(gr, base_cfg) -> _AnalyseControls:
     with gr.Row():  # right under the drawing, before the options
         go = gr.Button("Analyse", variant="primary", scale=3)
         stop = gr.Button("■ Stop", variant="stop", scale=1, interactive=False)  # enabled while an analysis runs
+    from .ui_stepwise import build_stepwise
+
+    stepwise = build_stepwise(gr)  # under Analyse: run the steps one by one, in the order clicked
     c = _AnalyseControls(
         image=image,
         go=go,
         stop=stop,
+        stepwise=stepwise,
         vlm=gr.Dropdown(choices, value=base_cfg.default_vlm if base_cfg.default_vlm in choices else "auto", label="VLM for all agents (auto = every available VLM reads the picture)"),
         custom=gr.Textbox(label="custom VLM spec", placeholder="ollama:qwen2.5vl:7b  |  openai_compatible:Qwen/Qwen2.5-VL-7B-Instruct@http://localhost:8000/v1"),
         diagram_vlms=_diagram_vlms_picker(gr, base_cfg, status),
