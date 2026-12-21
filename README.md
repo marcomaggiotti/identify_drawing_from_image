@@ -33,6 +33,8 @@ The system learns in two loops: synthetic pages with exact ground truth train th
 
 *The diagram sources are in [`docs/diagrams/`](docs/diagrams) as HTML. Edit them and re-render with any browser screenshot tool.*
 
+**The whole workflow, step by step**, from polishing the scan to consensus and search, with what is done and what is still missing: [`docs/PROJECT_AND_WORKFLOW.md`](docs/PROJECT_AND_WORKFLOW.md).
+
 ---
 
 ## Architecture
