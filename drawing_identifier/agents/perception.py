@@ -15,7 +15,7 @@ from ..schema import BBox, Connection, ConnectionType, Endpoint, ImageInfo, Shap
 from ..vision.geometry import resample_polyline, simplify
 from ..vision.lines import LineParams, extract_lines, shape_ring_mask
 from ..vision.image_utils import rotate
-from ..vision.preprocess import preprocess
+from ..vision.preprocess import polisher_for, preprocess
 from ..vision.shapes import ShapeDetectorParams, detect_shapes
 from ..vision.text_layout import estimate_text_height, group_text
 from ..vision.topology import update_topology
@@ -65,7 +65,7 @@ class PreprocessAgent(Agent):
     def _preprocess(self, ctx: AnalysisContext, rotation: int | None):
         """Run the image preprocessing with this step's settings; ``None`` estimates the rotation."""
         cfg = self.config.preprocess
-        return preprocess(ctx.original, cfg.max_side, cfg.crop_page, rotation, cfg.remove_rules, polish=cfg.polish, orientation=cfg.orientation_params)
+        return preprocess(ctx.original, rotation, polisher_for(cfg), cfg.orientation_params)
 
     def _orient_with_vlm(self, ctx: AnalysisContext, prep, how: str):
         """Ask the VLM whether the page is upside down, when the settings say it is worth a call.

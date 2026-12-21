@@ -140,7 +140,7 @@ def diagram_check_prompt(reading: str) -> str:
 PLANNER_PROMPT = """You coordinate a team of agents that analyse a hand drawing.
 Goal: find every shape (and its type), how shapes are nested/connected, and what is written inside and near them.
 
-Agents you can call (only those marked ready can run now):
+Agents you can call, as tools (only those marked [ready] can run now; [done] ones already gave their results):
 {agents}
 
 Current state:
@@ -149,8 +149,9 @@ Current state:
 Recent history:
 {history}
 
-Choose the next agent to run, or "finish" when the analysis is complete and verified.
-Return ONLY JSON: {{"action": "<agent name or finish>", "params": {{}}, "reason": "short"}}"""
+Choose the next tool to call, or "finish" when the analysis is complete and verified.
+Set "params" only to settings the tool lists (leave it empty to use its defaults).
+Return ONLY JSON: {{"action": "<tool name or finish>", "params": {{}}, "reason": "short"}}"""
 
 
 # ----------------------------------------------------------------- coordinates

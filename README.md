@@ -55,7 +55,7 @@ flowchart LR
 Agents never call each other. They read and write a shared **blackboard** (the `AnalysisContext` with the `DiagramGraph` being built), and the **orchestrator** decides who runs next:
 
 * `pipeline` mode (default) runs a fixed plan, then a **verification loop**. The verifier VLM sees the drawing next to a numbered overlay of the current detections ("set-of-marks"), corrects them, and can ask agents to re-run (for example, a relaxed shape re-scan or a re-read of the text).
-* `planner` mode lets a VLM pick the next agent at every step, based on the blackboard state, the agent descriptions and the history. Invalid or premature choices fall back to the default plan, so a weak planner can't break the run.
+* `planner` mode lets a VLM pick the next agent at every step, based on the blackboard state, the agents (as LangChain tools with their settings) and the history. Invalid or premature choices fall back to the default plan, so a weak planner can't break the run.
 
 | agent | does | uses |
 |---|---|---|
@@ -244,11 +244,19 @@ The result is stored in `graph.eg` (areas, spots, lines, issues), written to `<p
 
 ## LangChain / LangGraph: where and why
 
-LangChain is used where it saves code, not as a framework around everything (`pip install 'drawing-identifier[langchain]'`, included by the launchers):
+LangChain is used where it saves code, not as a framework around everything. `langchain-core` is installed with the project; LangGraph and the `langchain` VLM provider come with `pip install 'drawing-identifier[langchain]'` (included by the launchers).
+
+- **Every agent is a LangChain tool** (`agents/lc_tools.py`, `AgentToolkit`). Each agent becomes a `StructuredTool` with its name, its description and a typed settings schema, for example `shapes(mode: replace|merge, relax: bool, min_shape_scale, fit_threshold, gap_close_scale)`, `text_reader(force, ids)`, `eg(force)`; plus a `finish` tool. Calling a tool:
+  - refuses when the step cannot run yet, with what to run first (*shapes needs preprocessed first: run preprocess*), or when it needs a VLM and has none;
+  - checks the settings with the schema: unknown settings are dropped, and an invalid value (`mode: "bogus"`) does not reach the image code (the step runs with its defaults);
+  - runs the agent on the shared blackboard and returns a LangChain `ToolMessage`: the agent's summary as the text a model reads, its `AgentReport` as the artifact.
+
+  The **planner** mode and the Analyse tab's **Step by step** buttons both call these tools. Because they are standard LangChain tools, the same list can be given to any chat model that calls tools natively (`model.bind_tools(toolkit.tools)`), shown in LangSmith, or used in a LangGraph `ToolNode`.
+- **The planner is a LangChain chain** (`agents/planner.py`): a `PromptTemplate` filled with the tools and their state (`[ready]`, `[done]`, `[waiting]`, `[unavailable]`), the analysis so far and the recent history, sent with a small picture of the page to the planner VLM; its JSON answer is read into a `PlannerChoice` (tool, settings, reason) and the tool is called. The choice is asked as JSON rather than through native tool calling because the local VLMs (Qwen, SmolVLM) answer JSON reliably but do not all support tool calling. A choice that cannot be taken (unknown, not ready, a step that already failed, the same step a third time in a row, `finish` before the nesting is known) is replaced by the fixed pipeline's next step.
 
 - **Running the workflow: `orchestrator.mode: langgraph`** (Analyse tab: *langgraph*). The workflow is already a graph, so LangGraph runs the graph drawn in the Workflow tab directly. The verifier's "check, repair, check again" loop becomes a conditional edge with a cycle (`drawid workflow --langgraph` prints the compiled graph as Mermaid). LangGraph also adds step streaming, checkpointing and LangSmith tracing (`LANGSMITH_TRACING=true`). Steps still run one at a time, because every agent writes to the same shared graph. The results are identical to `pipeline` mode, which stays the default and needs no extra package.
 - **More VLM providers: `provider: langchain`**. LangChain's `init_chat_model` reaches dozens of providers (AWS Bedrock, Azure, Vertex, Mistral, Groq, Together, ...) through one adapter. For example, `--vlm langchain:mistralai:pixtral-large-latest` (install the provider's LangChain package, here `langchain-mistralai`).
-- **Not used for** the agents themselves (computer vision plus our own VLM calls on images), the consensus cascade, or the main VLM providers. Those keep their own code: no extra dependencies, and direct control over image limits, JSON mode and token accounting.
+- **Not used for** the agents' own work (computer vision plus our own VLM calls on images), the consensus cascade, or the main VLM providers. Those keep their own code: direct control over image limits, JSON mode and token accounting. A tool only decides *whether* its agent may run now and *with which settings*.
 
 ## Text-only parts of the page
 
@@ -685,7 +693,7 @@ The code follows the rules of Robert C. Martin's *Clean Code*:
 
 ```
 drawing_identifier/
-  agents/        base (Agent, blackboard), perception agents, VLM agents, diagram check (every VLM checks each diagram), logic (existential graphs), orchestrator (workflow / planner)
+  agents/        base (Agent, blackboard), perception agents, VLM agents, diagram check (every VLM checks each diagram), logic (existential graphs), orchestrator (makes and runs the agents), lc_tools (the agents as LangChain tools), planner (the VLM planner, a LangChain chain), lc_graph (LangGraph runner), result (AnalysisResult)
   vision/        image_utils (load_image, rotate, estimate_rotation, ImagePolisher: crop, resize, flatten, binarise, specks, rules), preprocess (orientation, stroke width),
                  shapes, lines, text_layout, topology, geometry, oval_ensemble, clean, text_blocks
   vlm/           backends (anthropic, openai/compatible, gemini, ollama, hf, mock) + registry

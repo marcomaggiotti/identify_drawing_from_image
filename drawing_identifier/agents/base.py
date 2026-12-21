@@ -20,6 +20,10 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class AgentReport:
+    """What one run of an agent says about itself: a line for people (``summary``), the key numbers
+    for the code (``data``), whether it really ran (``skipped``: no VLM, a failure, nothing to do)
+    and how long it took. The results themselves are on the blackboard."""
+
     agent: str
     summary: str
     data: dict[str, Any] = field(default_factory=dict)
@@ -57,13 +61,20 @@ class AnalysisContext:
 
     @property
     def sw(self) -> float:
+        """The pen's stroke width in pixels (2 before preprocessing measured it); most thresholds scale with it."""
         return self.prep.stroke_width if self.prep is not None else 2.0
 
     @property
     def th(self) -> float:
+        """The typical height of a line of writing: measured by the text layout, else six stroke widths."""
         return self.text_height or max(10.0, 6 * self.sw)
 
+    def given_up(self) -> set[str]:
+        """The agents that were skipped or failed in this analysis (not worth asking again)."""
+        return {r.agent for r in self.reports if r.skipped}
+
     def log(self, agent: str, message: str, seconds: float = 0.0, **data: Any) -> None:
+        """Add a line to the trace (the agent trace under the result and ``graph.trace``)."""
         self.graph.trace.append(TraceEvent(step=self.step, agent=agent, message=message, data=data, seconds=round(seconds, 3)))
 
     def state_summary(self) -> str:
@@ -103,13 +114,16 @@ class Agent:
     invalidates: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, config: AppConfig, vlm: VLMBackend | None = None):
+        """An agent working with ``config``'s settings and ``vlm`` (None: classical methods only)."""
         self.config = config
         self.vlm = vlm
 
     def ready(self, ctx: AnalysisContext) -> bool:
+        """Everything this agent needs is on the blackboard, and the analysis was not stopped."""
         return all(r in ctx.facts for r in self.requires) and "stop" not in ctx.facts
 
     def can_run(self) -> bool:
+        """False for an agent that needs a VLM when it has none."""
         return not (self.needs_vlm and self.vlm is None)
 
     def __call__(self, ctx: AnalysisContext, **params: Any) -> AgentReport:
@@ -164,12 +178,15 @@ class Agent:
         progress.emit("step_done", cell=cell, context=ctx)
 
     def run(self, ctx: AnalysisContext, **params: Any) -> AgentReport:  # pragma: no cover - abstract
+        """The agent's own work on the blackboard; each agent implements it and returns its report."""
         raise NotImplementedError
 
     def describe(self) -> str:
+        """One line for people: the agent, what it does, and the VLM it uses."""
         vlm = f" [VLM: {self.vlm.name}]" if self.vlm else (" [no VLM]" if self.uses_vlm else "")
         return f"{self.name}: {self.description}{vlm}"
 
 
 def _jsonable(v: Any) -> bool:
+    """Whether a report value can go into the JSON trace as it is."""
     return isinstance(v, (str, int, float, bool, type(None), list, dict, tuple))
