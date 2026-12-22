@@ -7,7 +7,7 @@ rem API keys: put lines like  ANTHROPIC_API_KEY=sk-...  in a file named .env nex
 setlocal
 cd /d "%~dp0"
 
-set "EXTRAS=ui,ocr,anthropic,openai,gemini,langchain"
+set "EXTRAS=ui,ocr,anthropic,openai,gemini,langchain,search"
 rem Hugging Face downloads work without symlinks on Windows; hide that warning.
 set "HF_HUB_DISABLE_SYMLINKS_WARNING=1"
 if /i "%~1"=="full" set "EXTRAS=all"

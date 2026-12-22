@@ -7,6 +7,8 @@
     drawid db correct f-1a2b... tz-... "loves" # a person's reading of a zone
     drawid db export backup.jsonl              # every document, ready for Cosmos DB import
     drawid db push                             # copy the local database to Azure Cosmos DB
+    drawid db index                            # bring the diagram search index up to date
+    drawid db search "every man is mortal"     # find diagrams by words, meaning or graph
 """
 
 from __future__ import annotations
@@ -150,11 +152,45 @@ def cmd_delete(args) -> int:
     return 0
 
 
+def _search(args):
+    """The database and its diagram search (``search`` settings of the config), index refreshed."""
+    from ..search import DiagramSearch
+
+    cfg = config_from(args)
+    db = _db(args)
+    search = DiagramSearch.open(cfg.search)
+    print(f"{search.refresh(db).summary()} [{search.describe()}]")
+    return search
+
+
+def cmd_index(args) -> int:
+    """Embed the diagrams that are new or changed since the last time, drop deleted ones."""
+    _search(args)
+    return 0
+
+
+def cmd_search(args) -> int:
+    """Print the best diagrams for the query: score, page, label, status, words and agreed reading."""
+    from ..search import SearchFilter
+
+    search = _search(args)
+    filters = SearchFilter(statuses=args.status or [], file_id=args.file, kind=args.kind, min_cuts=args.min_cuts)
+    hits = search.search(args.query, filters, args.limit)
+    if not hits:
+        print("no diagram matches")
+    for hit in hits:
+        r = hit.record
+        print(f"{hit.score:.3f}  {r.file_name} {r.label}  [{r.status}]  words: {', '.join(r.words) or '-'}")
+        print(f"       {r.egif or '(no agreed graph)'}" + (f"  — {r.meanings[0]}" if r.meanings else ""))
+        print(f"       file {r.file_id}  diagram {r.id}  signals {hit.signals}")
+    return 0
+
+
 def register(sub) -> None:
     """Add ``drawid db <action>`` and its actions to the command line."""
     p = sub.add_parser("db", help="the drawings database (files, diagrams, text zones, consensus)")
     actions = p.add_subparsers(dest="db_cmd", required=True)
-    for add in (_add_add, _add_list, _add_export, _add_push, _add_show, _add_zone, _add_correct, _add_delete):
+    for add in (_add_add, _add_list, _add_export, _add_push, _add_show, _add_zone, _add_correct, _add_delete, _add_index, _add_search):
         add(actions)
 
 
@@ -224,3 +260,23 @@ def _add_delete(actions) -> None:
     d.add_argument("file_id")
     d.add_argument("--config")
     d.set_defaults(func=cmd_delete)
+
+
+def _add_index(actions) -> None:
+    """``drawid db index``."""
+    q = actions.add_parser("index", help="bring the diagram search index up to date")
+    q.add_argument("--config")
+    q.set_defaults(func=cmd_index)
+
+
+def _add_search(actions) -> None:
+    """``drawid db search QUERY [--status S] [--file ID] [--kind K] [--min-cuts N] [--limit N]``."""
+    q = actions.add_parser("search", help="find diagrams by their words, meaning or graph (EGIF)")
+    q.add_argument("query", help='words ("mortal man"), a sentence, or a graph ("~[ (man x) ~[ (mortal x) ] ]"); "" lists')
+    q.add_argument("--status", action="append", help="keep only this consensus status (repeatable)")
+    q.add_argument("--file", help="only this file id")
+    q.add_argument("--kind", help='only diagrams of this kind ("existential", "flowchart")')
+    q.add_argument("--min-cuts", type=int, help="at least this many cuts in the agreed reading")
+    q.add_argument("--limit", type=int, default=10)
+    q.add_argument("--config")
+    q.set_defaults(func=cmd_search)

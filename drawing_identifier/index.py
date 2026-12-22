@@ -78,6 +78,11 @@ class LocalStore:
         self.points[pid] = payload
         self.vectors[pid] = np.asarray(vec, np.float32)
 
+    def delete(self, pid: str) -> None:
+        """Forget one point (it is gone from the files at the next :meth:`flush`)."""
+        self.points.pop(pid, None)
+        self.vectors.pop(pid, None)
+
     def flush(self) -> None:
         """Write all points to ``points.jsonl`` and their vectors, in the same order, to ``vectors.npy``."""
         ids = list(self.points)

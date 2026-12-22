@@ -26,7 +26,10 @@ AGENT_SLOTS = ["preprocess", "triage", "vlm_analyst", "text_reader", "verifier",
 
 # The diagram gallery is only a picker, so its thumbnails stay small however few diagrams there are
 # (Gradio gives each picture a whole column when there are fewer pictures than columns).
-CSS = "#diagram-gallery .grid-container { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)) !important; }"
+CSS = (
+    "#diagram-gallery .grid-container, #search-gallery .grid-container "
+    "{ grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)) !important; }"
+)
 
 
 def build_app(config_path: str | None = None):
@@ -38,6 +41,7 @@ def build_app(config_path: str | None = None):
     from .ui_agents import build_agents_tab
     from .ui_bench import build_benchmark_tab
     from .ui_database import build_database_tab
+    from .ui_search import build_search_tab
     from .ui_testcases import build_testcases_tab
     from .ui_workflow import build_workflow_tab
 
@@ -56,6 +60,7 @@ def build_app(config_path: str | None = None):
         workflow = build_workflow_tab(gr)
         build_agents_tab(gr, config_path, workflow, dict(zip(AGENT_SLOTS, controls.agent_dd)))
         build_database_tab(gr, config_path)
+        build_search_tab(gr, config_path)
         build_testcases_tab(gr, config_path, workflow)
         analysed = _connect_analysis(gr, config_path, controls, views, workflow)
         from .ui_stepwise import connect_stepwise

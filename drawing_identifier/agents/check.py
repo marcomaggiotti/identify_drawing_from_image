@@ -335,12 +335,25 @@ def comparison_rows(interps: list[Interpretation], answers: list[dict], supporte
     return rows
 
 
+def _check_note(a: dict) -> str:
+    """The note kept with a check's interpretation: its verdict, the kind of diagram the model saw and
+    the meaning it gave ("Every man is mortal."). The kind and meaning are what the search index
+    (``drawing_identifier/search``) uses to find a diagram by what it says, so they are stored, not
+    only shown on the diagram card."""
+    parts = [f"verdict: {a.get('verdict') or 'none'}"]
+    if a.get("kind"):
+        parts.append(f"kind: {a['kind']}")
+    if a.get("comment"):
+        parts.append(f"meaning: {a['comment']}")
+    return "; ".join(parts)
+
+
 def check_interpretation(a: dict) -> Interpretation:
     """A check's EGIF as an interpretation (``vlm-check:<model>``), weighed like any VLM reading."""
     tool = f"vlm-check:{a['model']}"
     if a.get("error"):
         return Interpretation(tool=tool, origin="vlm", error=a["error"])
-    it = Interpretation(tool=tool, origin="vlm", egif=a.get("egif", ""), note=f"verdict: {a.get('verdict') or 'none'}")
+    it = Interpretation(tool=tool, origin="vlm", egif=a.get("egif", ""), note=_check_note(a))
     if a.get("cuts") is not None:
         it.counts = {"cuts": int(a["cuts"]), "texts": len(a.get("words", []))}
     it.key = interpretation_key(it)

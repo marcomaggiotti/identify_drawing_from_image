@@ -206,6 +206,18 @@ class DatabaseConfig(BaseModel):
     cosmos_container: str = "items"
 
 
+class SearchConfig(BaseModel):
+    """Searching the diagrams of the database (drawing_identifier/search): embeddings, reranking, index."""
+
+    folder: str = "data/search"  # one sub-folder per embedder (their vectors have different sizes)
+    embedder: str = "auto"  # auto | hash | sentence-transformers model id (auto = the model below when installed)
+    semantic_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    reranker: str = "auto"  # auto | heuristic | cross-encoder model id (auto = the model below when installed)
+    cross_encoder: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    recall: int = 50  # candidates taken from the vector index before reranking
+    min_score: float = 0.2  # hits scoring below this after reranking are dropped
+
+
 class TestCasesConfig(BaseModel):
     """Test cases made by a person: their own diagram boxes on a page, checked against the analysis."""
 
@@ -247,6 +259,7 @@ class AppConfig(BaseModel):
     separate: SeparateConfig = Field(default_factory=SeparateConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     testcases: TestCasesConfig = Field(default_factory=TestCasesConfig)
+    search: SearchConfig = Field(default_factory=SearchConfig)
 
     def vlm_for(self, agent: str) -> str:
         return self.agent_vlms.get(agent, self.default_vlm)
