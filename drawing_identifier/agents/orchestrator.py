@@ -1,28 +1,32 @@
-"""Orchestrator: runs the agents either as a fixed plan with a verification loop
-("pipeline") or lets a VLM planner choose the next agent at every step ("planner")."""
+"""Orchestrator: makes the agents and runs them on a page.
+
+Three ways to run them (``orchestrator.mode``):
+
+* ``pipeline``: the workflow graph (Workflow tab) step by step, with the verification loop;
+* ``langgraph``: the same graph executed by LangGraph (:mod:`.lc_graph`);
+* ``planner``: a VLM chooses every next step among the agents exposed as LangChain tools
+  (:mod:`.planner`, :mod:`.lc_tools`).
+
+Whatever the mode, the analysis ends the same way (:meth:`Orchestrator._finalize`) and returns an
+:class:`~drawing_identifier.agents.result.AnalysisResult`.
+"""
 
 from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 
+from .. import progress
 from ..config import AppConfig, config_with, load_config
-from ..export.formats import describe, to_dot, to_mermaid
-from ..export.render import render_overlay
-from ..prompts import PLANNER_PROMPT, SYSTEM_PROMPT
-from ..schema import DiagramGraph
-from ..vision.image_utils import load_image
+from ..export.formats import describe
+from ..vision.image_utils import load_image, normalize_array
 from ..vlm.base import VLMBackend
 from ..vlm.registry import VLMRegistry
 from ..workflow import Workflow, WorkflowError, agent_catalog, default_workflow
-from ..eg import egif_file
-from .. import progress
 from . import lc_graph
 from .base import Agent, AgentReport, AnalysisContext
 from .check import DiagramCheckAgent
@@ -39,7 +43,11 @@ from .perception import (
     TriageAgent,
 )
 from .reasoning import TextReaderAgent, VerifierAgent, VLMAnalystAgent
+from .planner import Planner
+from .result import AnalysisResult
 from .scope import diagrams_ran
+
+__all__ = ["AGENT_CLASSES", "PIPELINE", "AnalysisResult", "Orchestrator", "analyze", "normalize_array"]
 
 log = logging.getLogger(__name__)
 
@@ -63,153 +71,6 @@ AGENT_CLASSES: list[type[Agent]] = [
 # the built-in analysis order (the default workflow without the verification loop)
 PIPELINE = [n.agent for n in default_workflow().order() if n.agent != "verifier"]
 
-PLANNER_PARAMS = {
-    "shapes": {"relax", "mode", "min_shape_scale", "fit_threshold", "gap_close_scale"},
-    "text_reader": {"force", "ids"},
-}
-
-
-@dataclass
-class AnalysisResult:
-    """The analysed graph with the context it was made in, and the views and files made from them."""
-
-    graph: DiagramGraph
-    context: AnalysisContext
-
-    @property
-    def image(self) -> np.ndarray:
-        """The upright working image."""
-        return self.context.image
-
-    def overlay(self) -> np.ndarray:
-        """The working image with the detections drawn on it."""
-        return render_overlay(self.context.image, self.graph)
-
-    def description(self, collapsible: bool = False) -> str:
-        """The graph described in plain text (``collapsible``: long problem lists folded, for Markdown views)."""
-        return describe(self.graph, collapsible=collapsible)
-
-    def text_only(self, frame: bool = True) -> np.ndarray:
-        """The prose of the page cut out onto blank paper (BGR, the corrected page geometry)."""
-        from ..vision.text_blocks import find_text_only, text_only_view
-
-        mask = self.context.artifacts.get("text_only_mask")
-        if mask is None:
-            prep = self.context.prep
-            if prep is None:
-                return np.full_like(self.context.image, 255)
-            ink = prep.page_ink
-            mask = find_text_only(prep.page_image, ink, prep.stroke_width, self.graph).mask
-        return text_only_view(self.context.page_image, mask, self.graph.text_blocks, frame=frame)
-
-    def diagram_crops(self) -> list[tuple[dict, np.ndarray]]:
-        """Each diagram found on the page with its crop of the (upright) working image."""
-        from ..vision.diagrams import crop
-
-        return [(d, crop(self.context.image, d)) for d in self.graph.diagrams]
-
-    def drawings_only(self) -> np.ndarray | None:
-        """The page with only the diagrams on white paper, or None when nothing was cut out.
-
-        After ``separate`` it is the diagram channel itself, cut out cleanly; after the older
-        ``preprocess.clean_prose`` cut, the text is wiped with the surrounding paper.
-        """
-        mask = self.context.artifacts.get("far_text_mask")
-        if mask is None:
-            return None
-        if "separated" in self.context.facts:
-            return self.context.image  # after separate the working image is the diagrams only
-        sw = self.context.sw
-        grow = max(3, int(round(3 * sw)) | 1)
-        cut = cv2.dilate(mask.astype(np.uint8), np.ones((grow, grow), np.uint8)) > 0
-        img = self.context.page_image
-        # the paper around the strokes: a max filter wipes out dark ink, a blur smooths it
-        k = max(9, int(round(8 * sw)) | 1)
-        paper = cv2.GaussianBlur(cv2.dilate(img, np.ones((k, k), np.uint8)), (k, k), 0)
-        out = img.copy()
-        out[cut] = paper[cut]
-        return out
-
-    def save(self, out_dir: str | Path, stem: str | None = None, include_trace: bool = True) -> dict[str, str]:
-        """Write the result's files (JSON, overlay, working image, DOT, Mermaid, description, and the
-        optional views) to ``out_dir``; returns {kind: path}."""
-        out = Path(out_dir)
-        out.mkdir(parents=True, exist_ok=True)
-        stem = stem or (Path(self.context.source).stem if self.context.source else "drawing")
-        paths = {
-            "json": out / f"{stem}.json",
-            "overlay": out / f"{stem}_overlay.png",
-            "working": out / f"{stem}_working.png",
-            "dot": out / f"{stem}.dot",
-            "mermaid": out / f"{stem}.mmd",
-            "description": out / f"{stem}.md",
-        }
-        paths["json"].write_text(self.graph.to_json(include_trace=include_trace), encoding="utf-8")
-        cv2.imwrite(str(paths["overlay"]), self.overlay())
-        cv2.imwrite(str(paths["working"]), self.context.page_image)
-        paths["dot"].write_text(to_dot(self.graph), encoding="utf-8")
-        paths["mermaid"].write_text(to_mermaid(self.graph), encoding="utf-8")
-        self._save_optional_views(out, stem, paths)
-        paths["description"].write_text(self._markdown(stem), encoding="utf-8")
-        return {k: str(v) for k, v in paths.items()}
-
-    def _save_optional_views(self, out: Path, stem: str, paths: dict[str, Path]) -> None:
-        """The views that exist only for some analyses: text only, diagram crops, drawings only,
-        the step-by-step notebook and the existential-graph reading."""
-
-        def write_image(key: str, name: str, image: np.ndarray) -> None:
-            paths[key] = out / f"{stem}{name}.png"
-            cv2.imwrite(str(paths[key]), image)
-
-        if self.graph.text_blocks:
-            write_image("text_only", "_text_only", self.text_only())
-        for d, img in self.diagram_crops():
-            write_image(f"diagram_{d['id']}", f"_diagram_{d['id']}", img)
-        drawings = self.drawings_only()
-        if drawings is not None:
-            write_image("drawings_only", "_drawings_only", drawings)
-        if self.context.snapshots:
-            from ..export.steps import steps_page
-
-            paths["steps"] = out / f"{stem}_steps.html"
-            paths["steps"].write_text(steps_page(self.context.snapshots, f"{stem}: step by step"), encoding="utf-8")
-        if self.graph.eg:
-            paths["egif"] = out / f"{stem}.egif"
-            paths["egif"].write_text(egif_file(self.graph.eg["egif"], self.graph.eg["fol"]), encoding="utf-8")
-
-    def _markdown(self, stem: str) -> str:
-        """The description file: summary, description, agent trace and the Mermaid diagram."""
-        md = [f"# {stem}", ""]
-        if self.graph.summary:
-            md += [f"> {self.graph.summary}", ""]
-        md += [self.description(collapsible=True), "", "## Agent trace", ""]
-        md += [f"{e.step}. **{e.agent}** ({e.seconds:.1f}s): {e.message}" for e in self.graph.trace]
-        md += ["", "```mermaid", to_mermaid(self.graph), "```"]
-        return "\n".join(md)
-
-
-def normalize_array(image: np.ndarray) -> np.ndarray:
-    """Any numpy image (gray, (H,W,1), BGRA, float 0..1 / 0..255, uint16) -> uint8 BGR."""
-    img = np.asarray(image)
-    if img.ndim == 3 and img.shape[2] == 1:
-        img = img[:, :, 0]
-    if img.dtype != np.uint8:
-        f = img.astype(np.float64)
-        if np.issubdtype(img.dtype, np.floating) and f.size and np.nanmax(f) <= 1.0:
-            f = f * 255.0
-        elif img.dtype == np.uint16:
-            f = f / 257.0
-        img = np.clip(np.nan_to_num(f), 0, 255).astype(np.uint8)
-    if img.ndim == 2:
-        return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    if img.shape[2] == 4:
-        a = img[:, :, 3:4].astype(np.float32) / 255.0
-        return (img[:, :, :3].astype(np.float32) * a + 255.0 * (1.0 - a)).astype(np.uint8)
-    return np.ascontiguousarray(img[:, :, :3])
-
-
-PLANNER_IMAGE_SIDE = 768.0  # the planner sees the page at most this many pixels across
-PLANNER_HISTORY = 8  # steps of history shown to the planner
 CLOUD_PROVIDERS = ("anthropic", "openai", "gemini")
 
 
@@ -238,6 +99,7 @@ class Orchestrator:
         self.agents["diagram_check"].others = self._comparison_vlms("diagram_check", self.config.diagram_check.compare)
         self._use_diagram_vlms()
         self.workflow = self._load_workflow()
+        self._settings_used: dict[str, dict[str, Any]] = {}  # the tool settings each step last ran with
 
     def _make_agents(self) -> dict[str, Agent]:
         """One instance of every agent, each with the VLM the config gives it."""
@@ -307,20 +169,32 @@ class Orchestrator:
 
     def analyze(self, image: str | Path | np.ndarray, source: str | None = None, mode: str | None = None) -> AnalysisResult:
         """Analyse a page (a path or an image array) in the given mode (``orchestrator.mode`` by default)."""
-        t0 = time.time()
-        self._settings_used: dict[str, dict[str, Any]] = {}
-        if isinstance(image, (str, Path)):
-            source = source or str(image)
-            img = load_image(str(image))
-        else:
-            img = normalize_array(image)
-        ctx = AnalysisContext(config=self.config, original=img, source=source)
-        if self.config.orchestrator.step_images:
-            ctx.snapshots = []
+        started = time.time()
+        ctx = self.new_context(image, source)
         self._announce_plan()
         self._run_in_mode(ctx, (mode or self.config.orchestrator.mode).lower())
+        result = self.finish(ctx)
+        ctx.log("orchestrator", f"done in {time.time() - started:.1f}s", time.time() - started)
+        return result
+
+    def new_context(self, image: str | Path | np.ndarray, source: str | None = None) -> AnalysisContext:
+        """A fresh blackboard for one page (a path or an image array), ready for the first step;
+        it collects the step pictures when ``orchestrator.step_images`` is on."""
+        self._settings_used = {}
+        if isinstance(image, (str, Path)):
+            source = source or str(image)
+            picture = load_image(str(image))
+        else:
+            picture = normalize_array(image)
+        ctx = AnalysisContext(config=self.config, original=picture, source=source)
+        if self.config.orchestrator.step_images:
+            ctx.snapshots = []
+        return ctx
+
+    def finish(self, ctx: AnalysisContext) -> AnalysisResult:
+        """End an analysis however its steps were run (a mode, or one by one): final topology,
+        tidy ids, the readings built on them; returns the result."""
         self._finalize(ctx)
-        ctx.log("orchestrator", f"done in {time.time() - t0:.1f}s", time.time() - t0)
         return AnalysisResult(ctx.graph, ctx)
 
     def _announce_plan(self) -> None:
@@ -343,7 +217,7 @@ class Orchestrator:
             ctx.graph.notes.append(f"langgraph mode requested but LangGraph is not installed ({why}): used the fixed pipeline")
         elif mode == "planner":
             if self.planner_vlm is not None:
-                self._run_planner(ctx)
+                Planner(self, self.planner_vlm).run(ctx)
                 return
             ctx.graph.notes.append("planner mode requested but no VLM is available: used the fixed pipeline")
         self._run_pipeline(ctx)
@@ -434,15 +308,15 @@ class Orchestrator:
             self.rerun(ctx, "text_reader", force=True)
         self.rerun(ctx, "topology")
 
-    # ---------------------------------------------------------------- planner
-    def _default_next(self, ctx: AnalysisContext) -> str | None:
-        """What the fixed pipeline would run next (agents that were skipped or failed are not retried)."""
-        gave_up = _gave_up(ctx)
+    # ---------------------------------------------------------------- the fixed order
+    def next_pipeline_step(self, ctx: AnalysisContext) -> str | None:
+        """What the fixed pipeline would run next: the first step that can run and has not given
+        its results yet (a step that was skipped or failed is not retried), then the topology, then
+        the verifier while it has rounds left. None when nothing is left. The planner falls back on it."""
+        gave_up = ctx.given_up()
         for name in PIPELINE:
-            a = self.agents[name]
-            if name in gave_up:
-                continue
-            if a.ready(ctx) and a.can_run() and not all(p in ctx.facts for p in a.provides):
+            agent = self.agents[name]
+            if name not in gave_up and agent.ready(ctx) and agent.can_run() and not set(agent.provides) <= ctx.facts:
                 return name
         if "topology" not in ctx.facts and self.agents["topology"].ready(ctx):
             return "topology"
@@ -453,64 +327,6 @@ class Orchestrator:
         v = self.agents["verifier"]
         runs = sum(1 for r in ctx.reports if r.agent == "verifier")
         return bool(v.ready(ctx) and v.can_run() and self.config.verifier.enabled and "verified" not in ctx.facts and runs < self.config.verifier.max_rounds)
-
-    def _run_planner(self, ctx: AnalysisContext) -> None:
-        """Let the planner VLM choose each step; an impossible or repeated choice falls back to the
-        fixed pipeline's next step, and it may finish once the topology is known."""
-        history: list[str] = []
-        last: list[str] = []
-        for _ in range(self.config.orchestrator.max_steps):
-            if "stop" in ctx.facts:
-                break
-            action, params, reason = self._ask_planner(ctx, history)
-            if action == "finish":
-                if "topology" in ctx.facts:
-                    ctx.log("planner", f"finish: {reason}")
-                    break
-                action = None
-            if not self._can_take(ctx, action, last):
-                fallback = self._default_next(ctx)
-                if action:
-                    ctx.log("planner", f"rejected action {action!r}; falling back to {fallback!r}")
-                action, params = fallback, {}
-                if action is None:
-                    break
-            params = _allowed_params(action, params)
-            if reason:
-                ctx.log("planner", f"-> {action} {params or ''}: {reason}")
-            rep = self.run_step(ctx, action, **params)
-            history.append(f"{action}: {rep.summary}")
-            last.append(action)
-            if action in ctx.requests:
-                ctx.requests.remove(action)
-
-    def _ask_planner(self, ctx: AnalysisContext, history: list[str]) -> tuple[str | None, Any, str]:
-        """(action, params, reason) from the planner; nothing when its call fails."""
-        prompt = PLANNER_PROMPT.format(
-            agents="\n".join(self._agent_lines(ctx)),
-            state=ctx.state_summary(),
-            history="\n".join(history[-PLANNER_HISTORY:]) or "(nothing yet)",
-        )
-        try:
-            ans = self.planner_vlm.generate_json(prompt, _planner_images(ctx), system=SYSTEM_PROMPT, max_tokens=400)
-            return str(ans.get("action", "")).strip(), ans.get("params") or {}, str(ans.get("reason", ""))
-        except Exception as e:
-            log.warning("planner call failed: %s", e)
-            return None, {}, ""
-
-    def _agent_lines(self, ctx: AnalysisContext) -> list[str]:
-        """One line per agent for the planner: ready, unavailable or what it still needs, and done."""
-        lines = []
-        for a in self.agents.values():
-            status = "ready" if (a.ready(ctx) and a.can_run()) else ("unavailable" if not a.can_run() else f"needs {list(a.requires)}")
-            done = " (done)" if a.provides and all(p in ctx.facts for p in a.provides) else ""
-            lines.append(f"- {a.name} [{status}]{done}: {a.description}")
-        return lines
-
-    def _can_take(self, ctx: AnalysisContext, action: str | None, last: list[str]) -> bool:
-        """The planner's choice is an agent that can run now, has not given up, and was not just run twice."""
-        agent = self.agents.get(action or "")
-        return not (agent is None or not agent.ready(ctx) or not agent.can_run() or action in _gave_up(ctx) or last[-2:] == [action, action])
 
     # ---------------------------------------------------------------- final
     def _finalize(self, ctx: AnalysisContext) -> None:
@@ -546,28 +362,6 @@ class Orchestrator:
         if self.planner_vlm is not None and self.config.orchestrator.mode == "planner":
             vlms.add(self.planner_vlm.name)
         return sorted(vlms)
-
-
-def _gave_up(ctx: AnalysisContext) -> set[str]:
-    """Agents that were skipped or failed once: the planner does not insist on them."""
-    return {r.agent for r in ctx.reports if r.skipped}
-
-
-def _planner_images(ctx: AnalysisContext) -> list[np.ndarray]:
-    """The working page, shrunk for the planner (none before preprocessing)."""
-    if ctx.prep is None:
-        return []
-    img = ctx.prep.image
-    s = PLANNER_IMAGE_SIDE / max(img.shape[:2])
-    if s >= 1:
-        return [img]
-    return [cv2.resize(img, (int(img.shape[1] * s), int(img.shape[0] * s)), interpolation=cv2.INTER_AREA)]
-
-
-def _allowed_params(action: str, params: Any) -> dict:
-    """Only the parameters the planner may set for that agent."""
-    allowed = PLANNER_PARAMS.get(action, set())
-    return {k: v for k, v in (params or {}).items() if k in allowed} if isinstance(params, dict) else {}
 
 
 def analyze(image: str | Path | np.ndarray, config: AppConfig | None = None, vlm: str | VLMBackend | None = None, **kw: Any) -> AnalysisResult:

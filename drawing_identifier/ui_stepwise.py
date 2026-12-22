@@ -8,12 +8,15 @@ How it works:
   writes) and an :class:`~drawing_identifier.agents.Orchestrator` built with the Analyse tab's
   current settings. The session is kept in a ``gr.State`` of the browser tab, so the next click
   goes on from where the last one ended.
-- Each step button runs that one agent (``Orchestrator.run_step``) on the session's context. A
-  step whose inputs are not there yet (e.g. *shapes* before *preprocess*) is refused with a
-  message naming what it needs; a step already done can be run again (preprocessing is done once).
+- Each step button calls that agent's LangChain tool
+  (:class:`~drawing_identifier.agents.lc_tools.AgentToolkit`, the same tools the planner calls) on
+  the session's context. A step whose inputs are not there yet (e.g. *shapes* before *preprocess*)
+  is refused with the tool's message naming what to run first; a step already done can be run
+  again (preprocessing is done once).
 - While the step runs, the Steps notebook shows the steps done so far and the running one; the
   Stop button stops it. After it, every result view shows the analysis as it is now.
-- The buttons show the state of each step: ✓ done, ▶ ready, · waiting for another step.
+- The buttons show the state of each step: ✓ done, ▶ ready, · waiting for another step,
+  ⊘ unavailable (it needs a VLM and none is chosen).
 - **Finish** does what the full analysis does at the end (final nesting, tidy ids, the readings
   built on them). **Start over** forgets the session; so does uploading another image or
   changing a setting that rebuilds the agents (the next click then starts a new session).
@@ -34,7 +37,7 @@ PER_ROW = 3
 
 HELP = (
     "Run the analysis **one step at a time, in the order you choose**: each click runs that step on the "
-    "result of the steps before. ✓ done · ▶ ready · · needs another step first. "
+    "result of the steps before. ✓ done · ▶ ready · · needs another step first · ⊘ needs a VLM. "
     "**Finish** tidies the result as the full analysis does at the end; **Start over** begins again "
     "(also automatic for a new image or new settings)."
 )
@@ -42,11 +45,13 @@ HELP = (
 
 @dataclass
 class StepSession:
-    """The step-by-step analysis of one image: its blackboard, the orchestrator that runs the steps,
-    and what it was made from (to know when a click must start a new session)."""
+    """The step-by-step analysis of one image: its blackboard, the orchestrator that made the
+    agents, their LangChain tools, and what it was made from (to know when a click must start a
+    new session)."""
 
     orchestrator: Any
     context: Any
+    toolkit: Any
     image: str
     settings_key: str
     finished: bool = False
@@ -113,13 +118,12 @@ def _step_handler(gr, config_path: str | None, name: str):
             gr.Warning(f"The workflow in the Workflow tab is invalid: {e}")
             yield _unchanged(gr, session)
             return
-        agent = session.orchestrator.agents[name]
-        missing = [f for f in agent.requires if f not in session.context.facts]
-        if missing:
-            gr.Warning(f"{name} needs {', '.join(missing)} first: run {', '.join(_providers(session, missing))}.")
-            yield _unchanged(gr, session, fresh)
+        refusal = session.toolkit.refusal(name)
+        if refusal:
+            gr.Warning(f"{refusal}.")  # e.g. "shapes needs preprocessed first: run preprocess."
+            yield _unchanged(gr, session)
             return
-        live = LiveRun(ProgressTracker(progress, f"Step {name}")).start(lambda: session.orchestrator.run_step(session.context, name))
+        live = LiveRun(ProgressTracker(progress, f"Step {name}")).start(lambda: session.toolkit.call(name))
         with _registered(request, live):
             yield _running(gr, session, live, fresh)
             for _ in live.changes():
@@ -145,10 +149,10 @@ def _finish_handler(gr, config_path: str | None):
         if session is None or session.context.prep is None:
             gr.Warning("Run at least the preprocess step first.")
             return _unchanged(gr, session)
-        session.orchestrator._finalize(session.context)
+        result = session.orchestrator.finish(session.context)
         session.finished = True
         choices = _AnalyseChoices.from_values(values)
-        note = _save_to_database(session.orchestrator.config, _result(session), choices.image) if choices.save_db else ""
+        note = _save_to_database(session.orchestrator.config, result, choices.image) if choices.save_db else ""
         return _after(gr, session, note + "✔ Finished: the result is tidied as at the end of a full analysis.")
 
     return finish
@@ -158,45 +162,32 @@ def _finish_handler(gr, config_path: str | None):
 def _session_for(config_path: str | None, session: StepSession | None, choices) -> tuple[StepSession, bool]:
     """The session to run on: the current one, or a new one when there is none, the image changed
     or the settings changed (the agents are built from them). Returns it and whether it is new."""
+    from pathlib import Path
+
     from .agents import Orchestrator
-    from .agents.base import AnalysisContext
+    from .agents.lc_tools import AgentToolkit
     from .ui import _analysis_config, _upload_bgr
 
     cfg = _analysis_config(config_path, choices)
     key = json.dumps(choices.overrides(None) | {"workflow": choices.workflow}, sort_keys=True, default=str)
     if session is not None and session.image == choices.image and session.settings_key == key:
         return session, False
-    from pathlib import Path
-
-    from .agents.orchestrator import normalize_array
-
-    ctx = AnalysisContext(config=cfg, original=normalize_array(_upload_bgr(choices.image)), source=Path(str(choices.image)).name)
-    ctx.snapshots = []
-    orc = Orchestrator(cfg)
-    orc._settings_used = {}  # what each step's workflow settings were (analyze() starts it the same way)
-    return StepSession(orc, ctx, choices.image, key), True
+    orchestrator = Orchestrator(cfg)
+    ctx = orchestrator.new_context(_upload_bgr(choices.image), source=Path(str(choices.image)).name)
+    return StepSession(orchestrator, ctx, AgentToolkit(orchestrator, ctx), choices.image, key), True
 
 
-def _providers(session: StepSession, facts: list[str]) -> list[str]:
-    """The steps that make these facts (for the message of a refused step)."""
-    names = [n for n in STEPS if set(session.orchestrator.agents[n].provides) & set(facts)]
-    return names or facts
+STATE_MARKS = {"done": "✓ ", "ready": "▶ ", "waiting": "· ", "unavailable": "⊘ "}
 
 
 def _state(session: StepSession | None, name: str) -> str | None:
-    """``done``, ``ready`` or ``waiting`` for a step of the session (None without a session)."""
-    if session is None:
-        return None
-    agent = session.orchestrator.agents[name]
-    if name in session.order and set(agent.provides) <= session.context.facts:
-        return "done"
-    return "ready" if all(f in session.context.facts for f in agent.requires) else "waiting"
+    """``done``, ``ready``, ``waiting`` or ``unavailable`` for a step of the session (None without one)."""
+    return None if session is None else session.toolkit.state(name)
 
 
 def _label(name: str, state: str | None) -> str:
     """A step button's text: the step with its state's mark."""
-    mark = {"done": "✓ ", "ready": "▶ ", "waiting": "· "}.get(state, "")
-    return f"{mark}{name}"
+    return f"{STATE_MARKS.get(state, '')}{name}"
 
 
 def _buttons(gr, session: StepSession | None) -> list:
@@ -220,13 +211,13 @@ def _status(session: StepSession | None, note: str = "") -> str:
 
 def _result(session: StepSession):
     """The session as an analysis result (what the full analysis returns)."""
-    from .agents.orchestrator import AnalysisResult
+    from .agents.result import AnalysisResult
 
     return AnalysisResult(session.context.graph, session.context)
 
 
 # ---------------------------------------------------------------------------- what the handlers show
-def _unchanged(gr, session, fresh: bool = False) -> tuple:
+def _unchanged(gr, session) -> tuple:
     """Outputs that change nothing but the session (kept as it was)."""
     from .ui import _ResultViews
 

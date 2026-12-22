@@ -18,6 +18,8 @@ dependencies = [
     "pydantic>=2.5",
     "pyyaml>=6.0",
     "requests>=2.31",
+    # the agents are LangChain tools (agents/lc_tools.py) and the planner is a LangChain chain
+    "langchain-core>=1.0",
 ]
 
 [project.optional-dependencies]
@@ -29,7 +31,7 @@ yolo = ["ultralytics>=8.3"]
 ocr = ["pytesseract>=0.3.10", "easyocr>=1.7"]
 ui = ["gradio>=4.0"]
 # LangGraph runs the workflow in orchestrator.mode: langgraph; langchain adds the `langchain` VLM provider
-langchain = ["langgraph>=1.0", "langchain-core>=1.0", "langchain>=1.0"]
+langchain = ["langgraph>=1.0", "langchain>=1.0"]
 # `drawid db push` / database.url: cosmos (the local SQLite database needs nothing extra)
 azure = ["azure-cosmos>=4.7"]
 dev = ["pytest>=7.4"]

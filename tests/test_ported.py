@@ -62,12 +62,12 @@ def test_spiral_fusion_in_the_pipeline():
 # ------------------------------------------------------------------ prose cleaner
 def test_clean_keeps_diagrams_and_drops_far_prose():
     from drawing_identifier.vision.clean import clean_page
-    from drawing_identifier.vision.preprocess import preprocess
+    from drawing_identifier.vision.preprocess import ImagePolisher, preprocess
 
     img = _page_with_ovals()
     for i in range(4):  # a paragraph far from any figure
         cv2.putText(img, "Every collection of A is r", (520, 60 + 40 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (20, 20, 20), 2)
-    p = preprocess(img, rotation=0, crop_page=False)
+    p = preprocess(img, rotation=0, polisher=ImagePolisher(crop_page=False))
     out, keep, dbg = clean_page(p.image, p.ink, p.stroke_width)
     h, w = keep.shape
     assert keep[: int(0.25 * h), int(0.55 * w) :].sum() < 0.1 * p.ink[: int(0.25 * h), int(0.55 * w) :].sum()  # prose gone

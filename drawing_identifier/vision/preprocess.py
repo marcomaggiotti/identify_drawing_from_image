@@ -27,7 +27,7 @@ from .image_utils import (
 
 # the image helpers stay importable from here, where they used to live
 __all__ = [
-    "Preprocessed", "preprocess", "ROTATIONS", "ImagePolisher", "OrientationParams", "PolishParams",
+    "Preprocessed", "preprocess", "polisher_for", "ROTATIONS", "ImagePolisher", "OrientationParams", "PolishParams",
     "estimate_rotation", "load_image", "rotate", "text_direction_ratio",
 ]
 
@@ -76,21 +76,18 @@ class Preprocessed:
 
 def preprocess(
     bgr: np.ndarray,
-    max_side: int = 1800,
-    crop_page: bool = True,
     rotation: int | None = None,
-    remove_rules: bool = True,
     polisher: ImagePolisher | None = None,
-    polish: dict | None = None,
     orientation: OrientationParams | dict | None = None,
 ) -> Preprocessed:
-    """Polish the page, measure the pen, fix the orientation. ``rotation=None`` means estimate it classically.
+    """Polish the page, measure the pen, fix the orientation.
 
-    ``polisher`` overrides ``max_side`` / ``crop_page`` / ``remove_rules`` with its own parameters;
-    ``polish`` sets other :class:`PolishParams` fields, ``orientation`` the :class:`OrientationParams`.
+    ``rotation`` (clockwise degrees) turns the page as told; None estimates it classically.
+    ``polisher`` does the pixel work (default settings when None; :func:`polisher_for` makes one
+    from the config); ``orientation`` tunes the classical orientation guess.
     """
     oh, ow = bgr.shape[:2]
-    polisher = polisher or _polisher(max_side, crop_page, remove_rules, polish)
+    polisher = polisher or ImagePolisher()
     if isinstance(orientation, dict):
         orientation = OrientationParams(**orientation)
     pol = polisher.polish(bgr)
@@ -118,12 +115,15 @@ def preprocess(
     )
 
 
-def _polisher(max_side: int, crop_page: bool, remove_rules: bool, polish: dict | None) -> ImagePolisher:
-    """A polisher with the three main settings plus any other :class:`PolishParams` fields."""
-    extra = dict(polish or {})
+def polisher_for(settings) -> ImagePolisher:
+    """The polisher a ``preprocess:`` config section describes: its three main settings
+    (``max_side``, ``crop_page``, ``remove_rules``) plus any other :class:`PolishParams` field
+    given under ``polish``."""
+    extra = dict(settings.polish or {})
     if "threshold_range" in extra:
         extra["threshold_range"] = tuple(float(v) for v in extra["threshold_range"])
-    return ImagePolisher(PolishParams(**{**extra, "max_side": max_side, "crop_page": crop_page, "remove_rules": remove_rules}))
+    main = {"max_side": settings.max_side, "crop_page": settings.crop_page, "remove_rules": settings.remove_rules}
+    return ImagePolisher(PolishParams(**{**extra, **main}))
 
 
 def _rotate_all(rotation: int, bgr: np.ndarray, gray: np.ndarray, ink: np.ndarray, rules: np.ndarray | None):

@@ -289,6 +289,26 @@ ROTATIONS = {
 }
 
 
+def normalize_array(image: np.ndarray) -> np.ndarray:
+    """Any numpy image (gray, (H,W,1), BGRA, float 0..1 / 0..255, uint16) -> uint8 BGR."""
+    img = np.asarray(image)
+    if img.ndim == 3 and img.shape[2] == 1:
+        img = img[:, :, 0]
+    if img.dtype != np.uint8:
+        f = img.astype(np.float64)
+        if np.issubdtype(img.dtype, np.floating) and f.size and np.nanmax(f) <= 1.0:
+            f = f * 255.0
+        elif img.dtype == np.uint16:
+            f = f / 257.0
+        img = np.clip(np.nan_to_num(f), 0, 255).astype(np.uint8)
+    if img.ndim == 2:
+        return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    if img.shape[2] == 4:
+        a = img[:, :, 3:4].astype(np.float32) / 255.0
+        return (img[:, :, :3].astype(np.float32) * a + 255.0 * (1.0 - a)).astype(np.uint8)
+    return np.ascontiguousarray(img[:, :, :3])
+
+
 def load_image(path: str) -> np.ndarray:
     """Load any PIL-readable file (jpg/png/webp/tiff...) as a BGR uint8 array."""
     with Image.open(path) as im:
