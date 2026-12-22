@@ -16,8 +16,8 @@ For each diagram it gives:
 - **its meaning**: the existential graph in EGIF and the equivalent first-order logic formula;
 - **several independent readings** by vision-language models (VLMs);
 - **an agreed reading** (consensus) between all the tools, and a person's correction always wins;
-- **a database record**, ready for Azure Cosmos DB, and a searchable index of the shapes and
-  their words.
+- **a database record**, ready for Azure Cosmos DB;
+- **a search** over all the diagrams, by words, meaning or graph, with a reranker.
 
 The whole page is handwritten: prose, formulas and diagrams are all by hand. So the hard
 problem is not "is this a drawing?" but "**which ink is a diagram, and which is just text?**"
@@ -204,60 +204,85 @@ answer is added, so a new model or a correction can change it, and every decisio
 
 **For a text zone:** the same weighted vote is used, on the readings.
 
-## 9. Embeddings of the results (`index.py`)
+## 9. Embeddings of the results (`search/records.py`, `search/embedders.py`)
 
-`drawid index` stores **one document per shape**, with:
+The search works on **whole diagrams**, not on loose shapes. Each diagram of the database becomes
+one **record** (`DiagramRecord`), built from:
 
-- the words inside it and near it;
-- its type, depth, parent and children;
-- its lines (how many are heavy);
-- its page and box.
+- **its words**: the agreed reading of each of its text zones;
+- **its agreed reading**: the consensus EGIF and its first-order formula;
+- **what it means and what kind it is**: the meaning a person wrote with their own interpretation,
+  and the meaning and kind each VLM gave when it checked the diagram (`diagram_check`);
+- **how sure the tools are**: the consensus status (`confirmed`, `consensus`, `single`,
+  `disputed`) and the agreement;
+- **its structure**: the counts of cuts, words and lines, and the crop picture.
 
-Each document gets an **embedding** of its words.
+The record's text (words, meaning, kind, formula, graph) gets an **embedding**:
 
-- **The embedder today** is a deterministic hashed character 3-gram embedder (384 dimensions, no
-  model, no network). It finds exact and approximate spellings ("wounded" / "wonded"), but **not
-  synonyms or meaning**.
-- **Where the embeddings go:** a local folder (JSONL + numpy), or Qdrant (embedded or a server).
-- **Corrections survive:** a person's correction of the text is kept when the page is indexed
-  again.
+- **Semantic** (`SentenceEmbedder`): a sentence-transformers model, `all-MiniLM-L6-v2` by default.
+  It runs locally, on the GPU when there is one. Texts with the same meaning lie close together,
+  so "every human dies" finds the diagram that means "Every man is mortal".
+- **Fallback** (`HashNgramEmbedder`): hashed character 3-grams, with no model and no download. It
+  matches spellings, not meanings. It is used when sentence-transformers is not installed.
 
-**Not there yet:**
+The embedder is chosen by `search.embedder` (`auto`, `hash` or a model id).
 
-- The `Embedder` interface is ready for a semantic model (a sentence-transformer, or a VLM
-  embedding of the diagram crop), but none is plugged in.
-- The **diagram-level results** (the EGIF, the formula, the consensus) are stored in the database
-  but **not embedded**. Only the shapes and their words are.
+**Keeping the index up to date:** the index is refreshed from the database before every search.
+Only diagrams that changed are embedded again: a new VLM interpretation, a correction, a new
+consensus. Deleted diagrams are removed. The index is stored in `data/search/<embedder>/`.
 
-## 10. Reranking (partly there)
+The older `drawid index` / `drawid search` still index **single shapes** of one analysis, with
+filters on their nesting (see step 11).
 
-What exists is a **light lexical rerank** inside the search:
+## 10. Reranking (`search/rerank.py`)
 
-1. A wide vector recall takes 20 times the number of results asked for.
-2. Each hit gets a bonus for every query word that appears exactly in it. Trigram vectors alone
-   are weak on one-letter labels such as "A" or "p".
-3. Hits with nothing in common with the query are dropped.
-4. The rest are sorted by score.
+The vector index gives a rough candidate list: the `search.recall` nearest diagrams, 50 by
+default. A **reranker** then scores each candidate again, reading the query and the diagram
+together.
 
-**Not there yet:** a real reranker, such as a cross-encoder or a VLM judging the candidates
-against the query, and reranking on the logic itself (for example, the same EGIF up to variable
-names).
+**The built-in reranker** (`HeuristicReranker`) mixes four signals, each between 0 and 1:
 
-## 11. Searching the embeddings (`drawid search`)
+| Signal | What it measures |
+|---|---|
+| **vector** | the similarity the index gave |
+| **words** | the share of the query's words the diagram really contains (its words, meaning, kind, formulas), allowing small spelling differences such as "mortals" for "mortal" |
+| **logic** | when the query is a graph written in EGIF: how close it is to the diagram's agreed reading, both in canonical form. The same graph with other variable names, or its items in another order, matches exactly. |
+| **trust** | a small tie-breaker: confirmed by a person > tools agree > one tool > tools disagree |
 
-You can search by **words and by structure**, together or separately:
+**The cross-encoder** (`CrossEncoderReranker`, when sentence-transformers is installed): a model
+(`ms-marco-MiniLM-L-6-v2`) reads query and diagram text as one input, which is much finer than
+comparing two separate vectors. Its score is blended with the built-in one, so the logic and trust
+signals still count.
 
-- `drawid search "loves"`: every shape whose words match "loves";
-- `drawid search --type ellipse --min-depth 2`: cuts nested at least two deep;
-- `drawid search --min-children 2`: cuts holding at least two nested cuts;
-- filters for the page, and `--corrected` for the shapes whose text a person corrected.
+**After reranking:** hits under `search.min_score` (0.2) are dropped. Each hit keeps its signals,
+so the UI can show **why** a diagram came first.
 
-A built-in check (`verify`) makes sure a document comes back first when it is searched with its
-own text.
+## 11. Search (Search tab, `drawid db search`)
 
-**Not there yet:** a search box in the web UI (search runs from the command line), and searching
-by meaning, for example "every graph that says all men are mortal". That would need the semantic
-embeddings of step 9, applied to the EGIF and formula of each diagram.
+**What you can type:**
+
+- **words**: `mortal man`;
+- **a sentence**: `every human dies`. This is search by meaning, with the semantic embedder;
+- **a graph in EGIF**: `~[ [*a] (man a) ~[ (mortal a) ] ]`, which finds the same graph whatever
+  its variable names;
+- **nothing**: lists the diagrams that pass the filters, the most trusted first.
+
+**Filters:**
+
+- **consensus status**, e.g. only `confirmed` and `consensus`, or every `disputed` diagram to review;
+- **kind of diagram**, e.g. `existential`, `flowchart`;
+- **at least N cuts** in the agreed reading;
+- **one file**, from the command line.
+
+**Where to search:**
+
+- **The Search tab** shows a gallery of the diagram crops, best first. Under it, a list gives for
+  each diagram its page, words, graph, formula, meaning, status and the signals that put it there.
+- **The command line:** `drawid db search "every man is mortal" --status confirmed --min-cuts 2`,
+  and `drawid db index` to only refresh the index.
+
+**Shape search:** `drawid search` still searches single shapes by words and structure, for example
+`--type ellipse --min-depth 2` for cuts nested at least two deep, or `--corrected`.
 
 ## Checking the results
 
@@ -279,17 +304,15 @@ embeddings of step 9, applied to the EGIF and formula of each diagram.
 | Words and their meaning | `agents/perception.py` (`TextLayoutAgent`), `agents/reasoning.py` (`TextReaderAgent`), `eg.py` |
 | VLM readings and checks | `agents/reasoning.py` (`VLMAnalystAgent`, `VerifierAgent`), `agents/check.py` (`DiagramCheckAgent`) |
 | Consensus and database | `db/consensus.py`, `db/repository.py`, `db/store.py` (local SQLite, Cosmos DB) |
-| Embeddings and search | `index.py`, `drawid index` / `drawid search` |
+| Embeddings, reranking, search | `search/` (`records.py`, `embedders.py`, `rerank.py`, `engine.py`), `ui_search.py`, `drawid db search`; shape search in `index.py` |
 | Running the agents | `agents/orchestrator.py`, `agents/lc_tools.py` (LangChain tools), `agents/planner.py`, `agents/lc_graph.py` (LangGraph) |
-| Web UI | `ui.py` (Analyse), `ui_stepwise.py` (Step by step), `ui_workflow.py`, `ui_database.py`, `ui_testcases.py` |
+| Web UI | `ui.py` (Analyse), `ui_stepwise.py` (Step by step), `ui_workflow.py`, `ui_database.py`, `ui_search.py`, `ui_testcases.py` |
 
-## What is missing, in order of value
+## What could come next
 
-1. **Semantic embeddings of each diagram:** its words, its EGIF and formula, and the picture
-   (a VLM or CLIP-style embedding of the crop), so you can search by meaning and find similar
-   diagrams.
-2. **Indexing the consensus readings,** not only the raw shapes, with their status (`consensus`,
-   `disputed`, `confirmed`).
-3. **A real reranker:** a cross-encoder or a VLM judging the top candidates, plus logical
-   equivalence of the EGIF.
-4. **Search in the web UI,** next to the Database tab.
+1. **Embedding the picture** of each diagram (a CLIP-style or VLM embedding of the crop), to find
+   diagrams that *look* alike even when their words were not read.
+2. **A VLM judge** as a last reranking stage, for the top few candidates.
+3. **Searching by formula:** today a first-order formula in the query is matched as text; parsing
+   it into a graph would let `∀x (man(x) → mortal(x))` match the EGIF exactly.
+4. **Qdrant or Azure AI Search** for the diagram index, next to Cosmos DB, when the collection is large.

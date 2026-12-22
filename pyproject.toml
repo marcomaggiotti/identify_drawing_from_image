@@ -34,6 +34,9 @@ ui = ["gradio>=4.0"]
 langchain = ["langgraph>=1.0", "langchain>=1.0"]
 # `drawid db push` / database.url: cosmos (the local SQLite database needs nothing extra)
 azure = ["azure-cosmos>=4.7"]
+# the Search tab / `drawid db search`: semantic embeddings and a cross-encoder reranker
+# (without it, search uses hashed n-grams and the built-in heuristic reranker)
+search = ["sentence-transformers>=3.0"]
 dev = ["pytest>=7.4"]
 all = [
     "anthropic>=0.40",
@@ -51,6 +54,7 @@ all = [
     "langchain-core>=1.0",
     "langchain>=1.0",
     "azure-cosmos>=4.7",
+    "sentence-transformers>=3.0",
 ]
 
 [project.scripts]

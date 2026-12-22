@@ -203,6 +203,18 @@ database:
   cosmos_database: drawings
   cosmos_container: items
 
+# Search over the diagrams of the database (Search tab, ``drawid db search``).
+# embedder / reranker: auto uses the sentence-transformers models below when that package is
+# installed (pip install -e ".[search]"), else the built-in hashed n-grams and heuristic reranker.
+search:
+  folder: data/search
+  embedder: auto
+  semantic_model: sentence-transformers/all-MiniLM-L6-v2
+  reranker: auto
+  cross_encoder: cross-encoder/ms-marco-MiniLM-L-6-v2
+  recall: 50
+  min_score: 0.2
+
 # Test cases: pages where a person marked the diagrams (Test cases tab, ``drawid testcase``).
 testcases:
   root: testcases

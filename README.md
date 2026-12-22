@@ -33,7 +33,7 @@ The system learns in two loops: synthetic pages with exact ground truth train th
 
 *The diagram sources are in [`docs/diagrams/`](docs/diagrams) as HTML. Edit them and re-render with any browser screenshot tool.*
 
-**The whole workflow, step by step**, from polishing the scan to consensus and search, with what is done and what is still missing: [`docs/PROJECT_AND_WORKFLOW.md`](docs/PROJECT_AND_WORKFLOW.md).
+**The whole workflow, step by step**, from polishing the scan to consensus and search: [`docs/PROJECT_AND_WORKFLOW.md`](docs/PROJECT_AND_WORKFLOW.md), and as a PDF with what each step does and uses: [`docs/workflow.pdf`](docs/workflow.pdf).
 
 ---
 
@@ -448,6 +448,26 @@ To work directly against Cosmos instead of the local file, set `database.url: co
 
 Not tested yet: the Cosmos code was only checked against a stand-in for the `azure-cosmos` client, not a real Azure account.
 
+## Searching the diagrams (Search tab)
+
+Every diagram in the database can be found by its **words** (`mortal man`), a **sentence**
+(`every human dies`) or a **graph in EGIF** (`~[ [*a] (man a) ~[ (mortal a) ] ]`, the same graph
+whatever its variable names). Leave the query empty to list the diagrams that pass the filters:
+consensus status, kind of diagram, number of cuts.
+
+1. **Records.** Each diagram becomes one record: its words, the agreed EGIF and formula, the
+   meaning and kind the VLMs or a person gave, and the consensus status (`search/records.py`).
+2. **Embeddings.** Each record is embedded with a sentence-transformers model, `all-MiniLM-L6-v2`
+   on your GPU, or with hashed n-grams when the package is missing (`search/embedders.py`).
+3. **Reranking.** The 50 nearest diagrams are scored again on vector, words, logic (canonical EGIF)
+   and trust, plus a cross-encoder when installed (`search/rerank.py`). Each result shows the
+   signals that put it there.
+
+The index is refreshed from the database before every search, and only changed diagrams are
+embedded again. From the command line: `drawid db search "every man is mortal" --status confirmed`,
+`drawid db index`. Install the semantic models with `pip install -e ".[search]"` (`start.bat`
+does it). The settings are in the `search:` section of the config.
+
 ## Your own test cases (Test cases tab)
 
 Mark the diagrams of a page yourself, and the app checks whether its analysis finds the same ones.
@@ -704,6 +724,7 @@ drawing_identifier/
   training/      YOLO detector training/inference, VLM LoRA fine-tuning, Tesseract / TrOCR / SmolVLM OCR fine-tuning
   export/        overlay renderer, DOT / Mermaid / text description
   index.py       per-shape search index (local store or Qdrant)
+  search/        diagram search: records from the database, embedders, reranker, engine (Search tab, drawid db search)
   evaluation.py  metrics, coordinate mapping, VLM benchmark
   prompts.py     prompts + the JSON contract shared by agents and fine-tuning data
   db/            drawings database: documents (file / diagram / textZone), stores (SQLite, Cosmos), blobs, consensus, interpret (each tool's reading of a diagram), repository (DrawingDB)
