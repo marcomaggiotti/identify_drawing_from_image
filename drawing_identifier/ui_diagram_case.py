@@ -1,15 +1,20 @@
-"""The Analyse tab's Diagrams view: turn the picked diagram into a test case.
+"""The Analyse tab's Diagrams view: turn the picked diagrams into a test case, one at a time.
 
 Under the picked diagram an accordion, *Add this diagram to a test case*, holds a form filled
-with what the app found in that diagram: its words, its EGIF, and a drawing pad showing the
-diagram enlarged with the app's lines and ovals drawn over it. The person corrects the drawing by
-hand (eraser, then the red, blue or green brush; :mod:`drawing_identifier.testcase_drawing` reads the
-strokes), corrects the words, picks a test case (or types a new name, which creates the case from
-this page) and presses **Add to the test case**. Nothing is typed as coordinates. The diagram's box
-is the app's box; adding the same diagram again replaces its mark instead of making a second one.
+with what the app found in that diagram: its words, its EGIF, and the element editor
+(:mod:`drawing_identifier.ui_element_editor`). The editor shows the diagram enlarged and turned
+upright as the analysis turned the page (⟲ / ⟳ turn it further), the app's lines and ovals drawn
+over it, and beside it the list of those elements (``🟢 O1 · oval · the app's S1 ellipse``). The
+person corrects them by hand on the pad (eraser, then the red, blue or green brush) or in the list
+(pick an element, then change its kind, move it, resize it or delete it; or add one), corrects the
+words, picks a test case (or types a new name, which creates the case from this page) and presses
+**Add to the test case**. Nothing is typed as coordinates.
 
-The case is then in the Test cases tab, where it can be drawn again and run
-(:mod:`drawing_identifier.ui_testcases`).
+Each diagram keeps its changes: picking another diagram in the gallery keeps the one being edited
+as it is (its elements and the form's fields), and picking it again brings it back. A turn chosen
+for one diagram is used for the others, and saved with the case. The diagram's box is the app's
+box; adding the same diagram again replaces its mark instead of making a second one. The case is
+then in the Test cases tab, where it can be edited again and run (:mod:`drawing_identifier.ui_testcases`).
 """
 
 from __future__ import annotations
@@ -17,26 +22,30 @@ from __future__ import annotations
 from typing import Any
 
 from .config import load_config
-from .testcase_drawing import LEGEND, describe, editor_value, pad, read_strokes
-from .testcases import ExpectedLine, ExpectedOval, TestCaseStore, found_diagrams, safe_name
+from .testcase_drawing import LEGEND, describe
+from .testcase_editor import Draft, Drafts, Element, as_drafts, oval_element, page_image
+from .testcases import ExpectedOval, TestCaseStore, found_diagrams, safe_name
+from .ui_element_editor import ElementEditor
 
 HELP = (
-    "The form starts with what the app found in this diagram; the pad shows its lines and ovals drawn over it. "
-    "**Correct them to what is really drawn**: the test case expects exactly this. Erase what is wrong and draw "
-    "what is missing, by hand: " + LEGEND + ". Roughly is enough: an app line counts when both its ends are "
-    "close to yours, an app shape counts as your oval when their boxes overlap by half."
+    "The form starts with what the app found in this diagram, shown upright (⟲ / ⟳ under the pad turn it if it is not). "
+    "**Correct it to what is really drawn**: the test case expects exactly this. In the list beside the pad, pick an "
+    "element to change its kind, move it, resize it or delete it, or add one; or erase and draw by hand on the pad: "
+    + LEGEND + ". Each diagram keeps your changes while you go from one to another in the gallery; **Add** saves the one "
+    "shown. Roughly is enough: an app line counts when both its ends are close to yours, an app shape counts as your oval "
+    "when their boxes overlap by half."
 )
+FIELDS = ("label", "words", "egif")  # the form's fields kept with each diagram's drawing
 
 
 class DiagramToCase:
     """Lays out the form and handles it. ``gr`` is the Gradio module, ``config_path`` the config
     file (re-read at every use, so the cases folder follows ``testcases.root``)."""
 
-    FORM = ("case_name", "case_label", "case_words", "case_egif", "case_pad", "case_pad_view", "case_msg")
-
     def __init__(self, gr, config_path: str | None = None):
-        """Keep Gradio and the config path."""
+        """Keep Gradio and the config path; the element editor is laid out with the form."""
         self.gr, self.config_path = gr, config_path
+        self.editor = ElementEditor(gr, "diagram-case")
 
     # ------------------------------------------------------------ layout and wiring
     def layout(self, v: Any) -> None:
@@ -52,92 +61,140 @@ class DiagramToCase:
                 v.case_label = gr.Textbox(label="Label in the case", max_lines=1, scale=1)
             v.case_words = gr.Textbox(label="Expected words (what is written in the diagram)", max_lines=3)
             v.case_egif = gr.Textbox(label="Expected EGIF (optional; leave empty not to check it)", max_lines=3)
-            v.case_pad = pad(gr, "Expected lines and ovals: correct the drawing by hand", height=520)
-            v.case_pad_view = gr.State(None)
+            self.editor.layout("Expected lines and ovals: correct them in the list beside the pad, or by hand", height=520)
+            v.case_drafts = gr.State(None)  # the diagrams moved away from, with their changes
             v.case_add = gr.Button("Add to the test case", variant="primary")
             v.case_msg = gr.Markdown("")
 
+    def outputs(self, v: Any) -> list:
+        """What every handler of the form sets: the case list, the three fields, the editor, the
+        kept drafts and the message (the order of the handlers' results)."""
+        return [v.case_name, v.case_label, v.case_words, v.case_egif, *self.editor.outputs(), v.case_drafts, v.case_msg]
+
     def connect(self, v: Any, analysis_event=None) -> None:
-        """Fill the form when a diagram is picked in the gallery (and after an analysis, for the
-        first diagram, when ``analysis_event`` is given); wire the Add button."""
-        v.diagrams_gal.select(self._gallery_handler(), [v.shown], v.pick(*self.FORM))
+        """Wire the editor; open the diagram picked in the gallery (and, after an analysis, when
+        ``analysis_event`` is given, the first one); wire the Add button."""
+        ed = self.editor
+        ed.connect()
+        here = [v.case_drafts, ed.draft, ed.pad, v.case_label, v.case_words, v.case_egif]
+        v.diagrams_gal.select(self._gallery_handler(), [v.shown, *here], self.outputs(v))
         if analysis_event is not None:
-            analysis_event.then(lambda shown: self.prefill(shown, 0), [v.shown], v.pick(*self.FORM))
-        v.case_add.click(
-            self.on_add, [v.shown, v.picked, *v.pick(*self.FORM[:-1])], [v.case_name, v.case_msg]
-        )
+            analysis_event.then(self.after_analysis, [v.shown], self.outputs(v))
+        v.case_add.click(self.on_add, [v.case_name, *here], self.outputs(v))
 
     def _gallery_handler(self):
-        """``prefill`` with the index of the clicked thumbnail (Gradio fills a ``SelectData`` argument)."""
+        """``on_pick`` with the index of the clicked thumbnail (Gradio fills a ``SelectData`` argument)."""
 
-        def handler(shown, evt):
+        def handler(shown, drafts, draft, value, label, words, egif, evt):
             """Forward the thumbnail's index."""
-            return self.prefill(shown, int(evt.index))
+            return self.on_pick(shown, drafts, draft, value, label, words, egif, int(evt.index))
 
         handler.__annotations__["evt"] = self.gr.SelectData
         return handler
 
     # ------------------------------------------------------------ handlers
-    def prefill(self, shown, index: int) -> tuple:
-        """The form for diagram ``index`` (``FORM`` order): the case list, the diagram's id as the
-        label, the words and EGIF the app found in it, and the drawing pad with the app's lines and
-        ovals drawn over the enlarged diagram (and the pad's view, to read the strokes back)."""
-        gr = self.gr
-        names = gr.update(choices=self._store().names())
-        found = self._found(shown)
-        if not 0 <= index < len(found):
-            return names, "", "", "", None, None, ""
-        f = found[index]
-        lines = [ExpectedLine(a=ln.a, b=ln.b, heavy=ln.heavy) for ln in f.lines]
-        ovals = [ExpectedOval(bbox=s.bbox) for s in f.shapes]
-        egif = "" if "?T" in f.egif else f.egif  # a word the app could not read: the EGIF is not worth starting from
-        drawing, view = self._drawing(shown, f.bbox, lines, ovals)
-        msg = f"The form shows what the app found in **{f.id}**: correct it, then add it."
-        return names, f.id, f.text, egif, drawing, view, msg
+    def after_analysis(self, shown) -> tuple:
+        """A new analysis: the drafts of the last page are dropped and the first diagram opens, as
+        the app read it."""
+        draft = self.draft_of(shown, 0)
+        return self._form(draft, Drafts(), self._opened(draft, Drafts()))
 
-    def on_add(self, shown, pick, case_name, label, words, egif, drawing=None, view=None) -> tuple:
-        """Add the picked diagram to the case (creating the case from this page when it is new),
-        with the lines and ovals read from the drawing pad.
+    def on_pick(self, shown, drafts, draft, value, label, words, egif, index: int) -> tuple:
+        """A diagram was picked in the gallery. The one being edited is kept with its changes (the
+        strokes on the pad and the form's fields included); the picked one opens as it was left,
+        or as the app read it, shown with the last turn chosen."""
+        drafts = self._kept(as_drafts(drafts), draft, value, label, words, egif)
+        new = drafts.get(str(index)) or self.draft_of(shown, index, drafts.rotation)
+        return self._form(new, drafts, self._opened(new, drafts))
 
-        Returns the case list (with the case chosen) and a message. Refuses, with a warning, a case
+    def on_add(self, case_name, drafts, draft, value, label, words, egif) -> tuple:
+        """Add the diagram being edited to the case (creating the case from its page when the name
+        is new), with the elements of the editor (what was just drawn on the pad included) and the
+        turn it is shown with.
+
+        Returns the form's outputs, the case chosen in the list. Refuses, with a warning, a case
         made from another page (its image size differs).
         """
         gr = self.gr
-        keep = (gr.update(), gr.update())
-        found = self._found(shown)
-        index = (pick or {}).get("diagram")
-        if index is None or not 0 <= index < len(found):
+        if draft is None:
             gr.Warning("Run an analysis and pick a diagram first.")
-            return keep
+            return tuple(gr.update() for _ in range(11))
+        draft = draft.absorb(value)
         try:
             name = safe_name(case_name or "")
-            expected, cuts = read_strokes(drawing, view) if view else ([], [])
-            store, created = self._case_for(name, shown)
+            store, created = self._case_for(name, draft.image)
         except (ValueError, FileNotFoundError) as e:
             gr.Warning(str(e))
-            return keep
-        case, label = store.put_diagram(name, found[index].bbox, label or found[index].id, egif or "", words or "", expected, cuts)
+            return tuple(gr.update() for _ in range(11))
+        lines, ovals = draft.expected()
+        case, label = store.put_diagram(name, draft.bbox, label or draft.title, egif or "", words or "", lines, ovals)
+        store.set_rotation(name, draft.rotation)
+        draft = draft.saved(label=label, words=words or "", egif=egif or "").model_copy(update={"case": name})
+        drafts = as_drafts(drafts).put(draft).turned(draft.rotation)
         how = "Created the test case" if created else "Added to"
         msg = (
-            f"{how} **{name}**: diagram **{label}** with {describe(expected, cuts)} "
+            f"{how} **{name}**: diagram **{label}** with {describe(lines, ovals)} "
             f"({len(case.diagrams)} diagram(s) in the case). Open the **Test cases** tab to run it."
         )
-        return gr.update(choices=store.names(), value=name), msg
+        others = drafts.unsaved(but=draft.key)
+        if others:
+            msg += " Changed and not added yet: " + ", ".join(others) + "."
+        return (gr.update(choices=store.names(), value=name), *self._form(draft, drafts, msg)[1:])
+
+    # ------------------------------------------------------------ drafts
+    def draft_of(self, shown, index: int, rotation: int | None = None) -> Draft | None:
+        """Diagram ``index`` of the analysis as the app read it: its ovals (named as the app named
+        them, e.g. ``S1 ellipse``) and lines in the image file's pixels, its words and EGIF in the
+        form's fields, shown turned as the analysis turned the page (or by ``rotation``). ``None``
+        when there is no such diagram or the page's file is not known."""
+        found = self._found(shown)
+        path = getattr(shown, "page_path", None)
+        if not path or not 0 <= index < len(found):
+            return None
+        f = found[index]
+        elements = [oval_element(ExpectedOval(bbox=s.bbox), source=f"{s.id} {s.type}".strip()) for s in f.shapes]
+        elements += [Element(kind="heavy" if ln.heavy else "thin", a=ln.a, b=ln.b, source=ln.id) for ln in f.lines]
+        turn = rotation if rotation is not None else int(getattr(shown.graph.image, "rotation", 0) or 0)
+        egif = "" if "?T" in f.egif else f.egif  # a word the app could not read: the EGIF is not worth starting from
+        return Draft.start(str(index), str(path), f.bbox, elements, rotation=turn, title=f.id,
+                           fields={"label": f.id, "words": f.text, "egif": egif})
+
+    def _kept(self, drafts: Drafts, draft: Draft | None, value, label, words, egif) -> Drafts:
+        """The drafts with the one being edited kept: the strokes on the pad read into it, the
+        form's fields with it (a field changed by hand counts as a change), and its turn used for
+        the next diagrams."""
+        if draft is None:
+            return drafts
+        draft = draft.absorb(value)
+        fields = {"label": label or "", "words": words or "", "egif": egif or ""}
+        if fields != {k: draft.fields.get(k, "") for k in FIELDS}:
+            draft = draft.model_copy(update={"fields": {**draft.fields, **fields}, "changed": True})
+        return drafts.put(draft).turned(draft.rotation)
+
+    def _opened(self, draft: Draft | None, drafts: Drafts) -> str:
+        """The message on the diagram just opened: whose reading it shows, and the other diagrams
+        changed but not added yet."""
+        if draft is None:
+            return ""
+        if draft.changed:
+            msg = f"Opened **{draft.title}** with your changes, not added yet."
+        elif draft.case:
+            msg = f"Opened **{draft.title}** as you added it to **{draft.case}**."
+        else:
+            msg = f"Opened **{draft.title}** as the app found it: correct it, then add it."
+        others = drafts.unsaved(but=draft.key)
+        return msg + (" Changed and not added yet: " + ", ".join(others) + "." if others else "")
+
+    def _form(self, draft: Draft | None, drafts: Drafts, msg: str) -> tuple:
+        """The form's outputs for ``draft``: the case list, its fields, the editor, the drafts, a message."""
+        f = draft.fields if draft is not None else {}
+        names = self.gr.update(choices=self._store().names())
+        return (names, *(f.get(k, "") for k in FIELDS), *self.editor.show(draft), drafts, msg)
 
     # ------------------------------------------------------------ helpers
     def _store(self) -> TestCaseStore:
         """The case store at the config's ``testcases.root``."""
         return TestCaseStore(load_config(self.config_path).testcases.root)
-
-    def _drawing(self, shown, bbox, lines, ovals) -> tuple:
-        """The drawing pad's value and view for a diagram of the analysed page (an empty pad when
-        the page's file is not known)."""
-        from .vision.image_utils import load_image
-
-        path = getattr(shown, "page_path", None)
-        if not path:
-            return None, None
-        return editor_value(load_image(str(path)), bbox, lines, ovals)
 
     def _found(self, shown) -> list:
         """The analysis's diagrams in the page's pixels, with their words, EGIF and lines."""
@@ -145,24 +202,21 @@ class DiagramToCase:
             return []
         return found_diagrams(shown.graph, load_config(self.config_path))
 
-    def _case_for(self, name: str, shown) -> tuple[TestCaseStore, bool]:
-        """The store, and whether the case ``name`` had to be created from the analysed page.
+    def _case_for(self, name: str, page: str | None) -> tuple[TestCaseStore, bool]:
+        """The store, and whether the case ``name`` had to be created from the page file ``page``.
 
         An existing case must be of the same page: a case whose image has another size is refused,
         since the diagram's box and lines would land in the wrong place.
         """
-        from .vision.image_utils import load_image
-
         store = self._store()
-        path = getattr(shown, "page_path", None)
         if name not in store.names():
-            if not path:
+            if not page:
                 raise FileNotFoundError("The analysed page's file is not known: analyse the page again.")
-            store.create(name, path)
+            store.create(name, page)
             return store, True
         case = store.load(name)
-        if path:
-            h, w = load_image(str(path)).shape[:2]
+        if page:
+            h, w = page_image(page).shape[:2]
             if (w, h) != (case.width, case.height):
                 raise ValueError(f"Test case {name} is another page ({case.width}×{case.height}; this one is {w}×{h}): type a new name.")
         return store, False

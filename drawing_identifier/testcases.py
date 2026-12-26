@@ -97,6 +97,7 @@ class TestCase(BaseModel):
     height: int = 0
     diagrams: list[ExpectedDiagram] = Field(default_factory=list)
     notes: str = ""
+    rotation: int = 0  # how the page is shown upright: clockwise degrees (0, 90, 180, 270); display only
     created: str = ""
     updated: str = ""
 
@@ -304,6 +305,15 @@ class TestCaseStore:
             if d.label == label:
                 return d
         raise ValueError(f"{case.name} has no diagram called {label}")
+
+    def set_rotation(self, name: str, rotation: int) -> TestCase:
+        """Remember how the case's page is shown upright (clockwise degrees, rounded to a quarter turn).
+
+        Only the pictures turn: every box and line end stays in the image file's pixels, so turning a
+        case never changes what it expects."""
+        case = self.load(name)
+        case.rotation = quarter_turn(rotation)
+        return self.save(case)
 
     def remove_diagram(self, name: str, label: str) -> TestCase:
         """Unmark one diagram of a case."""
@@ -735,9 +745,14 @@ FOCUS_MAX_ZOOM = 6.0
 FOCUS_MARGIN = 0.25  # room round the zoomed diagram, as a share of its size
 
 
+def quarter_turn(degrees: float | int | None) -> int:
+    """A turn in degrees rounded to the nearest quarter turn: 0, 90, 180 or 270."""
+    return int(round(float(degrees or 0) / 90.0) * 90) % 360
+
+
 def page_view(case: TestCase) -> dict:
-    """The whole page, as it is: the view the page starts with."""
-    return {"x": 0.0, "y": 0.0, "w": float(case.width), "h": float(case.height), "k": 1.0}
+    """The whole page, turned upright as the case says: the view the page starts with."""
+    return {"x": 0.0, "y": 0.0, "w": float(case.width), "h": float(case.height), "k": 1.0, "rot": quarter_turn(case.rotation)}
 
 
 def focus_view(case: TestCase, label: str | None) -> dict:
@@ -746,54 +761,108 @@ def focus_view(case: TestCase, label: str | None) -> dict:
     d = next((d for d in case.diagrams if d.label == label), None) if label else None
     if d is None:
         return page_view(case)
-    return focus_box(d.bbox, case.width, case.height)
+    return focus_box(d.bbox, case.width, case.height, case.rotation)
 
 
-def focus_box(bbox: list[float], width: int, height: int) -> dict:
+def focus_box(bbox: list[float], width: int, height: int, rotation: int = 0) -> dict:
     """The view of a box of a ``width`` × ``height`` page, with some room round it, enlarged so its
-    longer side is about :data:`FOCUS_SIDE` screen pixels."""
+    longer side is about :data:`FOCUS_SIDE` screen pixels, and turned ``rotation`` degrees clockwise
+    (a page scanned on its side is shown upright)."""
     x0, y0, x1, y1 = bbox
     m = max(20.0, FOCUS_MARGIN * max(x1 - x0, y1 - y0))
     # whole pixels, so the picture cut from the page and the click mapping agree exactly
     x0, y0 = float(max(0, int(np.floor(x0 - m)))), float(max(0, int(np.floor(y0 - m))))
     x1, y1 = float(min(width, int(np.ceil(x1 + m)))), float(min(height, int(np.ceil(y1 + m))))
     k = min(FOCUS_MAX_ZOOM, max(1.0, FOCUS_SIDE / max(1.0, x1 - x0, y1 - y0)))
-    return {"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0, "k": k}
+    return {"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0, "k": k, "rot": quarter_turn(rotation)}
+
+
+def picture_size(view: dict) -> tuple[int, int]:
+    """The width and height of the view's picture before it is turned (screen pixels)."""
+    return max(1, int(round(view["w"] * view["k"]))), max(1, int(round(view["h"] * view["k"])))
+
+
+def turn_point(rot: int, x: float, y: float, w: int, h: int) -> tuple[float, float]:
+    """A pixel of a ``w`` × ``h`` picture, in the same picture turned ``rot`` degrees clockwise
+    (the same pixel mapping as ``cv2.rotate``)."""
+    if rot == 90:
+        return h - 1 - y, x
+    if rot == 180:
+        return w - 1 - x, h - 1 - y
+    if rot == 270:
+        return y, w - 1 - x
+    return x, y
+
+
+def unturn_point(rot: int, x: float, y: float, w: int, h: int) -> tuple[float, float]:
+    """The inverse of :func:`turn_point`: a pixel of the turned picture, in the ``w`` × ``h`` picture
+    before the turn."""
+    if rot == 90:
+        return y, h - 1 - x
+    if rot == 180:
+        return w - 1 - x, h - 1 - y
+    if rot == 270:
+        return w - 1 - y, x
+    return x, y
+
+
+def turn_picture(img: np.ndarray, rot: int) -> np.ndarray:
+    """A picture turned ``rot`` degrees clockwise (0, 90, 180 or 270)."""
+    import cv2
+
+    codes = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
+    return cv2.rotate(img, codes[rot]) if rot in codes else img
 
 
 def picture_of(image_bgr: np.ndarray, view: dict) -> np.ndarray:
-    """The view's part of the page, enlarged (BGR), with nothing drawn on it."""
+    """The view's part of the page, enlarged and turned (BGR), with nothing drawn on it."""
     return _Canvas(image_bgr, view).img
 
 
+def file_to_view(view: dict | None, x: float, y: float) -> tuple[float, float]:
+    """A point of the image file on the shown picture (enlarged, then turned)."""
+    if not view:
+        return (float(x), float(y))
+    w, h = picture_size(view)
+    return turn_point(view.get("rot", 0), (x - view["x"]) * view["k"], (y - view["y"]) * view["k"], w, h)
+
+
 def view_to_file(view: dict | None, x: float, y: float) -> tuple[float, float]:
-    """A click on the shown picture, in the image file's pixels."""
+    """A click on the shown picture, in the image file's pixels (the turn undone, then the zoom)."""
     if not view:
         return (round(x, 1), round(y, 1))
-    return (round(view["x"] + x / view["k"], 1), round(view["y"] + y / view["k"], 1))
+    w, h = picture_size(view)
+    ux, uy = unturn_point(view.get("rot", 0), x, y, w, h)
+    return (round(view["x"] + ux / view["k"], 1), round(view["y"] + uy / view["k"], 1))
 
 
 class _Canvas:
-    """The picture being drawn: the view's part of the page, enlarged, and the file-to-picture mapping."""
+    """The picture being drawn: the view's part of the page, enlarged and turned, and the
+    file-to-picture mapping."""
 
     def __init__(self, image_bgr: np.ndarray, view: dict | None):
-        """Cut and enlarge the view's part of the page."""
+        """Cut, enlarge and turn the view's part of the page."""
         import cv2
 
-        self.v = view or {"x": 0.0, "y": 0.0, "w": float(image_bgr.shape[1]), "h": float(image_bgr.shape[0]), "k": 1.0}
+        full = {"x": 0.0, "y": 0.0, "w": float(image_bgr.shape[1]), "h": float(image_bgr.shape[0]), "k": 1.0, "rot": 0}
+        self.v = {**full, **(view or {})}
         x0, y0 = int(self.v["x"]), int(self.v["y"])
         part = image_bgr[y0 : int(np.ceil(self.v["y"] + self.v["h"])), x0 : int(np.ceil(self.v["x"] + self.v["w"]))]
-        k = self.v["k"]
-        self.img = part.copy() if k == 1 else cv2.resize(part, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+        size = picture_size(self.v)
+        same = part.shape[1::-1] == size
+        img = part.copy() if same else cv2.resize(part, size, interpolation=cv2.INTER_CUBIC)
+        self.img = turn_picture(img, self.v["rot"])
         self.w = max(2, round(max(self.img.shape[:2]) / 500))  # the pen width, by the picture's size
 
     def p(self, x: float, y: float) -> tuple[int, int]:
         """A point of the file in the picture."""
-        return (int(round((x - self.v["x"]) * self.v["k"])), int(round((y - self.v["y"]) * self.v["k"])))
+        px, py = file_to_view(self.v, x, y)
+        return int(round(px)), int(round(py))
 
     def box(self, b: list[float]) -> list[int]:
-        """A box of the file in the picture."""
-        return [*self.p(b[0], b[1]), *self.p(b[2], b[3])]
+        """A box of the file in the picture (its corners turned, then put in order)."""
+        (ax, ay), (bx, by) = self.p(b[0], b[1]), self.p(b[2], b[3])
+        return [min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)]
 
 
 def draw_case(
@@ -804,13 +873,15 @@ def draw_case(
     the app's diagrams.
 
     The marked diagrams are green, a missed one red; paired app diagrams are blue, extra ones
-    orange. Each marked diagram's expected lines and ovals are drawn over it, numbered, green (red
-    when the last run did not find them); a heavy line is drawn thicker. ``pending`` is a first
-    corner (or line end) clicked, drawn as a dot; ``selection`` a box selected for marking, in red.
+    orange. Each marked diagram's expected lines and ovals are drawn over it, named (L1, L2… and
+    O1, O2…, as in the drawing pad's element list), green (red when the last run did not find them);
+    a heavy line is drawn thicker. ``pending`` is a first corner (or line end) clicked, drawn as a
+    dot; ``selection`` a box selected for marking, in red. Without a ``view`` the whole page is
+    drawn, turned upright as the case says (:func:`page_view`).
     """
     import cv2
 
-    c = _Canvas(image_bgr, view)
+    c = _Canvas(image_bgr, view or page_view(case))
     w = c.w
     status = {d.label: d.status for d in result.diagrams} if result else {}
     lost_lines = {d.label: set(d.lines_missing) for d in result.diagrams} if result else {}
@@ -820,7 +891,7 @@ def draw_case(
         missed = status.get(d.label) == "missed"
         _box(c.img, c.box(d.bbox), red if missed else green, w, d.label, above=True)
         for k, ln in enumerate(d.lines, 1):
-            _line(c.img, c.p(*ln.a), c.p(*ln.b), bool(ln.heavy), red if missed or k in lost_lines.get(d.label, ()) else green, w, str(k))
+            _line(c.img, c.p(*ln.a), c.p(*ln.b), bool(ln.heavy), red if missed or k in lost_lines.get(d.label, ()) else green, w, f"L{k}")
         for k, o in enumerate(d.ovals, 1):
             _oval(c.img, c.box(o.bbox), red if missed or k in lost_ovals.get(d.label, ()) else green, w, f"O{k}")
     if result:
