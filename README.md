@@ -740,8 +740,8 @@ drawing_identifier/
   prompts.py     prompts + the JSON contract shared by agents and fine-tuning data
   db/            drawings database: documents (file / diagram / textZone), stores (SQLite, Cosmos), blobs, consensus, interpret (each tool's reading of a diagram), repository (DrawingDB)
   cli/           drawid commands, one module per group: analysis, evaluation, data, database, testcases, training
-  testcases.py   test cases marked by a person: store, comparison with the analysis, report
-  testcase_drawing.py, testcase_editor.py, ui_element_editor.py   the test case editor: drawing pad (strokes read back), element list (kind, move, size, delete, add), turn
+  testcases/     test cases marked by a person: model, store, found (the app's diagrams), compare, report, view, drawing
+                 strokes.py, drawing_pad.py, editor.py (+ ui_element_editor.py): the test case editor: drawing pad (strokes read back), element list (kind, move, size, delete, add), turn
   eg.py          existential-graph interpreter (EGIF + first-order logic)   workflow.py  editable agent workflow
   ui.py (Analyse tab), ui_bench.py (Benchmark), ui_database.py (Database), ui_testcases.py (Test cases), ui_agents.py (Agents), ui_workflow.py + resources/workflow_editor.* (Workflow),
   ui_vlm.py (VLM readings panel), ui_progress.py (progress bar), ui_components.py (shared component bag)

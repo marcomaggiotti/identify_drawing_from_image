@@ -26,7 +26,7 @@ def _store(args):
 def cmd_add(args) -> int:
     """Create a case from an image (when given) and mark the ``--box`` diagrams on it, each with its
     expected EGIF, words, lines and ovals (``--lines`` / ``--ovals``: rows separated by ``;``)."""
-    from ..testcases import parse_lines, parse_ovals
+    from ..testcases import ExpectedDiagram, parse_lines, parse_ovals
 
     _, store = _store(args)
     if args.image:
@@ -35,7 +35,9 @@ def cmd_add(args) -> int:
     for i, box in enumerate(args.box or []):
         expected = parse_lines(_nth(lines, i).replace(";", "\n"))
         cuts = parse_ovals(_nth(ovals, i).replace(";", "\n"))
-        store.add_diagram(args.name, box, _nth(labels, i), _nth(egifs, i), _nth(texts, i), expected, cuts)
+        store.add_diagram(args.name, ExpectedDiagram(
+            label=_nth(labels, i), bbox=box, egif=_nth(egifs, i), text=_nth(texts, i), lines=expected, ovals=cuts,
+        ))
     case = store.load(args.name)
     print(f"{case.name}: {len(case.diagrams)} diagram(s) marked on {case.image} ({case.width}x{case.height})")
     return 0

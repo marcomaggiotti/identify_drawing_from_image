@@ -22,9 +22,9 @@ from __future__ import annotations
 from typing import Any
 
 from .config import load_config
-from .testcase_drawing import LEGEND, describe
-from .testcase_editor import Draft, Drafts, Element, as_drafts, oval_element, page_image
-from .testcases import ExpectedOval, TestCaseStore, found_diagrams, safe_name
+from .testcases.strokes import LEGEND, describe
+from .testcases.editor import Draft, Drafts, Element, as_drafts, oval_element, page_image
+from .testcases import ExpectedDiagram, ExpectedOval, TestCase, TestCaseStore, found_diagrams, safe_name
 from .ui_element_editor import ElementEditor
 
 HELP = (
@@ -36,6 +36,7 @@ HELP = (
     "when their boxes overlap by half."
 )
 FIELDS = ("label", "words", "egif")  # the form's fields kept with each diagram's drawing
+N_OUTPUTS = 1 + len(FIELDS) + len(ElementEditor.OUTPUTS) + 2  # the case list, the fields, the editor, the drafts and the message
 
 
 class DiagramToCase:
@@ -115,31 +116,27 @@ class DiagramToCase:
         Returns the form's outputs, the case chosen in the list. Refuses, with a warning, a case
         made from another page (its image size differs).
         """
-        gr = self.gr
         if draft is None:
-            gr.Warning("Run an analysis and pick a diagram first.")
-            return tuple(gr.update() for _ in range(11))
+            return self._refused("Run an analysis and pick a diagram first.")
         draft = draft.absorb(value)
         try:
             name = safe_name(case_name or "")
             store, created = self._case_for(name, draft.image)
         except (ValueError, FileNotFoundError) as e:
-            gr.Warning(str(e))
-            return tuple(gr.update() for _ in range(11))
-        lines, ovals = draft.expected()
-        case, label = store.put_diagram(name, draft.bbox, label or draft.title, egif or "", words or "", lines, ovals)
-        store.set_rotation(name, draft.rotation)
-        draft = draft.saved(label=label, words=words or "", egif=egif or "").model_copy(update={"case": name})
+            return self._refused(str(e))
+        draft, case = _saved(store, name, draft, _fields(label, words, egif))
         drafts = as_drafts(drafts).put(draft).turned(draft.rotation)
         how = "Created the test case" if created else "Added to"
         msg = (
-            f"{how} **{name}**: diagram **{label}** with {describe(lines, ovals)} "
+            f"{how} **{name}**: diagram **{draft.fields['label']}** with {describe(*draft.expected())} "
             f"({len(case.diagrams)} diagram(s) in the case). Open the **Test cases** tab to run it."
         )
-        others = drafts.unsaved(but=draft.key)
-        if others:
-            msg += " Changed and not added yet: " + ", ".join(others) + "."
-        return (gr.update(choices=store.names(), value=name), *self._form(draft, drafts, msg)[1:])
+        return (self.gr.update(choices=store.names(), value=name), *self._form(draft, drafts, msg + _unsaved_note(drafts, draft))[1:])
+
+    def _refused(self, warning: str) -> tuple:
+        """A warning, and every output of the form left as it is."""
+        self.gr.Warning(warning)
+        return tuple(self.gr.update() for _ in range(N_OUTPUTS))
 
     # ------------------------------------------------------------ drafts
     def draft_of(self, shown, index: int, rotation: int | None = None) -> Draft | None:
@@ -166,7 +163,7 @@ class DiagramToCase:
         if draft is None:
             return drafts
         draft = draft.absorb(value)
-        fields = {"label": label or "", "words": words or "", "egif": egif or ""}
+        fields = _fields(label, words, egif)
         if fields != {k: draft.fields.get(k, "") for k in FIELDS}:
             draft = draft.model_copy(update={"fields": {**draft.fields, **fields}, "changed": True})
         return drafts.put(draft).turned(draft.rotation)
@@ -182,8 +179,7 @@ class DiagramToCase:
             msg = f"Opened **{draft.title}** as you added it to **{draft.case}**."
         else:
             msg = f"Opened **{draft.title}** as the app found it: correct it, then add it."
-        others = drafts.unsaved(but=draft.key)
-        return msg + (" Changed and not added yet: " + ", ".join(others) + "." if others else "")
+        return msg + _unsaved_note(drafts, draft)
 
     def _form(self, draft: Draft | None, drafts: Drafts, msg: str) -> tuple:
         """The form's outputs for ``draft``: the case list, its fields, the editor, the drafts, a message."""
@@ -220,3 +216,28 @@ class DiagramToCase:
             if (w, h) != (case.width, case.height):
                 raise ValueError(f"Test case {name} is another page ({case.width}×{case.height}; this one is {w}×{h}): type a new name.")
         return store, False
+
+
+def _fields(label: str | None, words: str | None, egif: str | None) -> dict[str, str]:
+    """The form's fields as a draft keeps them (:data:`FIELDS`), an empty field as ``""``."""
+    return {"label": label or "", "words": words or "", "egif": egif or ""}
+
+
+def _saved(store: TestCaseStore, name: str, draft: Draft, fields: dict[str, str]) -> tuple[Draft, TestCase]:
+    """Put the draft's diagram in the case ``name``, with its elements, the form's words and EGIF
+    and the turn it is shown with (replacing the diagram marked at the same place). Returns the
+    draft as saved, its label the one the diagram ended with, and the case."""
+    lines, ovals = draft.expected()
+    diagram = ExpectedDiagram(
+        label=fields["label"] or draft.title, bbox=draft.bbox, egif=fields["egif"], text=fields["words"], lines=lines, ovals=ovals,
+    )
+    case, label = store.put_diagram(name, diagram)
+    store.set_rotation(name, draft.rotation)
+    return draft.saved(**{**fields, "label": label}).model_copy(update={"case": name}), case
+
+
+def _unsaved_note(drafts: Drafts, draft: Draft) -> str:
+    """The diagrams other than ``draft`` changed and not added yet, as a sentence that ends a
+    message (empty when there are none)."""
+    others = drafts.unsaved(but=draft.key)
+    return " Changed and not added yet: " + ", ".join(others) + "." if others else ""

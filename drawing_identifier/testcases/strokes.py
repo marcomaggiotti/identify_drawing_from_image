@@ -16,32 +16,21 @@ O1, O2…), so the person corrects it with the eraser and the brushes. :func:`re
 which of the drawn elements are still there and which strokes are new: only what the person changed
 is read again, so an element left alone keeps its exact place and two lines that touch (a
 ligature) stay two lines. The element list beside the pad
-(:mod:`drawing_identifier.testcase_editor`) is built on it. A new stroke must be drawn on its own:
+(:mod:`drawing_identifier.testcases.editor`) is built on it. A new stroke must be drawn on its own:
 two new lines of the same colour that touch are read as one.
-
-The pad itself (:func:`pad`) never touches a half-written picture: it waits for the pictures the
-browser sends to be complete before reading them (:func:`read_when_complete`), and writes the
-pictures it sends only once (:func:`picture_files`).
 """
 
 from __future__ import annotations
 
-import hashlib
-import io
-import logging
-import os
-import time
-import uuid
-from pathlib import Path
-from typing import Any, Callable, Iterable, TypeVar
+from typing import Any, Iterable
 
 import cv2
 import numpy as np
-from PIL import Image
 
-from .testcases import ExpectedLine, ExpectedOval, file_to_view, focus_box, picture_of, picture_size, view_to_file
+from .model import ExpectedLine, ExpectedOval
+from .view import View
 
-# brush colours (RGB): what each one means
+
 HEAVY = (220, 30, 30)
 THIN = (30, 90, 230)
 OVAL = (20, 160, 40)
@@ -55,11 +44,6 @@ KEPT_SHARE = 0.5  # an element drawn on the pad is still there while this share 
 LEFTOVER_SHARE = 0.8  # a piece lying this much on an erased element is what the eraser left of it, not a new stroke
 SELECTED = (255, 214, 0)  # the glow under the element picked in the list (RGB, on the picture, never a stroke)
 NAME_INK = (110, 40, 120)  # the elements' names on the picture (L1, O1…): a violet no brush uses
-UPLOAD_WAIT = 3.0  # seconds the pad waits for its uploaded pictures to be complete (see read_when_complete)
-UPLOAD_RETRY = 0.05  # seconds between two tries
-
-log = logging.getLogger(__name__)
-T = TypeVar("T")
 
 
 def pen_width(shape: tuple) -> int:
@@ -68,11 +52,10 @@ def pen_width(shape: tuple) -> int:
     return max(3, round(max(shape[:2]) / 220))
 
 
-# ------------------------------------------------------------------ drawing the pad
 def editor_value(
     image_bgr: np.ndarray, bbox: list[float], lines: Iterable[ExpectedLine] = (), ovals: Iterable[ExpectedOval] = (),
     rotation: int = 0, selected: tuple[str, int] | None = None,
-) -> tuple[dict, dict]:
+) -> tuple[dict, View]:
     """The drawing pad for the diagram at ``bbox`` (image file pixels) and the view it uses.
 
     The background is the diagram enlarged (with some room round it) and turned ``rotation``
@@ -85,13 +68,14 @@ def editor_value(
     :func:`read_edits` need to map the strokes back onto the file.
     """
     h, w = image_bgr.shape[:2]
-    view = focus_box(bbox, w, h, rotation)
-    bg = picture_of(image_bgr, view)[:, :, ::-1].copy()  # RGB
+    view = View.around(bbox, w, h, rotation)
+    bg = view.picture(image_bgr)[:, :, ::-1].copy()  # RGB
     layer = np.zeros((*bg.shape[:2], 4), np.uint8)
     pen = pen_width(bg.shape)
     lines, ovals = list(lines), list(ovals)
-    if selected:
-        _glow(bg, view, selected, lines, ovals, pen)
+    picked = _picked(selected, lines, ovals)
+    if picked is not None:
+        _glow(bg, view, picked, pen)
     for ln in lines:
         paint_line(layer, view, ln, (*(HEAVY if ln.heavy else THIN), 255), pen)
     for o in ovals:
@@ -103,54 +87,51 @@ def editor_value(
     return {"background": bg, "layers": [layer], "composite": composite}, view
 
 
-def paint_line(img: np.ndarray, view: dict, ln: ExpectedLine, colour: Any, pen: int) -> None:
+def paint_line(img: np.ndarray, view: View, ln: ExpectedLine, colour: Any, pen: int) -> None:
     """Draw a line of the file on the pad's picture (or on a mask): ``pen`` wide, twice that when
     heavy. The same drawing serves the pad and :func:`read_edits`, so the two agree pixel for pixel."""
-    cv2.line(img, _pad_point(view, *ln.a), _pad_point(view, *ln.b), colour, pen * (2 if ln.heavy else 1), cv2.LINE_8)
+    cv2.line(img, view.pixel(*ln.a), view.pixel(*ln.b), colour, pen * (2 if ln.heavy else 1), cv2.LINE_8)
 
 
-def paint_oval(img: np.ndarray, view: dict, o: ExpectedOval, colour: Any, pen: int) -> None:
+def paint_oval(img: np.ndarray, view: View, o: ExpectedOval, colour: Any, pen: int) -> None:
     """Draw an oval of the file on the pad's picture (or on a mask): the ellipse that fills its box."""
-    x0, y0, x1, y1 = _pad_box(view, o.bbox)
+    x0, y0, x1, y1 = view.pixel_box(o.bbox)
     axes = (max(1, (x1 - x0) // 2), max(1, (y1 - y0) // 2))
     cv2.ellipse(img, ((x0 + x1) // 2, (y0 + y1) // 2), axes, 0, 0, 360, colour, pen, cv2.LINE_8)
 
 
-def _pad_point(view: dict, x: float, y: float) -> tuple[int, int]:
-    """A point of the file on the pad, in whole pixels."""
-    px, py = file_to_view(view, x, y)
-    return int(round(px)), int(round(py))
+def _picked(
+    selected: tuple[str, int] | None, lines: list[ExpectedLine], ovals: list[ExpectedOval],
+) -> ExpectedLine | ExpectedOval | None:
+    """The element ``selected`` names (``("line", i)`` or ``("oval", i)``, from 0 among its kind),
+    when there is one."""
+    if not selected:
+        return None
+    kind, i = selected
+    elements = lines if kind == "line" else ovals if kind == "oval" else []
+    return elements[i] if 0 <= i < len(elements) else None
 
 
-def _pad_box(view: dict, b: list[float]) -> tuple[int, int, int, int]:
-    """A box of the file on the pad: its two corners mapped (a turn may swap them), then put in order."""
-    (ax, ay), (bx, by) = _pad_point(view, b[0], b[1]), _pad_point(view, b[2], b[3])
-    return min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)
-
-
-def _glow(bg: np.ndarray, view: dict, selected: tuple[str, int], lines: list, ovals: list, pen: int) -> None:
+def _glow(bg: np.ndarray, view: View, element: ExpectedLine | ExpectedOval, pen: int) -> None:
     """Tint the picture yellow under the picked element, wider than its stroke, so the person sees
     which element the list's buttons change. It is painted on the background, never on the strokes."""
-    kind, i = selected
     overlay = bg.copy()
-    if kind == "line" and 0 <= i < len(lines):
-        paint_line(overlay, view, lines[i], SELECTED, pen * 3)
-    elif kind == "oval" and 0 <= i < len(ovals):
-        paint_oval(overlay, view, ovals[i], SELECTED, pen * 4)
+    if isinstance(element, ExpectedOval):
+        paint_oval(overlay, view, element, SELECTED, pen * 4)
     else:
-        return
+        paint_line(overlay, view, element, SELECTED, pen * 3)
     cv2.addWeighted(overlay, 0.6, bg, 0.4, 0, dst=bg)
 
 
-def _name_elements(bg: np.ndarray, view: dict, lines: list, ovals: list, pen: int) -> None:
+def _name_elements(bg: np.ndarray, view: View, lines: list, ovals: list, pen: int) -> None:
     """Write each element's name on the picture: L1, L2… by a line's middle, O1, O2… at an oval's
     upper left corner (outside the curve). The names match the element list beside the pad."""
     scale = max(0.5, pen / 5)
     for k, ln in enumerate(lines, 1):
-        (ax, ay), (bx, by) = _pad_point(view, *ln.a), _pad_point(view, *ln.b)
+        (ax, ay), (bx, by) = view.pixel(*ln.a), view.pixel(*ln.b)
         _write(bg, f"L{k}", ((ax + bx) // 2 + 2 * pen, (ay + by) // 2 - 2 * pen), scale)
     for k, o in enumerate(ovals, 1):
-        x0, y0, _, _ = _pad_box(view, o.bbox)
+        x0, y0, _, _ = view.pixel_box(o.bbox)
         y = y0 - pen if y0 - pen > 22 * scale else y0 + int(22 * scale)
         _write(bg, f"O{k}", (x0, y), scale)
 
@@ -162,7 +143,6 @@ def _write(img: np.ndarray, text: str, at: tuple[int, int], scale: float) -> Non
     cv2.putText(img, text, at, cv2.FONT_HERSHEY_SIMPLEX, scale, NAME_INK, thick, cv2.LINE_AA)
 
 
-# ------------------------------------------------------------------ reading the pad
 def strokes_mask(value: dict | None) -> np.ndarray | None:
     """The pad's drawn pixels as an RGBA picture: its layers on top of each other.
 
@@ -173,23 +153,34 @@ def strokes_mask(value: dict | None) -> np.ndarray | None:
         return None
     layers = [np.asarray(x) for x in (value.get("layers") or []) if x is not None]
     if layers:
-        out = np.zeros((*layers[0].shape[:2], 4), np.uint8)
-        for lay in layers:
-            if lay.ndim == 3 and lay.shape[2] == 4 and lay.shape[:2] == out.shape[:2]:
-                on = lay[:, :, 3] > 127
-                out[on] = lay[on]
-        return out
+        return _stacked(layers)
     bg, comp = value.get("background"), value.get("composite")
     if bg is None or comp is None:
         return None
-    bg, comp = np.asarray(bg)[:, :, :3].astype(int), np.asarray(comp)[:, :, :3]
+    return _changed(np.asarray(bg), np.asarray(comp))
+
+
+def _stacked(layers: list[np.ndarray]) -> np.ndarray:
+    """The pad's layers on top of each other, a later one over an earlier one; a layer of another
+    size, or without transparency, is left out."""
+    out = np.zeros((*layers[0].shape[:2], 4), np.uint8)
+    for lay in layers:
+        if lay.ndim == 3 and lay.shape[2] == 4 and lay.shape[:2] == out.shape[:2]:
+            on = lay[:, :, 3] > 127
+            out[on] = lay[on]
+    return out
+
+
+def _changed(background: np.ndarray, composite: np.ndarray) -> np.ndarray:
+    """The pixels where the composite differs from the background, as an opaque RGBA picture."""
+    bg, comp = background[:, :, :3].astype(int), composite[:, :, :3]
     changed = np.abs(comp.astype(int) - bg).sum(axis=2) > 60
     out = np.zeros((*comp.shape[:2], 4), np.uint8)
     out[changed, :3], out[changed, 3] = comp[changed], 255
     return out
 
 
-def read_strokes(value: dict | None, view: dict | None) -> tuple[list[ExpectedLine], list[ExpectedOval]]:
+def read_strokes(value: dict | None, view: View | None) -> tuple[list[ExpectedLine], list[ExpectedOval]]:
     """The expected lines and ovals drawn on the pad, in the image file's pixels.
 
     Each drawn pixel goes to the nearest brush colour (red, blue or green); each colour's strokes
@@ -204,7 +195,7 @@ def read_strokes(value: dict | None, view: dict | None) -> tuple[list[ExpectedLi
 
 
 def read_edits(
-    value: dict | None, view: dict | None, lines: list[ExpectedLine], ovals: list[ExpectedOval],
+    value: dict | None, view: View | None, lines: list[ExpectedLine], ovals: list[ExpectedOval],
 ) -> tuple[list[bool], list[bool], list[ExpectedLine], list[ExpectedOval]]:
     """What the person changed on a pad that :func:`editor_value` drew with ``lines`` and ``ovals``.
 
@@ -243,7 +234,7 @@ def read_edits(
     return keep_lines, keep_ovals, new_lines, new_ovals
 
 
-def _element_mask(shape: tuple, view: dict, element: ExpectedLine | ExpectedOval, pen: int) -> np.ndarray:
+def _element_mask(shape: tuple, view: View, element: ExpectedLine | ExpectedOval, pen: int) -> np.ndarray:
     """The pixels :func:`editor_value` draws for one element, as a mask."""
     mask = np.zeros(shape[:2], np.uint8)
     if isinstance(element, ExpectedOval):
@@ -253,12 +244,10 @@ def _element_mask(shape: tuple, view: dict, element: ExpectedLine | ExpectedOval
     return mask
 
 
-def _fit(rgba: np.ndarray, view: dict) -> np.ndarray:
+def _fit(rgba: np.ndarray, view: View) -> np.ndarray:
     """The pad's strokes at the size the pad was drawn at: a pad that sends them back scaled is
     scaled back, so the strokes map onto the file as drawn."""
-    w, h = picture_size(view)
-    if view.get("rot", 0) in (90, 270):
-        w, h = h, w
+    w, h = view.shown_size
     if rgba.shape[:2] != (h, w):
         rgba = cv2.resize(rgba, (w, h), interpolation=cv2.INTER_NEAREST)
     return rgba
@@ -276,7 +265,7 @@ def _brush_kinds(rgba: np.ndarray) -> np.ndarray:
 
 
 def _strokes(
-    kinds: np.ndarray, view: dict, known: np.ndarray | None = None, erased: np.ndarray | None = None,
+    kinds: np.ndarray, view: View, known: np.ndarray | None = None, erased: np.ndarray | None = None,
 ) -> tuple[list[ExpectedLine], list[ExpectedOval]]:
     """The lines and ovals of the drawn pixels ``kinds`` (see :func:`_brush_kinds`), in the file's
     pixels. The pixels ``known`` (elements already read) are left out, and so is a piece lying on
@@ -304,14 +293,14 @@ def _strokes(
                 ovals.append(_oval_round(view, x, y, w, h))
             else:
                 (ax, ay), (bx, by) = _farthest_points(piece)
-                lines.append(ExpectedLine(a=list(view_to_file(view, ax, ay)), b=list(view_to_file(view, bx, by)), heavy=kind == 0))
+                lines.append(ExpectedLine(a=list(view.to_file(ax, ay)), b=list(view.to_file(bx, by)), heavy=kind == 0))
     return _in_reading_order(lines), sorted(ovals, key=lambda o: (o.bbox[1], o.bbox[0]))
 
 
-def _oval_round(view: dict, x: int, y: int, w: int, h: int) -> ExpectedOval:
+def _oval_round(view: View, x: int, y: int, w: int, h: int) -> ExpectedOval:
     """The oval of a green stroke: the box round it on the pad, mapped onto the file (a turn may
     swap the corners, so they are put in order)."""
-    (ax, ay), (bx, by) = view_to_file(view, x, y), view_to_file(view, x + w, y + h)
+    (ax, ay), (bx, by) = view.to_file(x, y), view.to_file(x + w, y + h)
     return ExpectedOval(bbox=[min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)])
 
 
@@ -339,106 +328,3 @@ def describe(lines: list[ExpectedLine], ovals: list[ExpectedOval]) -> str:
         kinds.append(f"{len(lines) - heavy} thin")
     text = f"{len(lines)} line(s)" + (f" ({', '.join(kinds)})" if kinds else "")
     return f"{text}, {len(ovals)} oval(s)"
-
-
-def pad(gr, label: str, **kw: Any):
-    """The drawing pad: the three brushes (red, blue, green), an eraser, no upload, no cropping.
-    It never touches a half-written picture (:func:`_never_half_written`)."""
-    editor = gr.ImageEditor(
-        label=label, type="numpy", image_mode="RGBA", sources=(), transforms=(), layers=False,
-        brush=gr.Brush(colors=BRUSH_COLORS, default_color=BRUSH_COLORS[0], color_mode="fixed", default_size=6),
-        eraser=gr.Eraser(default_size=16), **kw,
-    )
-    return _never_half_written(editor)
-
-
-def _never_half_written(editor):
-    """``editor`` reading the pictures the browser sends only once their files are complete
-    (:func:`read_when_complete`), and writing the pictures it sends only once (:func:`picture_files`).
-
-    The editor's own two methods are wrapped rather than its class extended: Gradio writes a
-    type-stub file next to the module of every component class made, which would hide this
-    module's own types from the editor of the code.
-    """
-    preprocess, postprocess = editor.preprocess, editor.postprocess
-
-    def read(payload):
-        """The pictures the browser sent, read once their files are complete; None if they never are."""
-        return read_when_complete(lambda: preprocess(payload))
-
-    def send(value):
-        """The pictures for the browser, as files written once."""
-        return postprocess(picture_files(value, editor.GRADIO_CACHE))
-
-    editor.preprocess, editor.postprocess = read, send
-    return editor
-
-
-def picture_files(value: Any, folder: str | Path) -> Any:
-    """The pad's ``value`` with its pictures (arrays) as PNG files in ``folder``, each written once.
-
-    Gradio writes every picture it sends to the browser again, even when the same picture is
-    already in its cache, and the browser may be fetching that very file at that moment: it gets a
-    picture cut short. A file named by its content's hash, and never written again, cannot change
-    under the browser. PNG keeps the brushes' colours exact for when the strokes are read back.
-    """
-    if not isinstance(value, dict):
-        return value
-    return {
-        "background": _picture_file(value.get("background"), folder, "background"),
-        "layers": [_picture_file(layer, folder, f"layer_{i}") for i, layer in enumerate(value.get("layers") or [])],
-        "composite": _picture_file(value.get("composite"), folder, "composite"),
-    }
-
-
-def _picture_file(picture: Any, folder: str | Path, name: str) -> Any:
-    """One picture (a uint8 RGB or RGBA array) as ``name``.png in the folder named by its content's
-    hash, the one Gradio would put it in (so Gradio finds it there and copies nothing). Written in
-    one step, and only if it is not there yet. Anything else (a path, None) is passed on as it is."""
-    if not isinstance(picture, np.ndarray) or picture.dtype != np.uint8:
-        return picture
-    buffer = io.BytesIO()
-    Image.fromarray(picture).save(buffer, format="PNG")
-    data = buffer.getvalue()
-    path = Path(folder) / _content_hash(data) / f"{name}.png"
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        part = path.with_name(f".{name}.{uuid.uuid4().hex}.part")
-        part.write_bytes(data)
-        try:
-            os.replace(part, path)  # the file appears whole, never half written
-        except OSError:  # the same picture was written by another event first (Windows: and is in use)
-            part.unlink(missing_ok=True)
-    return str(path)
-
-
-def _content_hash(data: bytes) -> str:
-    """The name Gradio gives the folder of a file with this content (its own hash when it has one)."""
-    try:
-        from gradio.processing_utils import hash_bytes
-    except ImportError:
-        return hashlib.sha256(data).hexdigest()
-    return hash_bytes(data)
-
-
-def read_when_complete(read: Callable[[], T]) -> T | None:
-    """``read()`` the pad's pictures, again and again while their files are not complete.
-
-    The browser uploads the pad's pictures and sends the event straight after, while Gradio puts
-    the uploads in place in the background. A picture uploaded again with the same content (the
-    diagram under the strokes, every time) goes to a file that is already there, and on Windows
-    Gradio then copies it over that file: for a moment the file is empty or half written, and
-    reading it fails ("cannot identify image file"). The file's folder is named by its content's
-    hash, so once the copy ends it holds the same picture: reading again is right. After
-    ``UPLOAD_WAIT`` seconds the pad is left unread (None), which the editor takes as nothing new
-    drawn; the next change reads it again.
-    """
-    deadline = time.monotonic() + UPLOAD_WAIT
-    while True:
-        try:
-            return read()
-        except (OSError, SyntaxError) as err:  # PIL's UnidentifiedImageError and "truncated" are OSErrors
-            if time.monotonic() >= deadline:
-                log.warning("the drawing pad's pictures stayed unreadable (%s): they are read at the next change", err)
-                return None
-            time.sleep(UPLOAD_RETRY)
