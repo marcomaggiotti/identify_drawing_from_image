@@ -722,6 +722,40 @@ The code follows the rules of Robert C. Martin's *Clean Code*:
 
 **For Python callers,** the training functions now take an options object instead of many keyword arguments, for example `finetune_tesseract(dataset, base, out, TesseractTraining(iterations=400))`. The `drawid` commands and their options are unchanged.
 
+### Second pass: *Refactoring* and *Clean Code*
+
+A second pass also followed Martin Fowler's *Refactoring*. Each change is one named refactoring, checked before the next:
+
+* **Split a module into a package:** `testcases.py` (950 lines) and the two editor modules became `testcases/`, one module per job: model, store, found, compare, report, view, drawing, strokes, drawing_pad, editor.
+* **Replace Primitive with Object:** a test case's view (a dict of six numbers) is a `View` value object. Its methods map points between the file and the picture shown.
+* **Combine Functions into Class:** a page's detections are drawn by `_Marker`, a test case's marks by `_Canvas`, and a page's diagrams are read for a test case by `_AnalysedPage`.
+* **Extract Function:** long or deeply nested functions are split into named steps. Examples:
+  * the JSON scanner for VLM answers;
+  * the word vote of the transcription consensus;
+  * the EG reader's lines of identity;
+  * the vote over a diagram's readings.
+* **Introduce Parameter Object:** the test-case store takes an `ExpectedDiagram` instead of positional strings.
+* **Replace Magic Literal:** the Test cases tab works out how many outputs each event has from its layout, and checks the counts when the tab is built.
+* **Keyword-only arguments** where a call with many options was easy to get wrong: `generate_dataset`, `build_ocr_dataset`, `find_diagrams`, `steps_html`.
+
+| Measure (same script before and after this pass) | Before | After |
+|---|---|---|
+| Functions | 1863 | 2010 |
+| Cyclomatic complexity over 12 | 47 | 6 |
+| Cyclomatic complexity over 20 | 2 | 0 |
+| Highest cyclomatic complexity | 28 | 15 |
+| Nested more than 4 deep | 7 | 2 (flat `if`/`elif` chains) |
+| More than 6 arguments | 17 | 14 |
+
+Most functions that still take more than 6 arguments are either Gradio event handlers, whose arguments are the tab's inputs, or drawing primitives that take a shape's kind and box.
+
+**Behaviour is unchanged.** 5,587 recorded outputs are identical before and after this pass, and the test suite passes. They cover:
+* the analyses of the example pages and the step notebook's HTML;
+* synthetic pages and datasets;
+* the `drawid` commands;
+* consensus votes and VLM answer parsing;
+* test-case comparisons.
+
 ## Project layout
 
 ```

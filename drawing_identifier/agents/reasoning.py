@@ -103,14 +103,11 @@ class TextReaderAgent(Agent):
         bottom. A text left out gets ``attributes["unread"]`` saying why, so the views can tell
         "not read on purpose" from "could not be read".
         """
-        g = ctx.graph
         if ids:
-            todo, outside = [t for t in g.texts if t.id in set(ids)], []
+            wanted = set(ids)
+            todo, outside = [t for t in ctx.graph.texts if t.id in wanted], []
         else:
-            todo = [t for t in g.texts if (force and "verifier" not in t.source) or not t.text or t.confidence < TRUSTED_READING]
-            zones = reading_zones(ctx, self.config)
-            outside = [] if zones is None else [t for t in todo if not in_zones(t.bbox, zones)]
-            todo = [t for t in todo if t not in outside]
+            todo, outside = self._unsure_texts(ctx, force)
         for t in outside:
             if not t.text:
                 t.attributes[UNREAD_KEY] = UNREAD_OUTSIDE
@@ -118,6 +115,15 @@ class TextReaderAgent(Agent):
             t.attributes.pop(UNREAD_KEY, None)  # it is being read now
         todo.sort(key=lambda t: (READ_ORDER[t.placement], t.bbox.y, t.bbox.x))
         return todo[: self.config.text.max_items], len(outside)
+
+    def _unsure_texts(self, ctx: AnalysisContext, force: bool) -> tuple[list[TextItem], list[TextItem]]:
+        """The texts not read yet or not read surely (every text with ``force``, except those the
+        verifier corrected), split into those to read and those outside the reading zones (none
+        are outside when every text is to be read)."""
+        todo = [t for t in ctx.graph.texts if (force and "verifier" not in t.source) or not t.text or t.confidence < TRUSTED_READING]
+        zones = reading_zones(ctx, self.config)
+        outside = [] if zones is None else [t for t in todo if not in_zones(t.bbox, zones)]
+        return [t for t in todo if t not in outside], outside
 
     def _crop(self, img: np.ndarray, t: TextItem, th: float) -> np.ndarray:
         """The text's box with a margin, enlarged to at least ``MIN_CROP_HEIGHT`` px."""
@@ -670,24 +676,38 @@ def _add_connections(g: DiagramGraph, raws: list) -> int:
     for raw in raws:
         if not isinstance(raw, dict):
             continue
-        ends = [r for r in (ref_id(e) for e in _as_list(raw.get("ends"))) if r]
-        items = [(e, it) for e, it in ((e, g.text(e) or g.shape(e)) for e in ends) if it is not None]
+        items = _named_items(g, raw.get("ends"))
         if len(items) < 2:
             continue
-        is_arrow = str(raw.get("type", "")) == "arrow"
-        endpoints = [
-            Endpoint(
-                point=it.bbox.center,
-                text_id=e if isinstance(it, TextItem) else None,
-                shape_id=e if isinstance(it, Shape) else None,
-                attachment="text" if isinstance(it, TextItem) else "boundary",
-                is_head=is_arrow and k == len(items) - 1,
-            )
-            for k, (e, it) in enumerate(items)
-        ]
-        connection_type = ConnectionType.ARROW if str(raw.get("type", "line")) == "arrow" else ConnectionType.LINE
-        g.connections.append(
-            Connection(id=g.next_id("C"), type=connection_type, path=[ep.point for ep in endpoints], endpoints=endpoints, confidence=ADDED_CONFIDENCE, source=["verifier"], attributes={"locked_ends": True})
-        )
+        g.connections.append(_verifier_connection(g, items, is_arrow=str(raw.get("type", "")) == "arrow"))
         n += 1
     return n
+
+
+def _named_items(g: DiagramGraph, ends: Any) -> list[tuple[str, Any]]:
+    """The texts and shapes of ``g`` that the verifier's ``ends`` name, each with its id (a name
+    of no item is dropped)."""
+    ids = [r for r in (ref_id(e) for e in _as_list(ends)) if r]
+    return [(e, it) for e, it in ((e, g.text(e) or g.shape(e)) for e in ids) if it is not None]
+
+
+def _verifier_connection(g: DiagramGraph, items: list[tuple[str, Any]], is_arrow: bool) -> Connection:
+    """A connection the verifier named, through the centres of ``items`` in order (an arrow's
+    head on the last); its ends are locked, so the topology step does not move them."""
+    endpoints = [_end_on(e, it, is_head=is_arrow and k == len(items) - 1) for k, (e, it) in enumerate(items)]
+    return Connection(
+        id=g.next_id("C"), type=ConnectionType.ARROW if is_arrow else ConnectionType.LINE, path=[ep.point for ep in endpoints],
+        endpoints=endpoints, confidence=ADDED_CONFIDENCE, source=["verifier"], attributes={"locked_ends": True},
+    )
+
+
+def _end_on(item_id: str, item: Any, is_head: bool) -> Endpoint:
+    """A line's end at the centre of a text or a shape, attached to it."""
+    on_text = isinstance(item, TextItem)
+    return Endpoint(
+        point=item.bbox.center,
+        text_id=item_id if on_text else None,
+        shape_id=item_id if isinstance(item, Shape) else None,
+        attachment="text" if on_text else "boundary",
+        is_head=is_head,
+    )
