@@ -236,9 +236,17 @@ class _Reader:
     # ---- 1. cuts nest into areas; the sheet of assertion is the root
     def _areas(self) -> None:
         """Turn the uncrossed closed outlines into nested cuts; flag erased shapes and overlapping cuts."""
-        by_id = {s.id: s for s in self.g.shapes}
         cuts = [s.id for s in self.g.shapes if s.type in CUT_TYPES and not s.crossed_out and len(s.polygon) >= 3]
         self.cut_set = set(cuts)
+        self.areas = self._nested(cuts)
+        self.finder = _Cuts(self.g, cuts)
+        self._note_erased()
+        self._note_overlapping_cuts()
+
+    def _nested(self, cuts: list[str]) -> dict[str, Area]:
+        """The sheet and the cuts as areas, each cut in the nearest cut round it (a shape round it
+        that is not a cut, such as a scribble, is passed over)."""
+        by_id = {s.id: s for s in self.g.shapes}
 
         def enclosing_cut(sid: str) -> str:
             """The nearest cut around shape ``sid`` (the sheet when none)."""
@@ -247,16 +255,22 @@ class _Reader:
                 p = by_id[p].parent_id if p in by_id else None
             return p or SHEET
 
-        self.areas = {SHEET: Area(SHEET, 0, None)}
+        areas = {SHEET: Area(SHEET, 0, None)}
         for sid in sorted(cuts, key=lambda i: by_id[i].depth):
             parent = enclosing_cut(sid)
-            self.areas[sid] = Area(sid, self.areas[parent].depth + 1 if parent in self.areas else 1, parent)
+            areas[sid] = Area(sid, areas[parent].depth + 1 if parent in areas else 1, parent)
         for sid in cuts:
-            self.areas[self.areas[sid].parent].cuts.append(sid)
-        self.finder = _Cuts(self.g, cuts)
+            areas[areas[sid].parent].cuts.append(sid)
+        return areas
+
+    def _note_erased(self) -> None:
+        """Note the scribbled and crossed-out shapes: they are left out of the graph."""
         for s in self.g.shapes:
             if s.type == ShapeType.SCRIBBLE or s.crossed_out:
                 self.issue("erased", "info", f"{s.id} is scribbled / crossed out: left out of the graph", [s.id])
+
+    def _note_overlapping_cuts(self) -> None:
+        """Note the cuts that overlap: cuts must nest or be apart."""
         for r in self.g.relations:
             if r.type.value == "overlaps" and r.subject in self.cut_set and r.object in self.cut_set:
                 self.issue("cuts_overlap", "error", f"cuts {r.subject} and {r.object} overlap: cuts must nest or be apart (probably a missed or merged outline)", [r.subject, r.object])
@@ -270,25 +284,41 @@ class _Reader:
         """Group the lines of identity into ligatures: lines whose free ends meet another line.
 
         Heavy strokes only when ``line_mode`` says so; ligatures are ordered left to right."""
-        conns = list(self.g.connections)
-        if self.line_mode == "heavy" or (self.line_mode == "auto" and any(c.heavy for c in conns)):
-            conns = [c for c in conns if c.heavy]
-        sw = float(self.g.image.stroke_width or 3.0)
-        self.samples = {c.id: (resample_polyline(c.path, max(2.0, sw)) if len(c.path) >= 2 else np.array([ep.point for ep in c.endpoints], float).reshape(-1, 2)) for c in conns}
+        conns = self._identity_lines()
+        step = max(2.0, float(self.g.image.stroke_width or 3.0))
+        self.samples = {c.id: _sampled(c, step) for c in conns}
         find, union = _union_find(len(conns))
-        for i, c in enumerate(conns):
-            for ep in c.endpoints:
-                if ep.text_id:
-                    continue  # an end on a spot is a hook, not a junction
-                p = np.asarray(ep.point, float)
-                for j, other in enumerate(conns):
-                    pts = self.samples[other.id]
-                    if j != i and len(pts) and float(np.min(np.hypot(*(pts - p).T))) <= self.tol:
-                        union(i, j)
+        for i in range(len(conns)):
+            for j in self._met_by_ends(i, conns):
+                union(i, j)
         groups: dict[int, list] = {}
         for i, c in enumerate(conns):
             groups.setdefault(find(i), []).append(c)
         return sorted(groups.values(), key=lambda lig: min(c.bbox.x for c in lig))
+
+    def _identity_lines(self) -> list:
+        """The lines that can be lines of identity: only the heavy ones when ``line_mode`` is
+        ``heavy``, or ``auto`` on a page with heavy lines; else every line."""
+        conns = list(self.g.connections)
+        if self.line_mode == "heavy" or (self.line_mode == "auto" and any(c.heavy for c in conns)):
+            return [c for c in conns if c.heavy]
+        return conns
+
+    def _met_by_ends(self, i: int, conns: list) -> list[int]:
+        """The other lines (their indices in ``conns``) that a free end of line ``i`` meets, within
+        the join tolerance. An end on a spot is a hook, not a junction."""
+        met = []
+        for ep in conns[i].endpoints:
+            if ep.text_id:
+                continue
+            p = np.asarray(ep.point, float)
+            met += [j for j, other in enumerate(conns) if j != i and self._reaches(p, other)]
+        return met
+
+    def _reaches(self, p: np.ndarray, line) -> bool:
+        """Whether the point ``p`` is within the join tolerance of ``line``."""
+        pts = self.samples[line.id]
+        return bool(len(pts)) and float(np.min(np.hypot(*(pts - p).T))) <= self.tol
 
     # ---- 3. spots: the texts that belong to the graph
     def _spots(self, attached: set[str]) -> None:
@@ -323,24 +353,33 @@ class _Reader:
         """Make each ligature a line of identity in its outermost area and fill the spots' hooks."""
         hooks: dict[str, list[tuple[float, float, str]]] = {sid: [] for sid in self.spots}
         for n, lig in enumerate(ligatures, 1):
-            lid = f"L{n}"
-            touched: list[str] = []
-            for c in lig:
-                pts = list(self.samples[c.id])
-                for p in pts[:: max(1, len(pts) // 60)] + [ep.point for ep in c.endpoints]:
-                    touched.append(self.area_of(p))
-                for ep in c.endpoints:
-                    if ep.text_id in self.spots:
-                        hooks[ep.text_id].append((ep.point[0], ep.point[1], lid))
-                        touched.append(self.spots[ep.text_id].area)  # even if the end stops short of the word
-            self.touched[lid] = list(dict.fromkeys(touched))
-            area = self._outermost(self.touched[lid])
-            self.lines[lid] = Line(lid, [c.id for c in lig], area, "")
-            self.areas[area].lines.append(lid)
-            self._check_ends(lid, lig)
+            self._line(f"L{n}", lig, hooks)
+        self._fill_hooks(hooks)
+
+    def _line(self, lid: str, lig: list, hooks: dict[str, list[tuple[float, float, str]]]) -> None:
+        """The ligature ``lig`` as the line of identity ``lid``, in the outermost of the areas it
+        passes through; its ends on spots are added to ``hooks``."""
+        touched: list[str] = []
+        for c in lig:
+            pts = list(self.samples[c.id])
+            for p in pts[:: max(1, len(pts) // 60)] + [ep.point for ep in c.endpoints]:
+                touched.append(self.area_of(p))
+            for ep in c.endpoints:
+                if ep.text_id in self.spots:
+                    hooks[ep.text_id].append((ep.point[0], ep.point[1], lid))
+                    touched.append(self.spots[ep.text_id].area)  # even if the end stops short of the word
+        self.touched[lid] = list(dict.fromkeys(touched))
+        area = self._outermost(self.touched[lid])
+        self.lines[lid] = Line(lid, [c.id for c in lig], area, "")
+        self.areas[area].lines.append(lid)
+        self._check_ends(lid, lig)
+
+    def _fill_hooks(self, hooks: dict[str, list[tuple[float, float, str]]]) -> None:
+        """Fill each spot's hooks with the lines that end on it, and note the spots on each line.
+
+        Peirce's hooks are read left to right around the word; one line may fill two hooks of the
+        same spot ("x loves x"), so repeats are kept."""
         for sid, hs in hooks.items():
-            # Peirce's hooks are read left to right around the word; one line may fill two
-            # hooks of the same spot ("x loves x"), so repeats are kept
             cx = self.g.text(sid).bbox.center[0]
             self.spots[sid].hooks = [lid for _, _, lid in sorted(hs, key=lambda h: (h[0] - cx, h[1]))]
             for lid in dict.fromkeys(self.spots[sid].hooks):
@@ -377,6 +416,13 @@ class _Reader:
         for aid, a in self.areas.items():
             if aid != SHEET and not (a.cuts or a.spots or a.lines) and aid not in crossed:
                 self.issue("empty_cut", "warning", f"cut {aid} is empty: it asserts a falsehood (often a missed word inside it)", [aid])
+
+
+def _sampled(c, step: float) -> np.ndarray:
+    """A line's path as points about ``step`` apart; its ends when it has no path."""
+    if len(c.path) >= 2:
+        return resample_polyline(c.path, step)
+    return np.array([ep.point for ep in c.endpoints], float).reshape(-1, 2)
 
 
 def _name_vars(areas: dict[str, Area], lines: dict[str, Line]) -> None:

@@ -41,11 +41,7 @@ def text_consensus(readings: list[Reading], params: ConsensusConfig | None = Non
     if human:
         last = max(human, key=lambda r: r.at)
         return Consensus(value=last.text, status="confirmed", agreement=1.0, supporters=["human"], method="human correction")
-    votes = [
-        Vote(r.tool, r.tool, r.tier, r.local, r.weight, r.text, r.confidence, r.crossedOut, r.seconds, r.error, r.variant)
-        for r in readings
-    ]
-    text, status, share, supporters, crossed = decide(votes, params)
+    text, status, share, supporters, crossed = decide([_vote(r) for r in readings], params)
     answered = len({r.tool for r in readings if r.error is None and r.text.strip()})
     if status == "best_effort" and answered == 1:
         status = "single"  # one engine is not a disagreement, just not enough evidence
@@ -57,6 +53,11 @@ def text_consensus(readings: list[Reading], params: ConsensusConfig | None = Non
         method="weighted vote (transcription consensus)",
         details={"crossedOut": crossed, "readings": len(readings), "answered": answered},
     )
+
+
+def _vote(r: Reading) -> Vote:
+    """A stored reading as a vote of the transcription cascade (the tool is its own family)."""
+    return Vote(r.tool, r.tool, r.tier, r.local, r.weight, r.text, r.confidence, r.crossedOut, r.seconds, r.error, r.variant)
 
 
 # --------------------------------------------------------------------------- diagrams: canonical forms
@@ -72,25 +73,35 @@ def _parse_area(tokens: list[str], i: int) -> tuple[list[tuple], int]:
     """
     items: list[tuple] = []
     while i < len(tokens):
-        t = tokens[i]
-        if t == "]":
+        if tokens[i] == "]":
             return items, i + 1
-        if t == "~[":
-            inner, i = _parse_area(tokens, i + 1)
-            items.append(("cut", inner))
-        elif t == "[":
-            names, i = _until(tokens, i + 1, "]")
-            if names and all(n.startswith("*") for n in names):
-                items.append(("def", [n[1:] for n in names]))
-            else:
-                items.append(("coref", [n.lstrip("*") for n in names]))
-        elif t == "(":
-            words, i = _until(tokens, i + 1, ")")
-            if words:
-                items.append(("spot", words[0], words[1:]))
-        else:
-            i += 1  # stray token: ignored rather than failing the whole reading
+        item, i = _parse_item(tokens, i)
+        if item is not None:
+            items.append(item)
     return items, i
+
+
+def _parse_item(tokens: list[str], i: int) -> tuple[tuple | None, int]:
+    """The EGIF item that starts at ``tokens[i]`` and the index just after it; ``None`` for an
+    empty spot or a stray token (ignored rather than failing the whole reading)."""
+    t = tokens[i]
+    if t == "~[":
+        inner, i = _parse_area(tokens, i + 1)
+        return ("cut", inner), i
+    if t == "[":
+        names, i = _until(tokens, i + 1, "]")
+        return _bound_names(names), i
+    if t == "(":
+        words, i = _until(tokens, i + 1, ")")
+        return (("spot", words[0], words[1:]) if words else None), i
+    return None, i + 1
+
+
+def _bound_names(names: list[str]) -> tuple:
+    """``[*x *y]`` defines lines ("def"); ``[x y]`` says they are the same line ("coref")."""
+    if names and all(n.startswith("*") for n in names):
+        return ("def", [n[1:] for n in names])
+    return ("coref", [n.lstrip("*") for n in names])
 
 
 def _until(tokens: list[str], i: int, close: str) -> tuple[list[str], int]:
@@ -215,22 +226,35 @@ def diagram_consensus(interps: list[Interpretation], params: ConsensusConfig | N
     human = [i for i in interps if i.origin == "human" and (i.egif.strip() or i.structure.strip())]
     if human:
         return _human_interpretation(max(human, key=lambda i: i.at))
-    usable = [(i, interpretation_key(i)) for i in interps if i.error is None]
-    usable = [(i, k) for i, k in usable if k]
+    usable = _keyed(interps)
     if not usable:
         return Consensus(status="no_answer", method="no usable interpretation")
+    return _voted(usable, params)
+
+
+KeyedVote = tuple[Interpretation, str]  # an interpretation and its comparison key
+
+
+def _keyed(interps: list[Interpretation]) -> list[KeyedVote]:
+    """The interpretations that can vote (no error, a comparison key), each with its key."""
+    keyed = [(i, interpretation_key(i)) for i in interps if i.error is None]
+    return [(i, k) for i, k in keyed if k]
+
+
+def _voted(usable: list[KeyedVote], params: ConsensusConfig) -> Consensus:
+    """Steps 2 to 4 of :func:`diagram_consensus`: one vote per family, the votes clustered by
+    similar keys, the heaviest cluster wins, and its status by how many back it and how much."""
     votes = _family_votes(usable)
     clusters = _clusters(votes, params)
     total = sum(i.weight for i, _ in votes)
     best = max(clusters, key=lambda c: (_weight(c), len(c)))
     share = _weight(best) / total if total else 0.0
     winner = best[0][0]
-    supporters = [i.tool for i, k in usable if any(similarity(k, bk, params.case_sensitive) >= params.similarity for _, bk in best)]
     return Consensus(
         value=winner.egif or winner.structure,
         status=_status(len(votes), len(best), share, params),
         agreement=round(share, 4),
-        supporters=supporters,
+        supporters=[i.tool for i, k in usable if any(_alike(k, bk, params) for _, bk in best)],
         method="clustered vote on canonical EGIF / structure",
         details={
             "key": best[0][1],
@@ -241,7 +265,9 @@ def diagram_consensus(interps: list[Interpretation], params: ConsensusConfig | N
     )
 
 
-KeyedVote = tuple[Interpretation, str]  # an interpretation and its comparison key
+def _alike(a: str, b: str, params: ConsensusConfig) -> bool:
+    """Whether two comparison keys are similar enough to be one reading (``consensus.similarity``)."""
+    return similarity(a, b, params.case_sensitive) >= params.similarity
 
 
 def _human_interpretation(last: Interpretation) -> Consensus:
@@ -261,14 +287,15 @@ def _family_votes(usable: list[KeyedVote]) -> list[KeyedVote]:
     best_of_family: dict[str, KeyedVote] = {}
     for i, k in usable:
         f = tool_family(i.tool)
-        rank = (i.weight, not k.startswith("struct:"))
-        if f not in best_of_family:
+        if f not in best_of_family or _rank(i, k) > _rank(*best_of_family[f]):
             best_of_family[f] = (i, k)
-        else:
-            j, jk = best_of_family[f]
-            if rank > (j.weight, not jk.startswith("struct:")):
-                best_of_family[f] = (i, k)
     return sorted(best_of_family.values(), key=lambda ik: -ik[0].weight)
+
+
+def _rank(i: Interpretation, key: str) -> tuple[float, bool]:
+    """How an interpretation ranks within its family: by weight, then a logical reading (EGIF)
+    before a bare structure."""
+    return i.weight, not key.startswith("struct:")
 
 
 def _clusters(votes: list[KeyedVote], params: ConsensusConfig) -> list[list[KeyedVote]]:
@@ -276,7 +303,7 @@ def _clusters(votes: list[KeyedVote], params: ConsensusConfig) -> list[list[Keye
     clusters: list[list[KeyedVote]] = []
     for i, k in votes:
         for c in clusters:
-            if similarity(c[0][1], k, params.case_sensitive) >= params.similarity:
+            if _alike(c[0][1], k, params):
                 c.append((i, k))
                 break
         else:

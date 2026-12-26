@@ -260,23 +260,10 @@ class DrawingDB:
         g: DiagramGraph = result.graph
         ctx = result.context
         file = self.add_file(source if source is not None else ctx.original, name)
-        info = g.image
         page_img = ctx.page_image  # the whole page: zones can be selected on the prose too
-        ph, pw = page_img.shape[:2]
-        crop = [info.crop.x, info.crop.y, info.crop.w, info.crop.h] if info.crop else None
-        file.page = PageRef(blob=self.blobs.put_image(page_img), width=pw, height=ph, rotation=int(info.rotation or 0), crop=crop, scale=float(info.scale or 1.0))
+        file.page = self._page_ref(page_img, g.image)
         file.status = "analysed"
-        file.analysis = {
-            "at": now(),
-            "summary": g.summary,
-            "stats": g.stats(),
-            "egif": (g.eg or {}).get("egif"),
-            "fol": (g.eg or {}).get("fol"),
-            "vlms": [r.get("model") for r in g.vlm_readings],
-            "diagrams": len(g.diagrams),
-            "texts": len(g.texts),
-            "strokeWidth": info.stroke_width,
-        }
+        file.analysis = _analysis_summary(g)
         self._save(file)
 
         old_diagrams = [d for d in self.diagrams(file.id)]
@@ -286,6 +273,13 @@ class DrawingDB:
         for d in diagram_docs:
             self._link_zones(file.id, d)
         return file
+
+    def _page_ref(self, page_img: np.ndarray, info) -> PageRef:
+        """The page image stored as a blob, with how it was made from the file (turn, crop, scale)."""
+        ph, pw = page_img.shape[:2]
+        crop = [info.crop.x, info.crop.y, info.crop.w, info.crop.h] if info.crop else None
+        return PageRef(blob=self.blobs.put_image(page_img), width=pw, height=ph, rotation=int(info.rotation or 0), crop=crop,
+                       scale=float(info.scale or 1.0))
 
     def _save_diagrams(self, file: FileDoc, g: DiagramGraph, page_img: np.ndarray, old: list[DiagramDoc]) -> list[DiagramDoc]:
         """One diagram document per diagram of the analysis, re-using the old document it overlaps.
@@ -300,23 +294,22 @@ class DrawingDB:
         used: set[str] = set()
         for d in g.diagrams:
             box = [float(v) for v in d["bbox"]]
-            match = max((o for o in old if o.id not in used), key=lambda o: iou(o.bbox, box), default=None)
-            if match is not None and iou(match.bbox, box) >= SAME_DIAGRAM_IOU:
-                doc = match
-                used.add(doc.id)
-                doc.interpretations = [i for i in doc.interpretations if i.origin != "analysis"]
-            else:
-                doc = DiagramDoc(id=new_id("dg"), fileId=file.id, bbox=box)
+            doc = _reused_or_new(file, box, old, used)
             doc.label, doc.bbox, doc.origin = d["id"], box, "analysis"
             doc.bboxOriginal = page_to_original(box, file.page)
             doc.crop = self._image_ref(crop_diagram(page_img, d))
             doc.interpretations += self._analysis_interpretations(g, d)
             doc.consensus = diagram_consensus(doc.interpretations, self.consensus_params)
             out.append(self._save(doc))
+        self._delete_vanished(file, old, used)
+        return out
+
+    def _delete_vanished(self, file: FileDoc, old: list[DiagramDoc], used: set[str]) -> None:
+        """Delete the old analysis diagrams the new analysis did not find again, unless a person
+        interpreted them."""
         for o in old:
             if o.id not in used and o.origin == "analysis" and not any(i.origin == "human" for i in o.interpretations):
                 self.store.delete(o.id, file.id)
-        return out
 
     def _analysis_interpretations(self, g: DiagramGraph, d: dict[str, Any]) -> list[Interpretation]:
         """The interpretations of one diagram that an analysis provides (see :func:`.interpret.analysis_interpretations`):
@@ -547,3 +540,31 @@ class DrawingDB:
 
 
 __all__ = ["DrawingDB", "NoEngineAvailable", "Consensus", "page_to_original", "subgraph", "graph_in_box", "iou"]
+
+
+def _analysis_summary(g: DiagramGraph) -> dict[str, Any]:
+    """What a file's document says of its last analysis: when, the summary and counts, the page's
+    reading (EGIF and logic) and the VLMs that read it."""
+    return {
+        "at": now(),
+        "summary": g.summary,
+        "stats": g.stats(),
+        "egif": (g.eg or {}).get("egif"),
+        "fol": (g.eg or {}).get("fol"),
+        "vlms": [r.get("model") for r in g.vlm_readings],
+        "diagrams": len(g.diagrams),
+        "texts": len(g.texts),
+        "strokeWidth": g.image.stroke_width,
+    }
+
+
+def _reused_or_new(file: FileDoc, box: list[float], old: list[DiagramDoc], used: set[str]) -> DiagramDoc:
+    """The old document of the diagram at ``box`` (the one not yet re-used that it overlaps most,
+    by :data:`SAME_DIAGRAM_IOU` or more), without the interpretations the old analysis made; else a
+    new document. A re-used document's id is added to ``used``."""
+    match = max((o for o in old if o.id not in used), key=lambda o: iou(o.bbox, box), default=None)
+    if match is None or iou(match.bbox, box) < SAME_DIAGRAM_IOU:
+        return DiagramDoc(id=new_id("dg"), fileId=file.id, bbox=box)
+    used.add(match.id)
+    match.interpretations = [i for i in match.interpretations if i.origin != "analysis"]
+    return match
