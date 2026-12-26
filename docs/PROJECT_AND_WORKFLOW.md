@@ -286,9 +286,10 @@ so the UI can show **why** a diagram came first.
 
 ## Checking the results
 
-- **Test cases** (Test cases tab, `testcases/`): you mark the diagrams of a page yourself. You
-  draw the expected ovals and lines by hand (red: heavy line, blue: thin line, green: oval) and
-  write the expected words. Every run compares the app with your marks, with a margin of error.
+- **Test cases** (Test cases tab, `testcases/`): you mark the diagrams of a page yourself. Each
+  diagram opens upright in an element editor: you correct the expected ovals and lines in the
+  list beside the pad (kind, move, size, delete, add) or by hand on the pad (red: heavy line,
+  blue: thin line, green: oval), and write the expected words. Every run compares the app with your marks, with a margin of error.
   The test suite runs every kept case, so a change that breaks one of your pages fails.
 - **Benchmark tab:** compares detectors, OCR engines and VLMs on synthetic and real pages.
 
@@ -306,7 +307,7 @@ so the UI can show **why** a diagram came first.
 | Consensus and database | `db/consensus.py`, `db/repository.py`, `db/store.py` (local SQLite, Cosmos DB) |
 | Embeddings, reranking, search | `search/` (`records.py`, `embedders.py`, `rerank.py`, `engine.py`), `ui_search.py`, `drawid db search`; shape search in `index.py` |
 | Running the agents | `agents/orchestrator.py`, `agents/lc_tools.py` (LangChain tools), `agents/planner.py`, `agents/lc_graph.py` (LangGraph) |
-| Web UI | `ui.py` (Analyse), `ui_stepwise.py` (Step by step), `ui_workflow.py`, `ui_database.py`, `ui_search.py`, `ui_testcases.py` |
+| Web UI | `ui.py` (Analyse), `ui_stepwise.py` (Step by step), `ui_workflow.py`, `ui_database.py`, `ui_search.py`, `ui_testcases.py`, `ui_element_editor.py` (test case element editor; logic in `testcase_editor.py`) |
 
 ## What could come next
 

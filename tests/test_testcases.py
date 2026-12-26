@@ -161,7 +161,8 @@ def test_tab_handlers(tmp_path):
     assert pts == [] and box == [150, 255, 219, 461]
     out = act.on_mark("two", box, "", "", "man", {})
     assert out[3]["value"] == "D1" and "Marked **D1**" in out[4] and out[7] == "man"
-    assert out[8]["background"].shape[2] == 3 and out[9]["k"] > 1  # the new diagram opens in the drawing pad
+    draft, pad_value = out[8], out[9]  # the new diagram opens in the element editor
+    assert draft.title == "D1" and draft.case == "two" and pad_value["background"].shape[2] == 3 and draft.view()["k"] > 1
     act.on_mark("two", None, "", "", "", {})
     assert "Select a diagram first" in gr.warned
     page, md, results = act.on_run("two", None, True, {})
@@ -309,8 +310,10 @@ def test_tab_draws_the_expected_lines_and_ovals_by_hand(tmp_path):
     act = _TestCaseActions(_FakeGr(), str(cfg), Components())
     TestCaseStore(tmp_path / "cases").create("two", EXAMPLE)
     act.on_mark("two", [150, 255, 219, 461], "", "", "", {})
-    label, egif, text, value, view = act.on_pick_marked("two", "D1")
+    label, egif, text, draft, value, items, kind, info, drafts = act.on_pick_marked("two", "D1")
+    view = draft.view()
     assert label == "D1" and view["k"] > 1 and view["x"] < 150 and view["y"] < 255  # enlarged, with room round it
+    assert items["choices"] == [] and "0 line(s), 0 oval(s)" in info
 
     def at(x, y):  # where a point of the file is on the pad
         return (int(round((x - view["x"]) * view["k"])), int(round((y - view["y"]) * view["k"])))
@@ -318,18 +321,19 @@ def test_tab_draws_the_expected_lines_and_ovals_by_hand(tmp_path):
     layer = value["layers"][0]
     cv2.line(layer, at(160, 300), at(205, 302), (*HEAVY, 255), 8)
     cv2.ellipse(layer, at(178, 365), (int(25 * view["k"]), int(35 * view["k"])), 0, 0, 360, (*OVAL, 255), 5)
-    page, msg, value2, view2 = act.on_save_drawing("two", "D1", value, view, {})
+    page, msg, draft2, value2, items, kind, info, drafts = act.on_save_drawing("two", draft, value, drafts, {})
     d = TestCaseStore(tmp_path / "cases").load("two").diagrams[0]
     assert "1 line(s) (1 heavy), 1 oval(s)" in msg and len(d.lines) == 1 and d.lines[0].heavy
     a, b = sorted([d.lines[0].a, d.lines[0].b])
     assert abs(a[0] - 160) <= 3 and abs(b[0] - 205) <= 3 and abs(a[1] - 300) <= 3
     assert all(abs(u - v) <= 3 for u, v in zip(d.ovals[0].bbox, [153, 330, 203, 400]))
-    assert (value2["layers"][0][..., 3] > 0).any()  # the saved drawing is shown again
-    assert act.on_save_drawing("two", None, value, view, {})[0] == {} and "Choose a marked diagram" in act.gr.warned
+    assert (value2["layers"][0][..., 3] > 0).any() and not draft2.changed  # the saved drawing is shown again
+    assert [c[0] for c in items["choices"]] == ["🟢 O1 · oval", "🔴 L1 · heavy line"]  # listed beside the pad
+    assert act.on_save_drawing("two", None, value, drafts, {})[0] == {} and "Choose a marked diagram" in act.gr.warned
     act.on_save("two", "D1", "", "man", {})
     assert TestCaseStore(tmp_path / "cases").load("two").diagrams[0].text == "man"
-    page, marked, msg, pad_value, _ = act.on_unmark("two", "D1", {})
-    assert pad_value is None and "Unmarked" in msg
+    page, marked, msg, draft3, pad_value, *_ = act.on_unmark("two", "D1", {})
+    assert draft3 is None and pad_value is None and "Unmarked" in msg
 
 
 def test_diagram_view_adds_a_diagram_to_a_case(tmp_path):
@@ -348,25 +352,29 @@ def test_diagram_view_adds_a_diagram_to_a_case(tmp_path):
     shown = Shown(res.context.image, res.graph, EXAMPLE)
     gr = _FakeGr()
     form = DiagramToCase(gr, str(cfg))
-    names, label, words, egif, drawing, view, msg = form.prefill(shown, 1)
+    names, label, words, egif, draft, drawing, items, kind, info, drafts, msg = form.on_pick(shown, None, None, None, "", "", "", 1)
     d = res.graph.diagrams[1]  # the one with an oval
-    assert label == d["id"] and label in msg and view["k"] > 1
+    assert label == d["id"] and label in msg and draft.view()["k"] > 1
     assert (drawing["layers"][0][..., 3] > 0).any()  # the app's lines and ovals are drawn on the pad
-    lines, ovals = read_strokes(drawing, view)
-    assert len(ovals) == len(d.get("shape_ids", []))
-    cases, msg = form.on_add(shown, {"diagram": 1}, "my page", "", "man disgraced", "", drawing, view)
+    assert len(draft.ovals()) == len(d.get("shape_ids", [])) and any("the app's S" in c[0] for c in items["choices"])
+    rot = res.graph.image.rotation
+    assert rot in (90, 270) and draft.rotation == rot  # the page is on its side: the pad shows the diagram upright
+    v = draft.view()
+    assert drawing["background"].shape[:2] == (round(v["w"] * v["k"]), round(v["h"] * v["k"]))  # turned: width and height swapped
+    out = form.on_add("my page", drafts, draft, drawing, label, "man disgraced", "")
+    cases, msg = out[0], out[-1]
     assert cases["value"] == "my-page" and "Created the test case **my-page**" in msg
     case = TestCaseStore(tmp_path / "cases").load("my-page")
-    assert case.diagrams[0].label == d["id"] and case.diagrams[0].text == "man disgraced" and len(case.diagrams[0].lines) == len(lines)
-    assert len(case.diagrams[0].ovals) == len(d.get("shape_ids", []))
-    _, msg = form.on_add(shown, {"diagram": 1}, "my-page", "", "man", "")  # the same diagram again: replaced
+    assert case.diagrams[0].label == d["id"] and case.diagrams[0].text == "man disgraced" and len(case.diagrams[0].lines) == len(draft.lines())
+    assert len(case.diagrams[0].ovals) == len(d.get("shape_ids", [])) and case.rotation == rot  # the case shows the page upright too
+    msg = form.on_add("my-page", out[-2], out[4], None, "", "man", "")[-1]  # the same diagram again: replaced
     assert "Added to **my-page**" in msg and len(TestCaseStore(tmp_path / "cases").load("my-page").diagrams) == 1
     other = tmp_path / "other.png"
     cv2.imwrite(str(other), cv2.imread(EXAMPLE)[:300])
     TestCaseStore(tmp_path / "cases").create("other", other)
-    form.on_add(shown, {"diagram": 1}, "other", "", "", "")
+    form.on_add("other", drafts, draft, None, "", "", "")
     assert "another page" in gr.warned
-    form.on_add(shown, None, "x", "", "", "")
+    form.on_add("x", None, None, None, "", "", "")
     assert "pick a diagram" in gr.warned
 
 

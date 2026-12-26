@@ -477,25 +477,36 @@ Mark the diagrams of a page yourself, and the app checks whether its analysis fi
    then **Mark the selected box**. Repeat for every diagram; **Unmark** removes one.
    **Start from the app's diagrams** marks what the app finds now, for you to correct (the case is
    only a fair test once you have corrected it).
-3. **Expected lines and ovals: draw them by hand.** Pick the diagram in **Marked diagrams**: it
-   opens, enlarged, in the drawing pad under the page. Draw over it with the brushes:
-   - **red**: a heavy line (line of identity);
-   - **blue**: a thin line;
-   - **green**: an oval, or any closed shape (a cut).
+3. **Expected lines and ovals.** Pick the diagram in **Marked diagrams**: it opens, enlarged and
+   upright, in the drawing pad under the page, with **the list of its elements beside it**
+   (`🟢 O1 · oval`, `🔴 L1 · heavy line`…; the same names are written on the pad and on the page).
+   - **In the list:** pick an element (it glows yellow on the pad), then change its kind (oval,
+     heavy line, thin line), move it with ← ↑ ↓ →, make it **Bigger** or **Smaller**, or
+     **Delete it**. **Add** puts a new oval or line in the middle of the diagram, ready to move.
+   - **By hand on the pad:** the eraser removes an element; the brushes add one: **red** a heavy line
+     (line of identity), **blue** a thin line, **green** an oval or any closed shape (a cut). A new
+     stroke shows up in the list at once. Draw each new line in one stroke. Roughly is enough.
+   - **⟲ / ⟳** under the pad turn a page scanned on its side. The turn is saved with the case, and
+     the page is shown with it (clicks on the page still land on the right place of the file).
 
-   Draw each line in one stroke and keep strokes of the same colour apart; the eraser corrects.
-   Roughly is enough. Press **Save the drawing**: the pad is redrawn from what was understood
-   (straight lines from end to end, ovals), so you can check it. **Undo the changes** shows what is
-   saved. No coordinates are typed anywhere.
+   Press **Save the drawing**: the pad is drawn again from what was understood (straight lines
+   from end to end, ovals), so you can check it. Each diagram keeps its changes while you open
+   another one, until you save them or press **Undo the changes** (back to what is saved).
+   No coordinates are typed anywhere.
 4. **Run this case** analyses the page with the current settings and the workflow drawn in the
    Workflow tab, and shows your boxes in green and the app's in blue (orange when extra).
 
 **From the Analyse tab:** after an analysis, pick a diagram in **Diagrams** and open **Add this
 diagram to a test case**. The form starts with what the app found in that diagram: its words, its
-EGIF, and a drawing pad with its lines and ovals (every closed shape) drawn over the enlarged
-diagram. Correct it to what is really drawn (erase, then draw with the red, blue or green brush),
-pick a case or type a new name (a new case is made from the analysed page), and press **Add to the test case**. Adding the same diagram again
-replaces it instead of marking it twice. A case of another page (another image size) is refused.
+EGIF, and the same element editor: the diagram enlarged and turned upright as the analysis turned
+the page, the app's lines and ovals drawn over it, and the list of them beside it with the app's
+names (`🟢 O1 · oval · the app's S1 ellipse`). Correct it to what is really drawn, in the list or by
+hand, pick a case or type a new name (a new case is made from the analysed page), and press
+**Add to the test case**. Go from diagram to diagram in the gallery: each one keeps your changes
+(and its words and EGIF) until you add it, and the message names the diagrams changed but not
+added yet. A turn chosen for one diagram is used for the others and saved with the case. Adding
+the same diagram again replaces it instead of marking it twice. A case of another page (another
+image size) is refused.
 
 Each of your diagrams is paired with one of the app's by box overlap (IoU):
 
@@ -730,6 +741,7 @@ drawing_identifier/
   db/            drawings database: documents (file / diagram / textZone), stores (SQLite, Cosmos), blobs, consensus, interpret (each tool's reading of a diagram), repository (DrawingDB)
   cli/           drawid commands, one module per group: analysis, evaluation, data, database, testcases, training
   testcases.py   test cases marked by a person: store, comparison with the analysis, report
+  testcase_drawing.py, testcase_editor.py, ui_element_editor.py   the test case editor: drawing pad (strokes read back), element list (kind, move, size, delete, add), turn
   eg.py          existential-graph interpreter (EGIF + first-order logic)   workflow.py  editable agent workflow
   ui.py (Analyse tab), ui_bench.py (Benchmark), ui_database.py (Database), ui_testcases.py (Test cases), ui_agents.py (Agents), ui_workflow.py + resources/workflow_editor.* (Workflow),
   ui_vlm.py (VLM readings panel), ui_progress.py (progress bar), ui_components.py (shared component bag)
