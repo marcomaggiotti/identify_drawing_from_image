@@ -112,19 +112,7 @@ class DiagramCheckAgent(Agent):
 
     def _report(self, g: DiagramGraph, vlms: list, answers: list[dict]) -> AgentReport:
         """How many diagrams were checked, by which VLMs, the verdicts and the consensus reached."""
-        verdicts: Counter = Counter()
-        statuses: Counter = Counter()
-        failed = 0
-        for d in g.diagrams:
-            check = d.get("check")
-            if not check:
-                continue
-            statuses[check["consensus"]["status"]] += 1
-            for a in check["checks"]:
-                if a.get("error"):
-                    failed += 1
-                else:
-                    verdicts[a.get("verdict") or "no verdict"] += 1
+        verdicts, statuses, failed = _tally(g.diagrams)
         names = ", ".join(v.name for v in vlms)
         said = ", ".join(f"{k} {verdicts[k]}" for k in (*VERDICTS, "no verdict") if verdicts[k]) or "no usable answer"
         agreed = ", ".join(f"{k} {v}" for k, v in statuses.most_common())
@@ -136,6 +124,25 @@ class DiagramCheckAgent(Agent):
             {"diagrams": len(answers), "vlms": len(vlms), "failed": failed, **{f"verdict_{k}": verdicts[k] for k in VERDICTS},
              **{f"consensus_{k}": v for k, v in statuses.items()}},
         )
+
+
+def _tally(diagrams: list[dict]) -> tuple[Counter, Counter, int]:
+    """Over the diagrams that were checked: the verdicts given, the consensus statuses reached,
+    and how many answers could not be used."""
+    verdicts: Counter = Counter()
+    statuses: Counter = Counter()
+    failed = 0
+    for d in diagrams:
+        check = d.get("check")
+        if not check:
+            continue
+        statuses[check["consensus"]["status"]] += 1
+        for a in check["checks"]:
+            if a.get("error"):
+                failed += 1
+            else:
+                verdicts[a.get("verdict") or "no verdict"] += 1
+    return verdicts, statuses, failed
 
 
 # --------------------------------------------------------------------------- the question
@@ -170,6 +177,17 @@ def _bgr(img: np.ndarray) -> np.ndarray:
 
 def describe_reading(sub: DiagramGraph, pipeline: Interpretation) -> str:
     """The pipeline's reading of one diagram in a few lines the VLM can check item by item."""
+    lines = _shape_lines(sub) + _connection_lines(sub) + _word_lines(sub)
+    if not lines:
+        lines.append("- nothing")
+    lines.append(f"EGIF: {pipeline.egif or '(none)'}")
+    if pipeline.fol:
+        lines.append(f"Logic: {pipeline.fol}")
+    return "\n".join(lines)
+
+
+def _shape_lines(sub: DiagramGraph) -> list[str]:
+    """One line per shape: its kind, the shape it is inside and the words it holds."""
     texts_in: dict[str, list[str]] = {}
     for t in sub.texts:
         if t.inside_shape_id:
@@ -179,17 +197,21 @@ def describe_reading(sub: DiagramGraph, pipeline: Interpretation) -> str:
         where = f", inside {s.parent_id}" if s.parent_id else ""
         holds = f", holds {', '.join(texts_in.get(s.id, []))}" if texts_in.get(s.id) else ""
         lines.append(f"- {s.id}: {s.type.value}{where}{holds}")
+    return lines
+
+
+def _connection_lines(sub: DiagramGraph) -> list[str]:
+    """One line per connection: its kind (heavy or not) and what its ends are on."""
+    lines = []
     for c in sub.connections:
         ends = [e.shape_id or e.text_id or "nothing" for e in c.endpoints]
         lines.append(f"- {c.id}: {'heavy ' if c.heavy else ''}{c.type.value} between {' and '.join(ends) or 'nothing'}")
-    for t in sub.texts:
-        lines.append(f"- {t.id}: word {t.text!r}" if t.text else f"- {t.id}: word not read")
-    if not lines:
-        lines.append("- nothing")
-    lines.append(f"EGIF: {pipeline.egif or '(none)'}")
-    if pipeline.fol:
-        lines.append(f"Logic: {pipeline.fol}")
-    return "\n".join(lines)
+    return lines
+
+
+def _word_lines(sub: DiagramGraph) -> list[str]:
+    """One line per word: as read, or that it was not read."""
+    return [f"- {t.id}: word {t.text!r}" if t.text else f"- {t.id}: word not read" for t in sub.texts]
 
 
 def ask_vlm(vlm, picture: np.ndarray, prompt: str) -> dict[str, Any]:
@@ -366,21 +388,38 @@ def differences(pipeline: Interpretation, words: list[str], answers: list[dict])
     """Where each check disagrees with the pipeline, one short sentence each."""
     out: list[str] = []
     for a in answers:
-        if a.get("error"):
-            continue
-        m = a["model"]
-        if a.get("cuts") is not None and pipeline.counts.get("cuts") is not None and a["cuts"] != pipeline.counts["cuts"]:
-            out.append(f"{m} counts {a['cuts']} cut(s), the pipeline {pipeline.counts['cuts']}")
-        only_vlm = [w for w in a.get("words", []) if not _has_word(words, w)]
-        only_pipeline = [w for w in words if not _has_word(a.get("words", []), w)]
-        if only_vlm:
-            out.append(f"{m} reads words the pipeline did not: {', '.join(only_vlm[:8])}")
-        if only_pipeline and a.get("words"):
-            out.append(f"{m} does not see these pipeline words: {', '.join(only_pipeline[:8])}")
-        for t, w in list(a.get("misread", {}).items())[:6]:
-            out.append(f"{m} reads {t} as {w!r}")
-        out += [f"{m}: missing {x}" for x in a.get("missing", [])[:4]]
-        out += [f"{m}: {x}" for x in a.get("wrong", [])[:4]]
+        if not a.get("error"):
+            out += _cuts_difference(a, pipeline) + _word_differences(a, words) + _noted_mistakes(a)
+    return out
+
+
+def _cuts_difference(a: dict, pipeline: Interpretation) -> list[str]:
+    """That the check counts another number of cuts than the pipeline, when both counted."""
+    if a.get("cuts") is not None and pipeline.counts.get("cuts") is not None and a["cuts"] != pipeline.counts["cuts"]:
+        return [f"{a['model']} counts {a['cuts']} cut(s), the pipeline {pipeline.counts['cuts']}"]
+    return []
+
+
+def _word_differences(a: dict, words: list[str]) -> list[str]:
+    """The words the check reads that the pipeline did not, and (when the check reads any word)
+    the pipeline's words it does not see."""
+    m = a["model"]
+    only_vlm = [w for w in a.get("words", []) if not _has_word(words, w)]
+    only_pipeline = [w for w in words if not _has_word(a.get("words", []), w)]
+    out = []
+    if only_vlm:
+        out.append(f"{m} reads words the pipeline did not: {', '.join(only_vlm[:8])}")
+    if only_pipeline and a.get("words"):
+        out.append(f"{m} does not see these pipeline words: {', '.join(only_pipeline[:8])}")
+    return out
+
+
+def _noted_mistakes(a: dict) -> list[str]:
+    """What the check says the pipeline misread, missed or got wrong (the first few of each)."""
+    m = a["model"]
+    out = [f"{m} reads {t} as {w!r}" for t, w in list(a.get("misread", {}).items())[:6]]
+    out += [f"{m}: missing {x}" for x in a.get("missing", [])[:4]]
+    out += [f"{m}: {x}" for x in a.get("wrong", [])[:4]]
     return out
 
 

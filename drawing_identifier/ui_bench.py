@@ -334,10 +334,7 @@ MAX_CASCADE_READING_CHARS = 80
 def cascade_markdown(res: ConsensusResult | None, plan_lines: list[str], sel=None) -> str:
     """The cascade's answer, its escalation plan (ticking the engines it asked) and one row per vote."""
     if res is None:
-        extra = ""
-        if sel is not None and sel.unavailable:
-            extra = " " + "; ".join(f"`{k}`: {v}" for k, v in sel.unavailable.items())
-        return "No engine could run." + extra
+        return _no_engine_note(sel)
     tag = CASCADE_STATUS[res.status]
     asked = [v.engine_id for v in res.votes]
     out = [
@@ -356,6 +353,14 @@ def cascade_markdown(res: ConsensusResult | None, plan_lines: list[str], sel=Non
     if res.skipped:
         out += ["", "Not needed: " + ", ".join(f"`{s}`" for s in res.skipped)]
     return "\n".join(out)
+
+
+def _no_engine_note(sel) -> str:
+    """Why the cascade has no answer: no engine could run, and why each one asked for could not."""
+    extra = ""
+    if sel is not None and sel.unavailable:
+        extra = " " + "; ".join(f"`{k}`: {v}" for k, v in sel.unavailable.items())
+    return "No engine could run." + extra
 
 
 def _vote_row(step: int, v) -> str:

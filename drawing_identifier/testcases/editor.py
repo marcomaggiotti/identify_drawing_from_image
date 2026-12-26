@@ -6,7 +6,7 @@ is turned to show upright, and its expected elements (an oval, that is a cut; a 
 is a line of identity; or a thin line), in the image file's pixels. The person changes them in two
 ways that always agree:
 
-* **by hand on the drawing pad** (:mod:`drawing_identifier.testcase_drawing`): what is erased is
+* **by hand on the drawing pad** (:mod:`drawing_identifier.testcases.strokes`): what is erased is
   removed, what is drawn is added. :meth:`Draft.absorb` reads the pad before any other change, so
   no stroke is lost when the pad is drawn again;
 * **in the element list beside the pad**: pick an element (it glows yellow on the pad), then change
@@ -28,8 +28,10 @@ from typing import Iterable, Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from .testcase_drawing import describe, editor_value, read_edits
-from .testcases import ExpectedLine, ExpectedOval, focus_box, quarter_turn
+from .model import ExpectedLine, ExpectedOval
+from .strokes import describe, editor_value, read_edits
+from .view import View, quarter_turn
+
 
 Kind = Literal["oval", "heavy", "thin", "line"]  # "line": a line whose weight was not given (typed on the command line)
 KIND_NAMES = {"oval": "oval", "heavy": "heavy line", "thin": "thin line", "line": "line (either weight)"}
@@ -86,23 +88,10 @@ def elements_of(lines: Iterable[ExpectedLine] = (), ovals: Iterable[ExpectedOval
     return [oval_element(o) for o in ovals] + [line_element(ln) for ln in lines]
 
 
-def screen_to_file(rotation: int, sx: float, sy: float) -> tuple[float, float]:
-    """A direction on the pad (``sx`` to the right, ``sy`` down) as a direction in the image file,
-    for a pad turned ``rotation`` degrees clockwise. So → on a page turned 90° goes up in the file."""
-    r = quarter_turn(rotation)
-    if r == 90:
-        return sy, -sx
-    if r == 180:
-        return -sx, -sy
-    if r == 270:
-        return -sy, sx
-    return sx, sy
-
-
 @lru_cache(maxsize=4)
 def _image(path: str, modified: float) -> np.ndarray:
     """The image file (BGR), read once per version of the file."""
-    from .vision.image_utils import load_image
+    from ..vision.image_utils import load_image
 
     return load_image(path)
 
@@ -152,9 +141,9 @@ class Draft(BaseModel):
                    next_uid=len(numbered) + 1, **kw)
 
     # ------------------------------------------------------------ what it holds
-    def view(self) -> dict:
+    def view(self) -> View:
         """The pad's view of the diagram: enlarged, with room round it, turned upright."""
-        return focus_box(self.bbox, self.width, self.height, self.rotation)
+        return View.around(self.bbox, self.width, self.height, self.rotation)
 
     def lines(self) -> list[ExpectedLine]:
         """The expected lines, in order (L1, L2…)."""
@@ -205,7 +194,9 @@ class Draft(BaseModel):
 
     def _picked_index(self) -> int | None:
         """Where the picked element is in the list of elements."""
-        return next((i for i, e in enumerate(self.elements) if e.uid == self.selected), None) if self.selected is not None else None
+        if self.selected is None:
+            return None
+        return next((i for i, e in enumerate(self.elements) if e.uid == self.selected), None)
 
     def summary(self) -> str:
         """One line on the draft: which diagram, what it holds, how it is turned, whether it changed."""
@@ -238,15 +229,12 @@ class Draft(BaseModel):
         app called them. The same pad read twice gives the same draft (and the same uids)."""
         if not value:
             return self
-        lines_at = [i for i, e in enumerate(self.elements) if not e.is_oval]
-        ovals_at = [i for i, e in enumerate(self.elements) if e.is_oval]
         keep_lines, keep_ovals, new_lines, new_ovals = read_edits(value, self.view(), self.lines(), self.ovals())
-        kept = sorted({i for i, k in zip(lines_at, keep_lines) if k} | {i for i, k in zip(ovals_at, keep_ovals) if k})
+        kept = self._still_there(keep_lines, keep_ovals)
         if len(kept) == len(self.elements) and not new_lines and not new_ovals:
             return self
-        new = [oval_element(o) for o in new_ovals] + [line_element(ln) for ln in new_lines]
-        new = [e.model_copy(update={"uid": self.next_uid + i}) for i, e in enumerate(new)]
-        elements = [self.elements[i] for i in kept] + new
+        new = self._numbered([oval_element(o) for o in new_ovals] + [line_element(ln) for ln in new_lines])
+        elements = [*kept, *new]
         selected = self.selected if any(e.uid == self.selected for e in elements) else None
         return self.model_copy(update={"elements": elements, "selected": selected, "changed": True, "next_uid": self.next_uid + len(new)})
 
@@ -277,7 +265,7 @@ class Draft(BaseModel):
         if e is None:
             return self
         step = max(1.0, MOVE_SHARE * self._side())
-        dx, dy = (v * step for v in screen_to_file(self.rotation, sx, sy))
+        dx, dy = (v * step for v in self.view().file_direction(sx, sy))
         dx, dy = self._kept_on_pad(e, dx, dy)
         return self._replace(e.model_copy(update={"a": [e.a[0] + dx, e.a[1] + dy], "b": [e.b[0] + dx, e.b[1] + dy]}))
 
@@ -292,7 +280,7 @@ class Draft(BaseModel):
         size = max(abs(half[0]), abs(half[1])) * 2
         if size < MIN_SIZE:  # too small: grow it back to the least size, keeping its shape
             half = [h * MIN_SIZE / max(size, 1e-6) for h in half]
-        x0, y0, x1, y1 = self._pad_box()
+        x0, y0, x1, y1 = self.view().box
         a = [min(max(cx - half[0], x0), x1), min(max(cy - half[1], y0), y1)]
         b = [min(max(cx + half[0], x0), x1), min(max(cy + half[1], y0), y1)]
         return self._replace(e.model_copy(update={"a": a, "b": b}))
@@ -316,10 +304,10 @@ class Draft(BaseModel):
             hw, hh = max(MIN_SIZE, NEW_SHARE * (x1 - x0)) / 2, max(MIN_SIZE, NEW_SHARE * (y1 - y0)) / 2
             e = Element(kind="oval", a=[cx - hw, cy - hh], b=[cx + hw, cy + hh])
         else:
-            ux, uy = screen_to_file(self.rotation, 1, 0)  # across the screen, left to right
+            ux, uy = self.view().file_direction(1, 0)  # across the screen, left to right
             half = max(MIN_SIZE, NEW_SHARE * (abs(ux) * (x1 - x0) + abs(uy) * (y1 - y0))) / 2
             e = Element(kind=kind, a=[cx - ux * half, cy - uy * half], b=[cx + ux * half, cy + uy * half])
-        e = e.model_copy(update={"uid": self.next_uid})
+        e = self._numbered([e])[0]
         return self.model_copy(update={
             "elements": [*self.elements, e], "selected": e.uid, "changed": True, "next_uid": self.next_uid + 1,
         })
@@ -334,6 +322,16 @@ class Draft(BaseModel):
         return self.model_copy(update={"changed": False, "fields": {**self.fields, **fields}})
 
     # ------------------------------------------------------------ helpers
+    def _still_there(self, keep_lines: list[bool], keep_ovals: list[bool]) -> list[Element]:
+        """The elements still on the pad, in their order: ``keep_lines`` says which of the lines
+        (L1, L2…) are, ``keep_ovals`` which of the ovals (O1, O2…)."""
+        keep = {False: iter(keep_lines), True: iter(keep_ovals)}
+        return [e for e in self.elements if next(keep[e.is_oval], False)]
+
+    def _numbered(self, elements: list[Element]) -> list[Element]:
+        """New elements given the next uids, in their order."""
+        return [e.model_copy(update={"uid": self.next_uid + i}) for i, e in enumerate(elements)]
+
     def _replace(self, e: Element) -> "Draft":
         """This draft with the picked element replaced by ``e``, which keeps its uid (an oval's
         corners put in order)."""
@@ -348,14 +346,9 @@ class Draft(BaseModel):
         """The diagram's longer side (file pixels)."""
         return max(1.0, self.bbox[2] - self.bbox[0], self.bbox[3] - self.bbox[1])
 
-    def _pad_box(self) -> tuple[float, float, float, float]:
-        """The part of the file the pad shows: ``x0, y0, x1, y1``."""
-        v = self.view()
-        return v["x"], v["y"], v["x"] + v["w"], v["y"] + v["h"]
-
     def _kept_on_pad(self, e: Element, dx: float, dy: float) -> tuple[float, float]:
         """A move cut short where it would take the element off the pad."""
-        x0, y0, x1, y1 = self._pad_box()
+        x0, y0, x1, y1 = self.view().box
         ex0, ey0, ex1, ey1 = e.extent()
         return min(max(dx, x0 - ex0), max(0.0, x1 - ex1)), min(max(dy, y0 - ey0), max(0.0, y1 - ey1))
 

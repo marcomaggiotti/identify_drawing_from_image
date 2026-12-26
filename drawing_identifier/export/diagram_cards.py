@@ -49,8 +49,14 @@ def _word(t) -> str:
 def graph_points(g: DiagramGraph) -> list[str]:
     """One diagram's graph in plain sentences: each shape with its nesting and words, each line with
     what its two ends touch, the words outside every shape."""
-    texts = {t.id: t for t in g.texts}
-    shapes = {s.id: s for s in g.shapes}
+    out = _shape_points(g) + _line_points(g) + _loose_words(g)
+    return (out or ["nothing found in this diagram"])[:MAX_POINTS]
+
+
+def _shape_points(g: DiagramGraph) -> list[str]:
+    """Each shape: its kind, the shape it is inside, the words it holds (or that it is empty), and
+    whether it is crossed out."""
+    shapes = {s.id for s in g.shapes}
     inside: dict[str, list[str]] = {}
     for t in g.texts:
         if t.inside_shape_id:
@@ -60,23 +66,36 @@ def graph_points(g: DiagramGraph) -> list[str]:
         where = f", inside {s.parent_id}" if s.parent_id in shapes else ""
         holds = f", holding {', '.join(inside[s.id])}" if inside.get(s.id) else ", empty"
         out.append(f"{s.id}: {s.type.value}{where}{holds}" + (" (crossed out)" if s.crossed_out else ""))
+    return out
+
+
+def _line_points(g: DiagramGraph) -> list[str]:
+    """Each line: heavy (a line of identity) or of its kind, what its two ends touch, and the lines
+    it crosses."""
+    texts = {t.id: t for t in g.texts}
+    shapes = {s.id: s for s in g.shapes}
+    out = []
     for c in g.connections:
-        ends = []
-        for e in c.endpoints:
-            if e.text_id in texts:
-                ends.append(_word(texts[e.text_id]))
-            elif e.shape_id in shapes:
-                ends.append(f"{e.shape_id} ({shapes[e.shape_id].type.value})")
-            else:
-                ends.append("nothing")
+        ends = [_touched(e, texts, shapes) for e in c.endpoints]
         kind = "heavy line (line of identity)" if c.heavy else c.type.value
-        out.append(f"{c.id}: {kind} from {' to '.join(ends) or 'nothing'}" + (f", crossing {', '.join(c.crosses)}" if c.crosses else ""))
+        crossing = f", crossing {', '.join(c.crosses)}" if c.crosses else ""
+        out.append(f"{c.id}: {kind} from {' to '.join(ends) or 'nothing'}{crossing}")
+    return out
+
+
+def _touched(end, texts: dict, shapes: dict) -> str:
+    """What one end of a line touches: words, a shape, or nothing."""
+    if end.text_id in texts:
+        return _word(texts[end.text_id])
+    if end.shape_id in shapes:
+        return f"{end.shape_id} ({shapes[end.shape_id].type.value})"
+    return "nothing"
+
+
+def _loose_words(g: DiagramGraph) -> list[str]:
+    """The words outside every shape, as one sentence (none when there are none)."""
     free = [_word(t) for t in g.texts if not t.inside_shape_id]
-    if free:
-        out.append(f"outside every shape: {', '.join(free)}")
-    if not out:
-        out.append("nothing found in this diagram")
-    return out[:MAX_POINTS]
+    return [f"outside every shape: {', '.join(free)}"] if free else []
 
 
 def _pipeline_section(g: DiagramGraph, d: dict, config: Any) -> dict:
@@ -102,35 +121,28 @@ def _size(d: dict) -> str:
 # --------------------------------------------------------------------------- the cards of each step
 def diagram_cards(ctx) -> list[dict]:
     """The ``diagrams`` step: each diagram on its own, with what the agents found in it."""
-    return [
-        {"title": f"{d['id']} · {_size(d)}", "image": crop_image(ctx.image, d), "sections": [_pipeline_section(ctx.graph, d, ctx.config)]}
-        for d in ctx.graph.diagrams
-    ]
+    return [_card(ctx, d, [_pipeline_section(ctx.graph, d, ctx.config)]) for d in ctx.graph.diagrams]
 
 
 def reading_cards(ctx) -> list[dict]:
     """The ``vlm_analyst`` step: each diagram with what each VLM drew when it read the diagram's crop."""
-    from ..db.interpret import graph_in_box
-
     readings = [r for r in ctx.graph.vlm_readings if r.get("graph") or r.get("error")]
     if not readings:
         return []
-    cards = []
-    for d in ctx.graph.diagrams:
-        sections = []
-        for r in readings:
-            role = "merged into the detections" if r.get("merged") else "second opinion"
-            if r.get("error"):
-                sections.append({"title": f"{r.get('model')} ({role})", "points": [f"⚠️ no usable answer: {r['error'][:160]}"]})
-                continue
-            sub = graph_in_box(DiagramGraph.model_validate(r["graph"]), [float(v) for v in d["bbox"]])
-            points = graph_points(sub)
-            summary = _summary_for(r, d["id"])
-            if summary:
-                points.insert(0, f"says: {summary}")
-            sections.append({"title": f"{r.get('model')} ({role})", "points": points})
-        cards.append({"title": f"{d['id']} · {_size(d)}", "image": crop_image(ctx.image, d), "sections": sections})
-    return cards
+    return [_card(ctx, d, [_reading_section(r, d) for r in readings]) for d in ctx.graph.diagrams]
+
+
+def _reading_section(r: dict, d: dict) -> dict:
+    """What one VLM drew in the diagram ``d`` when it read the page, starting with what it said of
+    the diagram; the VLM's error when it gave no usable answer."""
+    from ..db.interpret import graph_in_box
+
+    title = f"{r.get('model')} ({'merged into the detections' if r.get('merged') else 'second opinion'})"
+    if r.get("error"):
+        return _no_answer(title, r["error"])
+    points = graph_points(graph_in_box(DiagramGraph.model_validate(r["graph"]), [float(v) for v in d["bbox"]]))
+    summary = _summary_for(r, d["id"])
+    return {"title": title, "points": ([f"says: {summary}"] if summary else []) + points}
 
 
 def _summary_for(r: dict, diagram_id: str) -> str:
@@ -147,49 +159,72 @@ def _summary_for(r: dict, diagram_id: str) -> str:
 
 def check_cards(ctx) -> list[dict]:
     """The ``diagram_check`` step: each diagram with everything each VLM sees in it, and how the readings compare."""
-    return [
-        {"title": f"{d['id']} · {_size(d)}", "image": crop_image(ctx.image, d), "sections": check_sections(d)}
-        for d in ctx.graph.diagrams if d.get("check")
-    ]
+    return [_card(ctx, d, check_sections(d)) for d in ctx.graph.diagrams if d.get("check")]
 
 
 def check_sections(d: dict) -> list[dict]:
     """A checked diagram in bullet points: one section per VLM (what it sees, its verdict, words,
     EGIF, meaning, problems), then the comparison of all the readings."""
     check = d.get("check") or {}
-    sections = []
-    for a in check.get("checks", []):
-        if a.get("error"):
-            sections.append({"title": a["model"], "points": [f"⚠️ no usable answer: {a['error'][:160]}"]})
-            continue
-        points = []
-        if a.get("kind"):
-            points.append(f"kind: {a['kind']}")
-        points += a.get("observations", [])
-        if a.get("cuts") is not None:
-            points.append(f"{a['cuts']} cut(s) (ovals / closed curves)")
-        if a.get("words"):
-            points.append(f"words: {', '.join(a['words'])}")
-        if a.get("egif"):
-            points.append(f"EGIF: {a['egif']}")
-        if a.get("comment"):
-            points.append(f"meaning: {a['comment']}")
-        if a.get("verdict"):
-            points.append(VERDICT_TEXT[a["verdict"]])
-        points += [f"missed by the pipeline: {x}" for x in a.get("missing", [])]
-        points += [f"wrong in the pipeline: {x}" for x in a.get("wrong", [])]
-        points += [f"{t} reads “{w}”" for t, w in a.get("misread", {}).items()]
-        sections.append({"title": a["model"], "points": points[:MAX_POINTS] or ["answered without details"]})
-    c = check.get("consensus")
-    if c:
-        agree = f"{c['status']}" + (f", {c['agreement']:.0%} of the votes" if c.get("value") else "")
-        points = [f"agreement: {agree}"]
-        if c.get("value"):
-            points.append(f"agreed reading: {c['value']}")
-        if c.get("supporters"):
-            points.append(f"backed by: {', '.join(c['supporters'])}")
-        sections.append({"title": "All readings compared", "points": points})
+    sections = [_check_section(a) for a in check.get("checks", [])]
+    if check.get("consensus"):
+        sections.append(_consensus_section(check["consensus"]))
     return sections
+
+
+def _check_section(a: dict) -> dict:
+    """One VLM's check of the diagram: what it sees, then what it says of the pipeline's reading."""
+    if a.get("error"):
+        return _no_answer(a["model"], a["error"])
+    points = _seen_points(a) + _verdict_points(a)
+    return {"title": a["model"], "points": points[:MAX_POINTS] or ["answered without details"]}
+
+
+def _seen_points(a: dict) -> list[str]:
+    """What a VLM sees in the diagram: its kind, its observations, how many cuts, its words, its
+    EGIF and its meaning."""
+    points = [f"kind: {a['kind']}"] if a.get("kind") else []
+    points += a.get("observations", [])
+    if a.get("cuts") is not None:
+        points.append(f"{a['cuts']} cut(s) (ovals / closed curves)")
+    if a.get("words"):
+        points.append(f"words: {', '.join(a['words'])}")
+    if a.get("egif"):
+        points.append(f"EGIF: {a['egif']}")
+    if a.get("comment"):
+        points.append(f"meaning: {a['comment']}")
+    return points
+
+
+def _verdict_points(a: dict) -> list[str]:
+    """What a VLM says of the pipeline's reading: its verdict, and what the pipeline missed, got
+    wrong or misread."""
+    points = [VERDICT_TEXT[a["verdict"]]] if a.get("verdict") else []
+    points += [f"missed by the pipeline: {x}" for x in a.get("missing", [])]
+    points += [f"wrong in the pipeline: {x}" for x in a.get("wrong", [])]
+    points += [f"{t} reads “{w}”" for t, w in a.get("misread", {}).items()]
+    return points
+
+
+def _consensus_section(c: dict) -> dict:
+    """How all the readings compare: how far they agree, the agreed reading and who backs it."""
+    agree = f"{c['status']}" + (f", {c['agreement']:.0%} of the votes" if c.get("value") else "")
+    points = [f"agreement: {agree}"]
+    if c.get("value"):
+        points.append(f"agreed reading: {c['value']}")
+    if c.get("supporters"):
+        points.append(f"backed by: {', '.join(c['supporters'])}")
+    return {"title": "All readings compared", "points": points}
+
+
+def _card(ctx, d: dict, sections: list[dict]) -> dict:
+    """A diagram's card: its id and size, its own picture, and its sections."""
+    return {"title": f"{d['id']} · {_size(d)}", "image": crop_image(ctx.image, d), "sections": sections}
+
+
+def _no_answer(title: str, error: str) -> dict:
+    """The section of a tool that gave no usable answer: the start of its error."""
+    return {"title": title, "points": [f"⚠️ no usable answer: {error[:160]}"]}
 
 
 CARDS = {"diagrams": diagram_cards, "vlm_analyst": reading_cards, "diagram_check": check_cards}

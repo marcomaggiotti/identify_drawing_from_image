@@ -1,14 +1,16 @@
 """The test case editors: the diagram shown upright, and the element list beside the drawing pad
 (pick, change the kind, move, resize, delete, add), kept per diagram."""
 
+from dataclasses import replace
+
 import cv2
 import numpy as np
 import pytest
 
-from drawing_identifier.testcase_drawing import HEAVY, OVAL, editor_value, paint_line, read_edits, read_strokes
-from drawing_identifier.testcase_editor import Draft, Drafts, Element, screen_to_file
+from drawing_identifier.testcases.strokes import HEAVY, OVAL, editor_value, paint_line, read_edits, read_strokes
+from drawing_identifier.testcases.editor import Draft, Drafts, Element
 from drawing_identifier.testcases import (
-    ExpectedLine, ExpectedOval, TestCaseStore, file_to_view, focus_box, page_view, picture_of, quarter_turn, view_to_file,
+    ExpectedLine, ExpectedOval, TestCaseStore, View, page_view, quarter_turn,
 )
 
 ROTATE = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
@@ -54,11 +56,11 @@ def _near(p, q, tol):
 @pytest.mark.parametrize("rot", [0, 90, 180, 270])
 def test_a_turned_view_shows_the_page_turned_and_maps_back(page, rot):
     _, img = page
-    view = focus_box(BOX, 800, 600, rot)
-    flat = picture_of(img, {**view, "rot": 0})
-    assert (picture_of(img, view) == (cv2.rotate(flat, ROTATE[rot]) if rot else flat)).all()
+    view = View.around(BOX, 800, 600, rot)
+    flat = replace(view, rot=0).picture(img)
+    assert (view.picture(img) == (cv2.rotate(flat, ROTATE[rot]) if rot else flat)).all()
     for p in [(210.0, 160.0), (480.5, 290.0), (300.0, 200.0)]:
-        assert _near(view_to_file(view, *file_to_view(view, *p)), p, 0.3)
+        assert _near(view.to_file(*view.to_picture(*p)), p, 0.3)
     assert quarter_turn(-90) == 270 and quarter_turn(361) == 0 and quarter_turn(None) == 0
 
 
@@ -68,9 +70,9 @@ def test_the_pad_reads_back_through_the_turn(page, rot):
     oval = ExpectedOval(bbox=[330, 190, 480, 280])
     line = ExpectedLine(a=[220, 230], b=[320, 232], heavy=True)
     value, view = editor_value(img, BOX, [line], [oval], rotation=rot)
-    assert value["background"].shape[:2] == (round(view["w"] * view["k"]), round(view["h"] * view["k"]))  # upright: sides swapped
+    assert value["background"].shape[:2] == (round(view.w * view.k), round(view.h * view.k))  # upright: sides swapped
     lines, ovals = read_strokes(value, view)
-    tol = 12 / view["k"] + 2
+    tol = 12 / view.k + 2
     assert len(lines) == 1 and lines[0].heavy and _near(sorted([lines[0].a, lines[0].b])[0], line.a, tol)
     assert len(ovals) == 1 and _near(ovals[0].bbox, oval.bbox, tol)
 
@@ -86,7 +88,7 @@ def test_edits_keep_touching_lines_apart_and_see_erased_and_new_strokes(page):
     gone = np.zeros(layer.shape[:2], np.uint8)
     paint_line(gone, view, lines[1], 255, 16)
     layer[gone > 0] = 0  # the second line erased
-    a, b = file_to_view(view, 230, 280), file_to_view(view, 300, 290)
+    a, b = view.to_picture(230, 280), view.to_picture(300, 290)
     cv2.line(layer, (int(a[0]), int(a[1])), (int(b[0]), int(b[1])), (*HEAVY, 255), 8)  # a new heavy line
     keep_lines, keep_ovals, new_lines, new_ovals = read_edits(value, view, lines, ovals)
     assert keep_lines == [True, False] and keep_ovals == [True] and len(new_lines) == 1 and not new_ovals
@@ -109,13 +111,13 @@ def test_the_list_names_each_element_and_what_the_app_called_it(page):
 def test_arrows_move_the_element_on_the_screen_however_the_page_is_turned(page, rot):
     d = _draft(page[0], rot).select("1")
     view = d.view()
-    before = file_to_view(view, *d.picked().centre())
+    before = view.to_picture(*d.picked().centre())
     right = d.move(1, 0)
-    after = file_to_view(view, *right.picked().centre())
+    after = view.to_picture(*right.picked().centre())
     assert after[0] > before[0] + 5 and abs(after[1] - before[1]) < 1 and right.changed
     down = d.move(0, 1)
-    assert file_to_view(view, *down.picked().centre())[1] > before[1] + 5
-    assert screen_to_file(90, 1, 0) == (0, -1)  # right on a page turned 90° is up in the file
+    assert view.to_picture(*down.picked().centre())[1] > before[1] + 5
+    assert View.whole(10, 10, 90).file_direction(1, 0) == (0, -1)  # right on a page turned 90° is up in the file
 
 
 def test_resize_retype_delete_add_and_turn(page):
@@ -136,7 +138,7 @@ def test_resize_retype_delete_add_and_turn(page):
     new = added.picked()
     assert new.kind == "thin" and new.uid == 4 and added.next_uid == 5
     v = added.view()
-    (ax, ay), (bx, by) = file_to_view(v, *new.a), file_to_view(v, *new.b)
+    (ax, ay), (bx, by) = v.to_picture(*new.a), v.to_picture(*new.b)
     assert abs(ay - by) < 1 and bx > ax  # across the screen, left to right, on a page turned 90°
     turned = d.turn(90)
     assert turned.rotation == 180 and turned.elements == d.elements and not turned.changed
@@ -149,7 +151,7 @@ def test_absorb_reads_the_pad_once_and_the_same_way(page):
     assert d.absorb(value) is d  # nothing drawn: nothing changes
     layer = value["layers"][0]
     v = d.view()
-    centre = tuple(int(c) for c in file_to_view(v, 260, 170))
+    centre = tuple(int(c) for c in v.to_picture(260, 170))
     cv2.ellipse(layer, centre, (60, 40), 0, 0, 360, (*OVAL, 255), 5)  # a new oval drawn by hand
     seen = d.absorb(value)
     assert len(seen.ovals()) == 2 and seen.elements[-1].uid == 4 and seen.changed
@@ -218,7 +220,7 @@ def test_testcases_tab_turns_the_case_and_maps_clicks_on_the_turned_page(tmp_pat
     turned = act.editor.changer(lambda d: d.turn(90), needs_element=False)(draft, value)
     page = act.on_turned("two", turned[0], {})
     assert store.load("two").rotation == 90 and page.shape[:2] == (case.width, case.height)  # the page is shown turned
-    x, y = file_to_view(page_view(store.load("two")), 219, 461)  # where the file's (219, 461) is on the turned page
+    x, y = page_view(store.load("two")).to_picture(219, 461)  # where the file's (219, 461) is on the turned page
     pts, box, *_ = act.on_click("two", [], {}, (x, y))
     assert _near(pts[0], [219, 461], 0.6) and (x, y) != (219, 461)
     # a change kept while another diagram is open, then brought back

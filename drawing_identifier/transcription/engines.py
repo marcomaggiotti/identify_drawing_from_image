@@ -162,25 +162,32 @@ def model_size_b(model: str) -> float | None:
 
 def vlm_traits(profile: VLMProfile) -> tuple[bool, float, float]:
     """(local, params_b, cost_rank) for a VLM profile; explicit profile fields win."""
-    provider = profile.provider.lower()
-    local = profile.local
-    if local is None:
-        local = provider in ("hf", "huggingface", "transformers", "ollama", "mock") or (
-            provider == "langchain" and profile.model.lower().startswith(("ollama:", "huggingface:"))
-        ) or (
-            provider in ("openai_compatible", "openai") and _host_is_local(profile.base_url)
-        )
+    local = profile.local if profile.local is not None else _runs_locally(profile)
     size = profile.params_b if profile.params_b is not None else model_size_b(profile.model)
     if size is None:
         size = 7.0 if local else 100.0
-    cost = profile.cost_rank
-    if cost is None:
-        if local:
-            cost = 0.0
-        else:
-            m = profile.model.lower()
-            cost = next((c for key, c in _CLOUD_COST if key in m), 3.0)
+    cost = profile.cost_rank if profile.cost_rank is not None else _cost_rank(profile.model, local)
     return bool(local), float(size), float(cost)
+
+
+def _runs_locally(profile: VLMProfile) -> bool:
+    """Whether a VLM runs on this machine: by its provider, and for LangChain by the model's
+    prefix, for an OpenAI-compatible server by its host."""
+    provider = profile.provider.lower()
+    return provider in ("hf", "huggingface", "transformers", "ollama", "mock") or (
+        provider == "langchain" and profile.model.lower().startswith(("ollama:", "huggingface:"))
+    ) or (
+        provider in ("openai_compatible", "openai") and _host_is_local(profile.base_url)
+    )
+
+
+def _cost_rank(model: str, local: bool) -> float:
+    """How dear a model is to call: nothing when local, else by its name (:data:`_CLOUD_COST`),
+    3 for a name not listed."""
+    if local:
+        return 0.0
+    m = model.lower()
+    return next((c for key, c in _CLOUD_COST if key in m), 3.0)
 
 
 def tier_of(kind: str, local: bool, params_b: float, cost_rank: float) -> int:
@@ -355,21 +362,34 @@ def _readings_from_answer(ans: Any, batch: list[str]) -> dict[str, Reading]:
 
     Accepts ``{"items": [...]}``, a bare list, or a single object for a single crop; an item
     without a known id is taken to be the crop at its position."""
-    items = ans.get("items", []) if isinstance(ans, dict) else ans
-    if isinstance(ans, dict) and "items" not in ans and len(batch) == 1 and "text" in ans:
-        items = [{**ans, "id": batch[0]}]  # a single object instead of a list
+    items = _answer_items(ans, batch)
     if not isinstance(items, list):
         return {}
     out: dict[str, Reading] = {}
     for k, it in enumerate(items):
         if not isinstance(it, dict):
             continue
-        tid = str(it.get("id") or (batch[k] if k < len(batch) else ""))
-        if tid not in batch and k < len(batch):
-            tid = batch[k]
+        tid = _crop_id(it, k, batch)
         if tid in batch:
             out[tid] = _reading(it)
     return out
+
+
+def _answer_items(ans: Any, batch: list[str]) -> Any:
+    """The items of a model's answer: its ``items``, the answer itself when it is a bare list, or
+    the one object it gave for a single crop."""
+    if isinstance(ans, dict) and "items" not in ans and len(batch) == 1 and "text" in ans:
+        return [{**ans, "id": batch[0]}]
+    return ans.get("items", []) if isinstance(ans, dict) else ans
+
+
+def _crop_id(item: dict, k: int, batch: list[str]) -> str:
+    """The crop an answer item is about: the one its id names, or else the crop at its position
+    ``k`` in the batch."""
+    tid = str(item.get("id") or (batch[k] if k < len(batch) else ""))
+    if tid not in batch and k < len(batch):
+        tid = batch[k]
+    return tid
 
 
 def _reading(it: dict) -> Reading:
@@ -648,24 +668,29 @@ def engine_from_id(eid: str, config: AppConfig | None = None, registry=None) -> 
     if not rest:
         return None
     if kind == "tesseract":
-        tessdata = None
-        if "@" in rest:
-            rest, tessdata = rest.split("@", 1)
-        parts = rest.split(":")
-        psm = int(parts[0].replace("psm", "") or 7)
-        return TesseractTranscriber(psm, parts[1] if len(parts) > 1 else "eng", tessdata)
-    if kind == "easyocr":
-        return EasyOCRTranscriber(rest)
-    if kind == "trocr":
-        return TrOCRTranscriber(rest)
-    if kind == "smolvlm":
-        return SmolVLMTranscriber(rest)
+        return _tesseract_engine(rest)
+    if kind in _ENGINE_BY_KIND:
+        return _ENGINE_BY_KIND[kind](rest)
     if kind == "vlm" and config is not None:
         from ..vlm.registry import VLMRegistry
 
         reg = registry or VLMRegistry(config)
         return VLMTranscriber(reg.get(rest), rest, config.text.batch_size)
     return None
+
+
+_ENGINE_BY_KIND = {"easyocr": EasyOCRTranscriber, "trocr": TrOCRTranscriber, "smolvlm": SmolVLMTranscriber}  # built from one spec
+
+
+def _tesseract_engine(spec: str) -> TesseractTranscriber:
+    """A Tesseract engine from ``psm7[:lang][@tessdata_dir]`` (page segmentation mode 7 and
+    English when not given)."""
+    tessdata = None
+    if "@" in spec:
+        spec, tessdata = spec.split("@", 1)
+    parts = spec.split(":")
+    psm = int(parts[0].replace("psm", "") or 7)
+    return TesseractTranscriber(psm, parts[1] if len(parts) > 1 else "eng", tessdata)
 
 
 def all_engines(config: AppConfig, registry=None, extra_specs: Iterable[str] = (), include_mock: bool | None = None) -> list[Transcriber]:
@@ -704,12 +729,8 @@ def select_engines(config: AppConfig, selection: str | Iterable[str] = "auto", r
     pool = all_engines(config, registry, extra_specs)
     by_id = {e.id: e for e in pool}
     out = EngineSelection()
-    explicit = not (isinstance(selection, str) and selection in ("auto", "all", "local"))
-    if not explicit:
-        wanted = [e.id for e in pool]
-    else:
-        wanted = [selection] if isinstance(selection, str) else list(selection)
-    for wid in wanted:
+    explicit = not (isinstance(selection, str) and selection in ENGINE_GROUPS)
+    for wid in _wanted(selection, pool, explicit):
         e = by_id.get(wid) or by_id.get(f"vlm:{wid}")
         if e is None and explicit and ":" in wid:
             e = _engine_or_none(wid, config, registry)
@@ -721,6 +742,15 @@ def select_engines(config: AppConfig, selection: str | Iterable[str] = "auto", r
 
 
 ENGINE_PREFIXES = ("tesseract", "easyocr", "trocr", "smolvlm", "vlm")
+ENGINE_GROUPS = ("auto", "all", "local")  # a selection naming no engine: every available one (local ones for "local")
+
+
+def _wanted(selection: str | Iterable[str], pool: list[Transcriber], explicit: bool) -> list[str]:
+    """The engine ids asked for: every engine of the pool for a group, else the ids or VLM
+    specs given."""
+    if not explicit:
+        return [e.id for e in pool]
+    return [selection] if isinstance(selection, str) else list(selection)
 
 
 def _engine_or_none(wid: str, config: AppConfig, registry) -> Transcriber | None:

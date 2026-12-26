@@ -130,24 +130,35 @@ def _group_into_blocks(text: np.ndarray, lh: float, params: TextBlockParams) -> 
 
 
 def _attach_texts(g: DiagramGraph, blocks: list[TextBlock], mask: np.ndarray, lh: float) -> None:
-    """Text items whose ink is mostly text-only ink join the block that holds their centre."""
-    H, W = mask.shape
+    """Text items with text-only ink in their box join the block that holds their centre; each
+    block's texts are then put in reading order (line by line, left to right)."""
     for t in g.texts:
-        x0, y0, x1, y1 = (int(round(v)) for v in t.bbox.xyxy)
-        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
-        if x1 <= x0 or y1 <= y0:
-            continue
-        cx, cy = t.bbox.center
-        for b in blocks:
-            bx0, by0, bx1, by1 = b.bbox
-            if bx0 <= cx <= bx1 and by0 <= cy <= by1:
-                if mask[y0:y1, x0:x1].sum() > 0:
-                    b.text_ids.append(t.id)
-                break
+        block = _block_holding(blocks, t.bbox.center)
+        if block is not None and _has_ink(mask, t.bbox.xyxy):
+            block.text_ids.append(t.id)
     for b in blocks:
         items = sorted((g.text(i) for i in b.text_ids), key=lambda t: (round(t.bbox.center[1] / lh), t.bbox.xyxy[0]))
         b.text_ids = [t.id for t in items]
         b.text = " ".join(t.text for t in items if t.text and not t.crossed_out)
+
+
+def _block_holding(blocks: list[TextBlock], point) -> TextBlock | None:
+    """The first block whose box holds ``point`` (None when none does)."""
+    cx, cy = point
+    for b in blocks:
+        bx0, by0, bx1, by1 = b.bbox
+        if bx0 <= cx <= bx1 and by0 <= cy <= by1:
+            return b
+    return None
+
+
+def _has_ink(mask: np.ndarray, xyxy) -> bool:
+    """Whether ``mask`` has ink inside the box ``xyxy``, clipped to the page (a box off the page
+    has none)."""
+    height, width = mask.shape
+    x0, y0, x1, y1 = (int(round(v)) for v in xyxy)
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(width, x1), min(height, y1)
+    return x1 > x0 and y1 > y0 and bool(mask[y0:y1, x0:x1].sum() > 0)
 
 
 def text_only_view(image_bgr: np.ndarray, mask: np.ndarray, blocks: list[dict], frame: bool = True) -> np.ndarray:

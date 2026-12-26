@@ -138,20 +138,35 @@ def heavy_bars(ink: np.ndarray, sw: float, lh: float, p: DiagramFirstParams) -> 
         if w < p.bar_min_lines * lh:
             continue
         piece = labels[y : y + h, x : x + w] == i
-        pts = (np.column_stack(np.nonzero(piece)[::-1]) + [x, y]).astype(np.float32)
-        (_, _), (a, b), _ = cv2.minAreaRect(pts)
-        long, short = max(a, b), max(1.0, min(a, b))
-        if short > p.bar_max_thick_lines * lh:  # maybe a line with a word joined to one end:
-            short = _straight_thickness(piece)  # measured along the line, the word ignored
+        pts, long, short = _core_extent(piece, (x, y), p.bar_max_thick_lines * lh)
         if h > w * np.tan(np.radians(p.bar_max_slope)) or not p.bar_min_lines * lh <= long <= p.bar_max_lines * lh:
             continue
-        if x <= 1 or y <= 1 or x + w >= ink.shape[1] - 1 or y + h >= ink.shape[0] - 1:
-            continue  # the scan's border
+        if _on_scan_border((x, y, w, h), ink.shape):
+            continue
         solid = len(pts) / max(1.0, long * short) >= p.bar_fill
         thin = short <= p.bar_max_thick_lines * lh
         if long / short >= p.bar_elongation and solid and thin and _clear_sides(ink, pts, sw, lh, p):
             out.append((int(x), int(y), int(x + w), int(y + h)))
     return out
+
+
+def _core_extent(piece: np.ndarray, offset: tuple[int, int], max_thick: float) -> tuple[np.ndarray, float, float]:
+    """A thick core's pixels (in page coordinates, ``offset`` being where its box starts), its
+    length and its thickness. When the box round it is thicker than ``max_thick`` the core may be
+    a line with a word joined to one end: its thickness is then measured along the line, the word
+    ignored."""
+    pts = (np.column_stack(np.nonzero(piece)[::-1]) + list(offset)).astype(np.float32)
+    (_, _), (a, b), _ = cv2.minAreaRect(pts)
+    long, short = max(a, b), max(1.0, min(a, b))
+    if short > max_thick:
+        short = _straight_thickness(piece)
+    return pts, long, short
+
+
+def _on_scan_border(box: tuple, shape: tuple) -> bool:
+    """Whether a box (x, y, w, h) touches the edge of an image of ``shape``: the scan's border."""
+    x, y, w, h = box
+    return x <= 1 or y <= 1 or x + w >= shape[1] - 1 or y + h >= shape[0] - 1
 
 
 def _bars_into_figures(bars: list[tuple[Box, Box]], figures: list[Region], tol: float) -> list[Region]:

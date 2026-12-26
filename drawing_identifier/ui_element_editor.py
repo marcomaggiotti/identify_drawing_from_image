@@ -14,7 +14,7 @@ The Analyse tab's *Add this diagram to a test case* and the Test cases tab each 
 Every change first reads what was drawn or erased on the pad (:meth:`Draft.absorb`), then makes its
 change and draws the pad again, so strokes and list always agree. A stroke drawn on the pad shows
 up in the list at once, but the pad is not drawn again then, so a stroke being drawn is never lost.
-The changes themselves are in :mod:`drawing_identifier.testcase_editor`; this module lays them out
+The changes themselves are in :mod:`drawing_identifier.testcases.editor`; this module lays them out
 and wires them.
 """
 
@@ -22,8 +22,8 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from .testcase_drawing import pad
-from .testcase_editor import GROW, KIND_CHOICES, Draft
+from .testcases.drawing_pad import pad
+from .testcases.editor import GROW, KIND_CHOICES, Draft
 
 NO_DIAGRAM = "Pick a diagram first: it opens in the drawing pad."
 NO_ELEMENT = "Pick an element in the list beside the pad first."

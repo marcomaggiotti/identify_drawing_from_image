@@ -307,7 +307,7 @@ so the UI can show **why** a diagram came first.
 | Consensus and database | `db/consensus.py`, `db/repository.py`, `db/store.py` (local SQLite, Cosmos DB) |
 | Embeddings, reranking, search | `search/` (`records.py`, `embedders.py`, `rerank.py`, `engine.py`), `ui_search.py`, `drawid db search`; shape search in `index.py` |
 | Running the agents | `agents/orchestrator.py`, `agents/lc_tools.py` (LangChain tools), `agents/planner.py`, `agents/lc_graph.py` (LangGraph) |
-| Web UI | `ui.py` (Analyse), `ui_stepwise.py` (Step by step), `ui_workflow.py`, `ui_database.py`, `ui_search.py`, `ui_testcases.py`, `ui_element_editor.py` (test case element editor; logic in `testcase_editor.py`) |
+| Web UI | `ui.py` (Analyse), `ui_stepwise.py` (Step by step), `ui_workflow.py`, `ui_database.py`, `ui_search.py`, `ui_testcases.py`, `ui_element_editor.py` (test case element editor; logic in `testcases/editor.py`) |
 
 ## What could come next
 

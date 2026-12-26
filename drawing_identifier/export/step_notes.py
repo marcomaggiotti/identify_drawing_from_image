@@ -93,14 +93,27 @@ def _rules_point(prep, cfg) -> str:
 def _triage(ctx, rep) -> list[str]:
     """The diagram regions found first, by kind, and the page's mix."""
     page = ctx.graph.page or {}
+    return _region_points(page) + _mix_points(page)
+
+
+def _region_points(page: dict) -> list[str]:
+    """The size of the handwriting, the parts of diagrams found first (by kind), and the regions
+    they were grouped into."""
     regions, reasons = page.get("diagram_regions") or [], page.get("diagram_reasons") or []
-    out = [f"Measured the handwriting: a line of text is about {page.get('line_height', 0):.0f} px high."]
     kinds = Counter(r for rs in reasons for r in rs)
     found = ", ".join(f"{n} × {REASONS.get(k, k)}" for k, n in kinds.items())
-    out.append(f"Looked for the parts of hand-drawn diagrams before anything else: {found or 'none found'}.")
-    out.append(f"Grouped them into {len(regions)} diagram region(s), each grown to take in its words.")
-    c = page.get("contents") or {}
-    mix = ", ".join(f"{k} {v:.0%}" for k, v in c.items() if v >= 0.01)
+    return [
+        f"Measured the handwriting: a line of text is about {page.get('line_height', 0):.0f} px high.",
+        f"Looked for the parts of hand-drawn diagrams before anything else: {found or 'none found'}.",
+        f"Grouped them into {len(regions)} diagram region(s), each grown to take in its words.",
+    ]
+
+
+def _mix_points(page: dict) -> list[str]:
+    """The page's mix of contents (estimated by the VLM or from the ink), and what the VLM says of
+    its diagrams."""
+    out = []
+    mix = ", ".join(f"{k} {v:.0%}" for k, v in (page.get("contents") or {}).items() if v >= 0.01)
     if mix:
         by = "the VLM's estimate" if page.get("method") == "vlm" else "ink inside vs outside the regions"
         out.append(f"Page mix ({by}): {mix}.")

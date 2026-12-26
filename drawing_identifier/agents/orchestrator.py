@@ -129,6 +129,16 @@ class Orchestrator:
         names = [n.strip() for n in self.config.diagram_vlms if n and n.strip()]
         if not names or self.registry.has_overrides:
             return
+        chosen = self._usable_vlms(names)
+        if not chosen:
+            log.warning("none of the diagram VLMs %s can be used: the diagrams are read as default_vlm says", names)
+            return
+        for agent in ("vlm_analyst", "diagram_check"):
+            self.agents[agent].vlm, self.agents[agent].others = chosen[0], chosen[1:]
+
+    def _usable_vlms(self, names: list[str]) -> list[VLMBackend]:
+        """The VLMs of ``names`` that can be used now, in order and each once; the others are left
+        out with a warning."""
         chosen: list[VLMBackend] = []
         for name in names:
             b = self.registry.get(name)
@@ -138,11 +148,7 @@ class Orchestrator:
                 continue
             if all(b.name != c.name for c in chosen):
                 chosen.append(b)
-        if not chosen:
-            log.warning("none of the diagram VLMs %s can be used: the diagrams are read as default_vlm says", names)
-            return
-        for agent in ("vlm_analyst", "diagram_check"):
-            self.agents[agent].vlm, self.agents[agent].others = chosen[0], chosen[1:]
+        return chosen
 
     def _comparison_vlms(self, agent: str, compare: str | None) -> list[VLMBackend]:
         """No model chosen for ``agent`` (auto) -> the other available VLMs also answer, so the

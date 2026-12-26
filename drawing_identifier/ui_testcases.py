@@ -5,7 +5,7 @@ marks it (optionally with its expected EGIF and words). Picking a marked diagram
 it, enlarged and upright, in the element editor (:mod:`drawing_identifier.ui_element_editor`): its
 expected lines and ovals are drawn on a pad, listed beside it, and corrected in the list (kind,
 move, size, delete, add) or **by hand** on the pad (red: a heavy line, blue: a thin line, green: an
-oval or any closed shape; :mod:`drawing_identifier.testcase_drawing` reads the strokes), then saved.
+oval or any closed shape; :mod:`drawing_identifier.testcases.strokes` reads the strokes), then saved.
 Each diagram keeps its changes until they are saved or undone, even while another one is open.
 ⟲ / ⟳ turn a page scanned on its side; the turn is saved with the case and the page is shown with
 it (clicks on it still land on the right pixels of the file). Nothing is typed as coordinates.
@@ -24,11 +24,27 @@ from typing import Any
 import numpy as np
 
 from .config import load_config
-from .testcase_drawing import LEGEND, describe
-from .testcase_editor import Draft, Drafts, as_drafts, elements_of, page_image
-from .testcases import CaseResult, TestCaseStore, draw_case, page_view, result_markdown, run_case, summary_markdown, view_to_file
+from .testcases.strokes import LEGEND, describe
+from .testcases.editor import Draft, Drafts, as_drafts, elements_of, page_image
+from .testcases import CaseResult, ExpectedDiagram, TestCaseStore, draw_case, page_view, result_markdown, run_case, summary_markdown
 from .ui_components import Components
 from .ui_element_editor import ElementEditor
+
+# How many outputs each event sets, so that a warning (``_TestCaseActions._hint``) leaves them all
+# unchanged. They follow the output lists of ``_TestCaseActions.connect``, which checks the shared
+# parts.
+FORM = 3  # the chosen diagram's label, EGIF and words
+DRAWING = len(ElementEditor.OUTPUTS) + 1  # the element editor's outputs, then the drafts kept with their changes
+SHOWN = 7 + DRAWING  # a case shown: its name, the corners, the box, page, marked list, note and result, then the drawing
+OUT_CREATE = 1 + SHOWN + 2  # the case list, the case shown, the new name and image cleared
+OUT_DELETE = 1 + SHOWN  # the case list, then the case shown (none)
+OUT_MARK = 5 + FORM + DRAWING  # the corners, box, page, marked list and note, the form, the drawing
+OUT_SAVE = 2  # the page and the note
+OUT_SAVE_DRAWING = 2 + DRAWING  # the page and the note, the drawing
+OUT_UNMARK = 3 + DRAWING  # the page, marked list and note, the drawing
+OUT_PREFILL = 3  # the page, marked list and note
+OUT_RUN = 3  # the page, the result and the results kept
+OUT_RUN_ALL = 4  # the summary, the results kept, the page and the result
 
 HELP = (
     "### Test cases\n"
@@ -140,6 +156,7 @@ class _TestCaseActions:
         keep = [ed.draft, ed.pad, ui.drafts]  # what a handler needs to keep the open diagram's changes
         shown = [ui.case, ui.points, ui.box, ui.page, ui.marked, ui.sel, ui.result, *drawing]
         form = [ui.label, ui.egif, ui.text]
+        assert (len(form), len(drawing), len(shown)) == (FORM, DRAWING, SHOWN), "the output counts at the top of this module are out of date"
         tab.select(self.on_refresh, ui.case, ui.cases)
         ui.refresh.click(self.on_refresh, ui.case, ui.cases)
         ui.cases.input(self.on_case, [ui.cases, ui.results, *keep], shown)
@@ -206,7 +223,7 @@ class _TestCaseActions:
         store = self._store()
         case = store.load(name)
         result = CaseResult.model_validate(results[name]) if results and name in results else None
-        return draw_case(self._image(store, case), case, result, pending, selection=box)[:, :, ::-1]
+        return draw_case(self._image(store, case), case, result, pending=pending, selection=box)[:, :, ::-1]
 
     def _open(self, name: str | None, label: str | None, drafts: Drafts) -> Draft | None:
         """The marked diagram ``label`` of case ``name`` for the editor: as it was left (kept in
@@ -267,18 +284,18 @@ class _TestCaseActions:
     def on_create(self, name, image_path, results, draft=None, value=None, drafts=None):
         """Create a case from the uploaded page and open it."""
         if not image_path or not (name or "").strip():
-            return self._hint("Give the case a name and an image.", 16)
+            return self._hint("Give the case a name and an image.", OUT_CREATE)
         try:
             case = self._store().create(name, image_path)
         except (FileExistsError, ValueError) as e:
-            return self._hint(str(e), 16)
+            return self._hint(str(e), OUT_CREATE)
         cases = self.gr.update(choices=self._store().names(), value=case.name)
         return (cases, *self.on_case(case.name, results, draft, value, drafts), "", None)
 
     def on_delete(self, name, drafts=None):
         """Delete the open case with its image (and the changes kept for its diagrams)."""
         if not name:
-            return self._hint("Pick a case first.", 14)
+            return self._hint("Pick a case first.", OUT_DELETE)
         self._store().delete(name)
         drafts = as_drafts(drafts)
         for key in [k for k, d in drafts.items.items() if d.case == name]:
@@ -292,7 +309,7 @@ class _TestCaseActions:
         is on the page as shown (turned as the case says), so it is mapped onto the file first."""
         if not name:
             return pts, None, self.gr.update(), "Pick or create a case first."
-        xy = view_to_file(page_view(self._store().load(name)), *xy)
+        xy = page_view(self._store().load(name)).to_file(*xy)
         if not pts:
             return [list(xy)], None, self._page(name, results, list(xy)), "First corner set: click the opposite corner."
         (x0, y0), (x1, y1) = pts[0], xy
@@ -303,11 +320,11 @@ class _TestCaseActions:
         """Mark the selected box as a diagram of the case; it is chosen in the list and opened in
         the element editor, ready for its lines and ovals (the diagram open before keeps its changes)."""
         if not name or not box:
-            return self._hint("Select a diagram first: click two opposite corners on the page.", 14)
+            return self._hint("Select a diagram first: click two opposite corners on the page.", OUT_MARK)
         try:
-            case = self._store().add_diagram(name, box, label or "", egif or "", text or "")
+            case = self._store().add_diagram(name, ExpectedDiagram(label=label or "", bbox=box, egif=egif or "", text=text or ""))
         except ValueError as e:
-            return self._hint(str(e), 14)
+            return self._hint(str(e), OUT_MARK)
         drafts = self._kept(as_drafts(drafts), draft, value)
         d = case.diagrams[-1]
         msg = f"Marked **{d.label}** ({len(case.diagrams)} in all). Now add its lines and ovals in the editor under the page."
@@ -326,8 +343,8 @@ class _TestCaseActions:
     def on_save(self, name, label, egif, text, results):
         """Save the form's EGIF and words to the diagram chosen in the list."""
         if not name or not label:
-            return self._hint("Choose a marked diagram in the list first.", 2)
-        self._store().update_diagram(name, label, egif or "", text or "")
+            return self._hint("Choose a marked diagram in the list first.", OUT_SAVE)
+        self._store().update_diagram(name, label, egif=egif or "", text=text or "")
         return self._page(name, results), f"Saved the EGIF and words of **{label}**."
 
     def on_save_drawing(self, name, draft, value, drafts, results):
@@ -335,13 +352,13 @@ class _TestCaseActions:
         lines and ovals: they replace what was saved. The pad is drawn again from what was saved,
         so the person sees how the drawing was understood. Outputs: page, message, editor, drafts."""
         if not name or draft is None or draft.case != name:
-            return self._hint("Choose a marked diagram in the list first: it opens in the drawing pad.", 8)
+            return self._hint("Choose a marked diagram in the list first: it opens in the drawing pad.", OUT_SAVE_DRAWING)
         draft = draft.absorb(value)
         lines, ovals = draft.expected()
         try:
             self._store().update_diagram(name, draft.title, lines=lines, ovals=ovals)
         except (KeyError, ValueError) as e:
-            return self._hint(f"Could not save {draft.title}: {e}", 8)
+            return self._hint(f"Could not save {draft.title}: {e}", OUT_SAVE_DRAWING)
         drafts = as_drafts(drafts).drop(draft.key)
         msg = f"Saved the drawing of **{draft.title}**: {describe(lines, ovals)}." + self._unsaved(drafts)
         return (self._page(name, results), msg, *self.editor.show(draft.saved()), drafts)
@@ -363,7 +380,7 @@ class _TestCaseActions:
     def on_unmark(self, name, label, results, drafts=None):
         """Unmark the diagram chosen in the list (the editor is emptied, its changes dropped)."""
         if not name or not label:
-            return self._hint("Choose a marked diagram first.", 9)
+            return self._hint("Choose a marked diagram first.", OUT_UNMARK)
         case = self._store().remove_diagram(name, label)
         drafts = as_drafts(drafts).drop(_key(name, label))
         return (self._page(name, results), self._marked(name), f"Unmarked **{label}** ({len(case.diagrams)} left).",
@@ -378,18 +395,18 @@ class _TestCaseActions:
         from .testcases import box_iou, found_diagrams
 
         if not name:
-            return self._hint("Pick a case first.", 3)
+            return self._hint("Pick a case first.", OUT_PREFILL)
         if progress:
             progress(0.1, desc="Analysing the page")
         store, cfg = self._store(), self._config(workflow, no_vlm)
         case = store.load(name)
         _, res = run_case(store, case, cfg)
         if res is None:
-            return self._hint("The analysis failed: see the console.", 3)
+            return self._hint("The analysis failed: see the console.", OUT_PREFILL)
         added = 0
         for f in found_diagrams(res.graph, cfg):
             if all(box_iou(f.bbox, d.bbox) < 0.5 for d in store.load(name).diagrams):
-                store.add_diagram(name, f.bbox)
+                store.add_diagram(name, ExpectedDiagram(bbox=f.bbox))
                 added += 1
         return self._page(name, results), self._marked(name), f"Added the app's {added} diagram(s): now unmark the wrong ones and mark the missing ones."
 
@@ -397,7 +414,7 @@ class _TestCaseActions:
     def on_run(self, name, workflow, no_vlm, results, progress=None):
         """Analyse the case's page and compare with the marked diagrams."""
         if not name:
-            return self._hint("Pick a case first.", 3)
+            return self._hint("Pick a case first.", OUT_RUN)
         if progress:
             progress(0.1, desc=f"Analysing {name}")
         store = self._store()
@@ -410,7 +427,7 @@ class _TestCaseActions:
         store, cfg = self._store(), self._config(workflow, no_vlm)
         names = store.names()
         if not names:
-            return self._hint("No test cases yet: create one first.", 4)
+            return self._hint("No test cases yet: create one first.", OUT_RUN_ALL)
         results = dict(results or {})
         out = []
         for i, n in enumerate(names):

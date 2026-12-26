@@ -389,15 +389,14 @@ class _DatabaseActions:
         ds = db.diagrams(fid) if fid else []
         z = next((x for x in zs if x.id == zid), None)
         d = next((x for x in ds if x.id == did), None) or (ds[0] if ds else None)
-        focus = (z.id if z else None) or (d.id if d else None)
         return (
-            render_page(db, fid, pts, bx, focus),
-            self.gr.update(choices=[(zone_label(x), x.id) for x in zs], value=z.id if z else None),
+            render_page(db, fid, pts, bx, _id_of(z) or _id_of(d)),
+            self.gr.update(choices=[(zone_label(x), x.id) for x in zs], value=_id_of(z)),
             _crop(db, z),
             zone_markdown(z),
-            self.gr.update(choices=[(x.label or x.id, x.id) for x in ds], value=d.id if d else None),
+            self.gr.update(choices=[(x.label or x.id, x.id) for x in ds], value=_id_of(d)),
             _gallery(db, ds),
-            diagram_markdown(db, d) if fid else diagram_markdown(db, None),
+            diagram_markdown(db, d),  # no file shown: no diagram either
         )
 
     def _hint(self, message: str, n_outputs: int) -> tuple:
@@ -560,3 +559,8 @@ def _reading_message(zone: TextZoneDoc) -> str:
     if zone.consensus.status == "no_answer":
         return f"Zone stored and read by {len(zone.readings)} engine(s), but none returned any text: type it below, or try other engines."
     return f"Zone read: {STATUS_TEXT.get(zone.consensus.status, zone.consensus.status)} `{zone.consensus.value}`"
+
+
+def _id_of(doc) -> str | None:
+    """A document's id, or None when there is no document."""
+    return doc.id if doc else None

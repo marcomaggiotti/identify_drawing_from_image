@@ -215,47 +215,61 @@ def _note_cell(note: str) -> str:
     )
 
 
+CELL_PICTURE = "max-width:100%;height:auto;border:1px solid #ddd;border-radius:4px;margin-top:6px;cursor:zoom-in"
+CARD_PICTURE = ("width:100%;height:auto;max-height:260px;object-fit:contain;background:#fff;border:1px solid #ddd;"
+                "border-radius:4px;cursor:zoom-in")
+CELL_LIST = "margin:4px 0 0 0;padding-left:20px;font-size:0.93em;line-height:1.45"
+CARD_LIST = "margin:2px 0 0 0;padding-left:18px;line-height:1.4"
+
+
 def _cards(cell: dict) -> str:
     """The cell's gallery: one card per diagram, its own picture (click to zoom) and bullet points."""
     cards = cell.get("cards") or []
     if not cards:
         return ""
-    out = []
-    for card in cards:
-        img = card.get("image")
-        pic = (
-            f'<img class="dz-zoom" src="{_jpeg_uri(img)}" title="Click to zoom" '
-            'style="width:100%;height:auto;max-height:260px;object-fit:contain;background:#fff;border:1px solid #ddd;'
-            'border-radius:4px;cursor:zoom-in">'
-            if img is not None else ""
-        )
-        body = []
-        for sec in card.get("sections", []):
-            title = f'<div style="font-weight:600;margin-top:6px">{html.escape(sec["title"])}</div>' if sec.get("title") else ""
-            items = "".join(f"<li>{html.escape(p)}</li>" for p in sec.get("points", []))
-            body.append(f'{title}<ul style="margin:2px 0 0 0;padding-left:18px;line-height:1.4">{items}</ul>')
-        out.append(
-            '<div style="border:1px solid #ddd;border-radius:6px;padding:8px;background:rgba(127,127,127,0.04);font-size:0.9em">'
-            f'<div style="font-family:monospace;font-weight:700;margin-bottom:4px">{html.escape(card.get("title", ""))}</div>'
-            f'{pic}{"".join(body)}</div>'
-        )
     return (
         '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;margin-top:8px">'
-        f'{"".join(out)}</div>'
+        f'{"".join(_card(card) for card in cards)}</div>'
     )
+
+
+def _card(card: dict) -> str:
+    """One diagram's card: its title, its picture and its sections of bullet points."""
+    body = "".join(_card_section(sec) for sec in card.get("sections", []))
+    return (
+        '<div style="border:1px solid #ddd;border-radius:6px;padding:8px;background:rgba(127,127,127,0.04);font-size:0.9em">'
+        f'<div style="font-family:monospace;font-weight:700;margin-bottom:4px">{html.escape(card.get("title", ""))}</div>'
+        f'{_zoomable(card.get("image"), CARD_PICTURE)}{body}</div>'
+    )
+
+
+def _card_section(sec: dict) -> str:
+    """One section of a card: its title (when it has one) and its bullet points."""
+    title = f'<div style="font-weight:600;margin-top:6px">{html.escape(sec["title"])}</div>' if sec.get("title") else ""
+    return title + _bullets(sec.get("points", []), CARD_LIST)
+
+
+def _zoomable(img: np.ndarray | None, style: str) -> str:
+    """A picture that opens full screen when clicked (see :data:`ZOOM_JS`); nothing without one."""
+    if img is None:
+        return ""
+    return f'<img class="dz-zoom" src="{_jpeg_uri(img)}" title="Click to zoom" style="{style}">'
+
+
+def _bullets(points: list[str], style: str) -> str:
+    """Bullet points as an HTML list."""
+    items = "".join(f"<li>{html.escape(p)}</li>" for p in points)
+    return f'<ul style="{style}">{items}</ul>'
 
 
 def _points(cell: dict) -> str:
     """What the step did, as a bullet list under its summary (see :mod:`.step_notes`)."""
     points = cell.get("points") or []
-    if not points:
-        return ""
-    items = "".join(f"<li>{html.escape(p)}</li>" for p in points)
-    return f'<ul style="margin:4px 0 0 0;padding-left:20px;font-size:0.93em;line-height:1.45">{items}</ul>'
+    return _bullets(points, CELL_LIST) if points else ""
 
 
 def steps_html(
-    snapshots: list[dict], title: str | None = None, running: str | bool | None = None, detail: str | None = None,
+    snapshots: list[dict], title: str | None = None, *, running: str | bool | None = None, detail: str | None = None,
     note: str | None = None,
 ) -> str:
     """Notebook-style HTML: one cell per step, its summary and the page after it.
@@ -266,24 +280,7 @@ def steps_html(
     """
     if not snapshots and not running and not note:
         return "<p>Run an analysis to see the page after every step.</p>"
-    cells = []
-    for i, c in enumerate(snapshots, 1):
-        img = c.get("image")
-        skipped = c.get("skipped")
-        pic = (
-            f'<img class="dz-zoom" src="{_jpeg_uri(img)}" title="Click to zoom" '
-            f'style="max-width:100%;height:auto;border:1px solid #ddd;border-radius:4px;margin-top:6px;cursor:zoom-in">'
-            if img is not None
-            else ""
-        )
-        cells.append(
-            f'<div style="display:flex;gap:10px;margin:0 0 14px 0;opacity:{0.55 if skipped else 1}">'
-            f'<div style="min-width:64px;text-align:right;font-family:monospace;color:#1f6feb;padding-top:6px">In&nbsp;[{i}]:</div>'
-            f'<div style="flex:1;border-left:3px solid {"#bbb" if skipped else "#1f6feb"};padding:4px 10px;background:rgba(127,127,127,0.06)">'
-            f'<div style="font-family:monospace"><b>{html.escape(c["agent"])}</b>'
-            f' <span style="color:#888">· {c.get("seconds", 0):.2f}s</span></div>'
-            f'<div style="margin-top:2px">{html.escape(c.get("summary", ""))}</div>{_points(c)}{_detail(c)}{pic}{_cards(c)}</div></div>'
-        )
+    cells = [_step_cell(i, c) for i, c in enumerate(snapshots, 1)]
     if running:
         cells.append(_running_cell(running if isinstance(running, str) else None, detail))
     if note:
@@ -292,6 +289,21 @@ def steps_html(
     if running or note:
         head += _status_line(len(snapshots), running, detail, note)
     return f'<div style="width:100%;font-size:15px">{head}{"".join(cells)}</div>'
+
+
+def _step_cell(i: int, c: dict) -> str:
+    """Finished step ``i`` as a notebook cell: ``In [i]:``, the agent and its time, its summary and
+    bullet points, then the page after it and its cards (a skipped step greyed out)."""
+    skipped = c.get("skipped")
+    return (
+        f'<div style="display:flex;gap:10px;margin:0 0 14px 0;opacity:{0.55 if skipped else 1}">'
+        f'<div style="min-width:64px;text-align:right;font-family:monospace;color:#1f6feb;padding-top:6px">In&nbsp;[{i}]:</div>'
+        f'<div style="flex:1;border-left:3px solid {"#bbb" if skipped else "#1f6feb"};padding:4px 10px;background:rgba(127,127,127,0.06)">'
+        f'<div style="font-family:monospace"><b>{html.escape(c["agent"])}</b>'
+        f' <span style="color:#888">· {c.get("seconds", 0):.2f}s</span></div>'
+        f'<div style="margin-top:2px">{html.escape(c.get("summary", ""))}</div>{_points(c)}{_detail(c)}'
+        f'{_zoomable(c.get("image"), CELL_PICTURE)}{_cards(c)}</div></div>'
+    )
 
 
 # A small image viewer for the notebook: click a picture to open it full screen; the mouse wheel

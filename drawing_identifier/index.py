@@ -167,32 +167,45 @@ def shape_documents(g: DiagramGraph, page: str, overlay_file: str | None = None)
     """(point id, text to embed, payload) for every shape of an analysed page."""
     docs = []
     for s in g.shapes:
-        inside = [g.text(t).text for t in s.text_inside if g.text(t) and g.text(t).text]
-        near = [g.text(t).text for t in s.text_near if g.text(t) and g.text(t).text]
-        children = g.children(s.id)
-        conns = [c for c in g.connections if s.id in [ep.shape_id for ep in c.endpoints] or any(t in c.attached_ids() for t in s.text_inside)]
-        text = " ".join(inside)
-        payload = {
-            "page": page,
-            "shape_id": s.id,
-            "type": s.type.value,
-            "depth": s.depth,
-            "parent": s.parent_id,
-            "n_children": len(children),
-            "child_types": [c.type.value for c in children],
-            "text": text,
-            "text_near": " ".join(near),
-            "n_connections": len(conns),
-            "heavy_lines": sum(1 for c in conns if c.heavy),
-            "bbox": list(s.bbox.xyxy),
-            "crossed_out": s.crossed_out,
-            "confidence": s.confidence,
-            "overlay_file": overlay_file,
-            "human_corrected": False,
-            "original_text": "",
-        }
+        payload = _shape_payload(g, s, page, overlay_file)
         docs.append((point_id(page, s.id), _embed_text(payload), payload))
     return docs
+
+
+def _shape_payload(g: DiagramGraph, s, page: str, overlay_file: str | None) -> dict:
+    """What the index keeps of one shape: where it is, what it is and holds, the words in and
+    near it, and the lines on it."""
+    children = g.children(s.id)
+    conns = _lines_on(g, s)
+    return {
+        "page": page,
+        "shape_id": s.id,
+        "type": s.type.value,
+        "depth": s.depth,
+        "parent": s.parent_id,
+        "n_children": len(children),
+        "child_types": [c.type.value for c in children],
+        "text": " ".join(_read_words(g, s.text_inside)),
+        "text_near": " ".join(_read_words(g, s.text_near)),
+        "n_connections": len(conns),
+        "heavy_lines": sum(1 for c in conns if c.heavy),
+        "bbox": list(s.bbox.xyxy),
+        "crossed_out": s.crossed_out,
+        "confidence": s.confidence,
+        "overlay_file": overlay_file,
+        "human_corrected": False,
+        "original_text": "",
+    }
+
+
+def _read_words(g: DiagramGraph, text_ids: list[str]) -> list[str]:
+    """The words of the texts ``text_ids`` that were read."""
+    return [g.text(t).text for t in text_ids if g.text(t) and g.text(t).text]
+
+
+def _lines_on(g: DiagramGraph, s) -> list:
+    """The connections ending on shape ``s``, or attached to a text inside it."""
+    return [c for c in g.connections if s.id in [ep.shape_id for ep in c.endpoints] or any(t in c.attached_ids() for t in s.text_inside)]
 
 
 def index_graph(store, emb: Embedder, g: DiagramGraph, page: str, overlay_file: str | None = None) -> int:

@@ -567,18 +567,14 @@ class _ShapeSearch:
         for i, c in singles.items():
             if any(c is a for a in accepted):
                 continue
-            subdivision = i in covered
-            if not subdivision:
-                if c.fit.score < self.params.min_region_score:
-                    continue  # a thin sliver between strokes
-                subdivision = any(_cut_from(c, a, tolerance) for a in accepted)
+            if i not in covered and c.fit.score < self.params.min_region_score:
+                continue  # a thin sliver between strokes
+            subdivision = i in covered or any(_cut_from(c, a, tolerance) for a in accepted)
             if subdivision and not self.params.keep_subregions:
                 continue
-            attrs = {**c.fit.attributes, **({"subdivision": True} if subdivision else {})}
-            c.fit = ShapeFit(ShapeType.REGION, c.fit.score, c.fit.scores, attrs)
-            if any(_candidate_iou(c, a) > DUPLICATE_IOU for a in shapes):
-                continue
-            shapes.append(c)
+            c.fit = _as_region(c.fit, subdivision)
+            if not any(_candidate_iou(c, a) > DUPLICATE_IOU for a in shapes):
+                shapes.append(c)
         return shapes
 
     def _measure_ink_density(self, shapes: list[ShapeCandidate]) -> None:
@@ -588,6 +584,12 @@ class _ShapeSearch:
             inner = cv2.erode(c.mask.astype(np.uint8), disk(int(math.ceil(1.5 * self.sw)) + 1)).astype(bool)
             if inner.any():
                 c.fit.attributes["ink_density"] = round(float(self.ink[y0:y1, x0:x1][inner].mean()), 3)
+
+
+def _as_region(fit: ShapeFit, subdivision: bool) -> ShapeFit:
+    """A fit relabelled as a plain region, marked as a subdivision of a shape when it is one."""
+    attrs = {**fit.attributes, **({"subdivision": True} if subdivision else {})}
+    return ShapeFit(ShapeType.REGION, fit.score, fit.scores, attrs)
 
 
 def _coverage(outline: ShapeCandidate, accepted: list[ShapeCandidate]) -> tuple[np.ndarray, list[ShapeCandidate]]:

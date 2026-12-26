@@ -6,11 +6,9 @@ import json
 import pytest
 
 from drawing_identifier.cli import main
-from drawing_identifier.testcase_drawing import read_strokes
 from drawing_identifier.testcases import (
     ExpectedDiagram, ExpectedLine, ExpectedOval, FoundDiagram, FoundLine, FoundShape, TestCase, TestCaseStore, clip_box, compare,
     draw_case, focus_view, found_diagrams, lines_text, ovals_text, parse_lines, parse_ovals, result_markdown, run_case, safe_name,
-    view_to_file,
 )
 from drawing_identifier.config import TestCasesConfig as CasesConfig
 
@@ -73,15 +71,15 @@ def test_store_create_mark_unmark_delete(tmp_path):
     assert case.name == "My-page-1" and (case.width, case.height) == (563, 703)
     with pytest.raises(FileExistsError):
         store.create("My page #1", EXAMPLE)
-    store.add_diagram(case.name, [219, 461, 150, 255])  # corners in any order
-    store.add_diagram(case.name, [231, 266, 900, 473], label="right")  # clipped to the image
+    store.add_diagram(case.name, ExpectedDiagram(bbox=[219, 461, 150, 255]))  # corners in any order
+    store.add_diagram(case.name, ExpectedDiagram(label="right", bbox=[231, 266, 900, 473]))  # clipped to the image
     case = store.load(case.name)
     assert [d.label for d in case.diagrams] == ["D1", "right"]
     assert case.diagrams[0].bbox == [150, 255, 219, 461] and case.diagrams[1].bbox[2] == 563
     with pytest.raises(ValueError):
-        store.add_diagram(case.name, [0, 0, 10, 10], label="right")
+        store.add_diagram(case.name, ExpectedDiagram(label="right", bbox=[0, 0, 10, 10]))
     assert [d.label for d in store.remove_diagram(case.name, "D1").diagrams] == ["right"]
-    assert store.add_diagram(case.name, [0, 0, 10, 10]).diagrams[-1].label == "D1"  # the free label again
+    assert store.add_diagram(case.name, ExpectedDiagram(bbox=[0, 0, 10, 10])).diagrams[-1].label == "D1"  # the free label again
     store.delete(case.name)
     assert store.names() == []
 
@@ -97,8 +95,8 @@ def test_found_diagrams_are_in_the_image_files_pixels(tmp_path, cv_config):
     """The analysis turns this page a quarter turn and scales it; the boxes must come back onto the file."""
     store = TestCaseStore(tmp_path)
     case = store.create("two", EXAMPLE)
-    store.add_diagram("two", [150, 255, 219, 461])
-    store.add_diagram("two", [231, 266, 294, 473])
+    store.add_diagram("two", ExpectedDiagram(bbox=[150, 255, 219, 461]))
+    store.add_diagram("two", ExpectedDiagram(bbox=[231, 266, 294, 473]))
     result, res = run_case(store, store.load("two"), cv_config)
     assert res.graph.image.rotation in (90, 270)
     assert result.passed and result.mean_iou > 0.8, result_markdown(result)
@@ -109,7 +107,7 @@ def test_found_diagrams_are_in_the_image_files_pixels(tmp_path, cv_config):
 def test_a_failing_analysis_fails_the_case_only(tmp_path, cv_config):
     store = TestCaseStore(tmp_path)
     store.create("two", EXAMPLE)
-    store.add_diagram("two", [150, 255, 219, 461])
+    store.add_diagram("two", ExpectedDiagram(bbox=[150, 255, 219, 461]))
 
     class Broken:
         def analyze(self, path):
@@ -162,7 +160,7 @@ def test_tab_handlers(tmp_path):
     out = act.on_mark("two", box, "", "", "man", {})
     assert out[3]["value"] == "D1" and "Marked **D1**" in out[4] and out[7] == "man"
     draft, pad_value = out[8], out[9]  # the new diagram opens in the element editor
-    assert draft.title == "D1" and draft.case == "two" and pad_value["background"].shape[2] == 3 and draft.view()["k"] > 1
+    assert draft.title == "D1" and draft.case == "two" and pad_value["background"].shape[2] == 3 and draft.view().k > 1
     act.on_mark("two", None, "", "", "", {})
     assert "Select a diagram first" in gr.warned
     page, md, results = act.on_run("two", None, True, {})
@@ -234,9 +232,9 @@ def test_drawing_a_case_zoomed_on_a_diagram():
     assert whole.shape == page.shape and (whole[:, :, 1] > 150).any()
     view = focus_view(case, "D1")
     zoomed = draw_case(page, case, view=view)
-    assert zoomed.shape[1] == pytest.approx(view["w"] * view["k"], abs=2) and view["k"] > 3
-    assert view_to_file(view, *[(120 - view["x"]) * view["k"], (130 - view["y"]) * view["k"]]) == (120, 130)
-    assert focus_view(case, "nothing")["k"] == 1
+    assert zoomed.shape[1] == pytest.approx(view.w * view.k, abs=2) and view.k > 3
+    assert view.to_file(*[(120 - view.x) * view.k, (130 - view.y) * view.k]) == (120, 130)
+    assert focus_view(case, "nothing").k == 1
 
 
 def test_words_below_the_threshold_fail_the_case():
@@ -250,15 +248,15 @@ def test_words_below_the_threshold_fail_the_case():
 def test_store_lines_update_and_put(tmp_path):
     store = TestCaseStore(tmp_path)
     store.create("two", EXAMPLE)
-    store.add_diagram("two", [150, 255, 219, 461])
+    store.add_diagram("two", ExpectedDiagram(bbox=[150, 255, 219, 461]))
     store.add_line("two", "D1", (160, 300), (200, 300.04), heavy=True)
     case = store.update_diagram("two", "D1", text="man")
     assert case.diagrams[0].lines[0].b == [200, 300.0] and case.diagrams[0].text == "man"
     with pytest.raises(ValueError):
         store.add_line("two", "D9", (0, 0), (1, 1))
-    case, label = store.put_diagram("two", [152, 256, 220, 460], "", "", "wounded", [])  # same place: replaced
+    case, label = store.put_diagram("two", ExpectedDiagram(bbox=[152, 256, 220, 460], text="wounded"))  # same place: replaced
     assert label == "D1" and len(case.diagrams) == 1 and case.diagrams[0].text == "wounded"
-    case, label = store.put_diagram("two", [231, 266, 294, 473], "", "", "", [])
+    case, label = store.put_diagram("two", ExpectedDiagram(bbox=[231, 266, 294, 473]))
     assert label == "D2" and len(case.diagrams) == 2
 
 
@@ -301,7 +299,7 @@ def test_tab_draws_the_expected_lines_and_ovals_by_hand(tmp_path):
     expected lines and ovals, and the pad then shows how the drawing was understood."""
     import cv2
 
-    from drawing_identifier.testcase_drawing import HEAVY, OVAL
+    from drawing_identifier.testcases.strokes import HEAVY, OVAL
     from drawing_identifier.ui_components import Components
     from drawing_identifier.ui_testcases import _TestCaseActions
 
@@ -312,15 +310,15 @@ def test_tab_draws_the_expected_lines_and_ovals_by_hand(tmp_path):
     act.on_mark("two", [150, 255, 219, 461], "", "", "", {})
     label, egif, text, draft, value, items, kind, info, drafts = act.on_pick_marked("two", "D1")
     view = draft.view()
-    assert label == "D1" and view["k"] > 1 and view["x"] < 150 and view["y"] < 255  # enlarged, with room round it
+    assert label == "D1" and view.k > 1 and view.x < 150 and view.y < 255  # enlarged, with room round it
     assert items["choices"] == [] and "0 line(s), 0 oval(s)" in info
 
     def at(x, y):  # where a point of the file is on the pad
-        return (int(round((x - view["x"]) * view["k"])), int(round((y - view["y"]) * view["k"])))
+        return (int(round((x - view.x) * view.k)), int(round((y - view.y) * view.k)))
 
     layer = value["layers"][0]
     cv2.line(layer, at(160, 300), at(205, 302), (*HEAVY, 255), 8)
-    cv2.ellipse(layer, at(178, 365), (int(25 * view["k"]), int(35 * view["k"])), 0, 0, 360, (*OVAL, 255), 5)
+    cv2.ellipse(layer, at(178, 365), (int(25 * view.k), int(35 * view.k)), 0, 0, 360, (*OVAL, 255), 5)
     page, msg, draft2, value2, items, kind, info, drafts = act.on_save_drawing("two", draft, value, drafts, {})
     d = TestCaseStore(tmp_path / "cases").load("two").diagrams[0]
     assert "1 line(s) (1 heavy), 1 oval(s)" in msg and len(d.lines) == 1 and d.lines[0].heavy
@@ -354,13 +352,13 @@ def test_diagram_view_adds_a_diagram_to_a_case(tmp_path):
     form = DiagramToCase(gr, str(cfg))
     names, label, words, egif, draft, drawing, items, kind, info, drafts, msg = form.on_pick(shown, None, None, None, "", "", "", 1)
     d = res.graph.diagrams[1]  # the one with an oval
-    assert label == d["id"] and label in msg and draft.view()["k"] > 1
+    assert label == d["id"] and label in msg and draft.view().k > 1
     assert (drawing["layers"][0][..., 3] > 0).any()  # the app's lines and ovals are drawn on the pad
     assert len(draft.ovals()) == len(d.get("shape_ids", [])) and any("the app's S" in c[0] for c in items["choices"])
     rot = res.graph.image.rotation
     assert rot in (90, 270) and draft.rotation == rot  # the page is on its side: the pad shows the diagram upright
     v = draft.view()
-    assert drawing["background"].shape[:2] == (round(v["w"] * v["k"]), round(v["h"] * v["k"]))  # turned: width and height swapped
+    assert drawing["background"].shape[:2] == (round(v.w * v.k), round(v.h * v.k))  # turned: width and height swapped
     out = form.on_add("my page", drafts, draft, drawing, label, "man disgraced", "")
     cases, msg = out[0], out[-1]
     assert cases["value"] == "my-page" and "Created the test case **my-page**" in msg
