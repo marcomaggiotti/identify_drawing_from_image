@@ -335,6 +335,7 @@ def find_diagrams(
     lh: float,
     g: DiagramGraph | None = None,
     p: DiagramParams = DiagramParams(),
+    *,
     gray: np.ndarray | None = None,
     regions: list[Box] | None = None,
 ) -> list[Diagram]:
@@ -361,8 +362,13 @@ def find_diagrams(
     _merge_overlapping(seeds, p.merge_overlap)
     if p.split_lines:
         seeds = _Splitter(ink, sw, lh, p).split_all(seeds)
-    height, width = ink.shape
-    pad = p.pad_lines * lh
+    return _numbered(seeds, ink.shape, p.pad_lines * lh, g)
+
+
+def _numbered(seeds: list[_Seed], page_shape: tuple[int, int], pad: float, g: DiagramGraph | None) -> list[Diagram]:
+    """The seeds as diagrams D1, D2… from top to bottom, each box padded by ``pad`` and clipped to
+    the page, with the items of ``g`` (when given) inside each."""
+    height, width = page_shape
     diagrams = []
     for k, seed in enumerate(sorted(seeds, key=lambda d: (d.box[1], d.box[0])), 1):
         x0, y0, x1, y1 = _grow(seed.box, pad)
@@ -460,17 +466,26 @@ class _Drawing:
         for b in self.boxes.values():
             if _contains(b, box) and b != box and self._small_enough(b):
                 grown = _union(grown, b)
-        deep = _grow(box, -self.line_inside)  # a line merely touching the box's edge is not its own
-        for c in self.lines:
-            ends = (c.path[0], c.path[-1])
-            ends_inside = any(_point_in(pt, deep) for pt in ends) or self._attached_inside(c, box)
-            crosses = c.heavy and any(_point_in(pt, deep) for pt in c.path)
-            if ends_inside or crosses:
-                words = [b for pt in ends if not _point_in(pt, box) for b in self._words_at(pt)]
-                for b in [_path_box(c.path), *words]:
-                    if self._small_enough(b):
-                        grown = _union(grown, b)
+        for b in self._line_pieces(box):
+            grown = _union(grown, b)
         return grown
+
+    def _line_pieces(self, box) -> list[tuple]:
+        """The boxes of the lines that are the box's own (see :meth:`_own_line`), and of the words
+        at their ends outside it; pieces too big to be part of a drawing are left out."""
+        deep = _grow(box, -self.line_inside)  # a line merely touching the box's edge is not its own
+        pieces = []
+        for c in self.lines:
+            if self._own_line(c, box, deep):
+                words = [b for pt in (c.path[0], c.path[-1]) if not _point_in(pt, box) for b in self._words_at(pt)]
+                pieces += [b for b in [_path_box(c.path), *words] if self._small_enough(b)]
+        return pieces
+
+    def _own_line(self, c, box, deep) -> bool:
+        """True when line ``c`` belongs to ``box``: an end is well inside it (inside ``deep``, the
+        box less a margin) or on a shape centred in it, or the line is heavy and crosses it."""
+        ends_inside = any(_point_in(pt, deep) for pt in (c.path[0], c.path[-1])) or self._attached_inside(c, box)
+        return ends_inside or (c.heavy and any(_point_in(pt, deep) for pt in c.path))
 
     def _attached_inside(self, c, box) -> bool:
         """True when one of the line's ends is attached to a shape centred in ``box`` (a line of
@@ -521,18 +536,8 @@ class _Drawing:
         across, along = ((1, 3), (0, 2)) if horizontal else ((0, 2), (1, 3))
         slack = self.max_dash_thickness
         lo, hi = min(b[across[0]] for b in pieces) - slack, max(b[across[1]] for b in pieces) + slack
-        start, end = min(b[along[0]] for b in pieces), max(b[along[1]] for b in pieces)
         candidates = [b for b in self.drawable if b[across[0]] >= lo and b[across[1]] <= hi and self._stroke(b, horizontal)]
-        taken = list(pieces)
-        grew = True
-        while grew:
-            grew = False
-            for b in candidates:
-                if b not in taken and b[along[1]] >= start - self.follow_gap and b[along[0]] <= end + self.follow_gap:
-                    taken.append(b)
-                    start, end = min(start, b[along[0]]), max(end, b[along[1]])
-                    grew = True
-        return taken
+        return _chained(pieces, candidates, along, self.follow_gap)
 
     def _stroke(self, b, horizontal: bool) -> bool:
         """True when piece ``b`` is a long thin stroke or a thin dash running horizontally (or
@@ -590,6 +595,23 @@ class _Drawing:
             if b is not None and self._small_enough(b) and self._stroke(b, horizontal=side in (1, 3)):
                 found.append(b)
         return found
+
+
+def _chained(pieces: list[tuple], candidates: list[tuple], along: tuple[int, int], gap: float) -> list[tuple]:
+    """``pieces`` and every candidate reached from them along one axis (``along``: where a box
+    starts and ends on it, as indices into the box), each at most ``gap`` from the run taken so
+    far, which then grows to take it in."""
+    start, end = min(b[along[0]] for b in pieces), max(b[along[1]] for b in pieces)
+    taken = list(pieces)
+    grew = True
+    while grew:
+        grew = False
+        for b in candidates:
+            if b not in taken and b[along[1]] >= start - gap and b[along[0]] <= end + gap:
+                taken.append(b)
+                start, end = min(start, b[along[0]]), max(end, b[along[1]])
+                grew = True
+    return taken
 
 
 def _covered(intervals, span) -> float:

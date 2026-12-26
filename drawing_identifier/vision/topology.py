@@ -80,22 +80,36 @@ def shape_pairs_overlap(g: DiagramGraph, sw: float) -> tuple[list[tuple[str, str
     dense = {s.id: resample_polyline(list(s.polygon) + [s.polygon[0]], step) for s in g.shapes if len(s.polygon) >= 3}
     trees = {sid: cKDTree(p) for sid, p in dense.items()}
     overlaps, touches = [], []
-    ids = list(masks)
+    for a, b in _side_by_side(list(masks), by_id, ancestors, sw):
+        if _areas_overlap(masks[a], masks[b]):
+            overlaps.append((a, b))
+        elif _outlines_touch(trees[a], dense[b], sw):
+            touches.append((a, b))
+    return overlaps, touches
+
+
+def _side_by_side(ids: list[str], by_id: dict, ancestors: dict[str, set], sw: float):
+    """The pairs of shapes, each once, that can overlap or touch: neither inside the other, and
+    their boxes, grown by three stroke widths, meeting."""
     for i, a in enumerate(ids):
         for b in ids[i + 1 :]:
             if a in ancestors[b] or b in ancestors[a]:
                 continue
-            if by_id[a].bbox.expand(3 * sw).iou(by_id[b].bbox.expand(3 * sw)) <= 0:
-                continue
-            inter = np.logical_and(masks[a], masks[b]).sum()
-            smaller = min(masks[a].sum(), masks[b].sum())
-            if smaller and inter / smaller > OVERLAP_MIN_SHARE:
-                overlaps.append((a, b))
-                continue
-            d, _ = trees[a].query(dense[b], k=1)
-            if len(d) and float(d.min()) <= 2.0 * sw + 1:
-                touches.append((a, b))
-    return overlaps, touches
+            if by_id[a].bbox.expand(3 * sw).iou(by_id[b].bbox.expand(3 * sw)) > 0:
+                yield a, b
+
+
+def _areas_overlap(mask_a: np.ndarray, mask_b: np.ndarray) -> bool:
+    """Whether two filled areas share more than :data:`OVERLAP_MIN_SHARE` of the smaller one."""
+    inter = np.logical_and(mask_a, mask_b).sum()
+    smaller = min(mask_a.sum(), mask_b.sum())
+    return bool(smaller and inter / smaller > OVERLAP_MIN_SHARE)
+
+
+def _outlines_touch(tree_a: cKDTree, outline_b: np.ndarray, sw: float) -> bool:
+    """Whether outline b comes within about two stroke widths of outline a (given as a KD-tree)."""
+    d, _ = tree_a.query(outline_b, k=1)
+    return bool(len(d)) and float(d.min()) <= 2.0 * sw + 1
 
 
 def _filled_masks(g: DiagramGraph) -> dict[str, np.ndarray]:
@@ -271,20 +285,27 @@ def label_connections(g: DiagramGraph, text_h: float) -> None:
         t.connection_id = None
         if t.id in end_texts:
             continue
-        cx, cy = t.bbox.center
-        best = None
-        for c, pts, box in paths:
-            if not box.contains_point((cx, cy), pad=0.5 * max(t.bbox.w, t.bbox.h)):
-                continue
-            d = float(np.min(np.hypot(pts[:, 0] - cx, pts[:, 1] - cy))) - 0.5 * max(t.bbox.w, t.bbox.h)
-            if d <= 0.8 * text_h and (best is None or d < best[0]):
-                best = (d, c)
-        if best is not None:
-            c = best[1]
+        c = _line_beside(t, paths, text_h)
+        if c is not None:
             t.connection_id = c.id
             c.label_ids.append(t.id)
             if not t.inside_shape_id and not t.near_shape_ids:
                 t.placement = TextPlacement.ON_LINE
+
+
+def _line_beside(t, paths: list[tuple], text_h: float):
+    """The line a text is written beside: of the ``(line, points, reach)`` in ``paths``, the one
+    nearest to the text's edge, at most 0.8 line heights away (None when there is none)."""
+    cx, cy = t.bbox.center
+    half = 0.5 * max(t.bbox.w, t.bbox.h)
+    best = None
+    for c, pts, reach in paths:
+        if not reach.contains_point((cx, cy), pad=half):
+            continue
+        d = float(np.min(np.hypot(pts[:, 0] - cx, pts[:, 1] - cy))) - half
+        if d <= 0.8 * text_h and (best is None or d < best[0]):
+            best = (d, c)
+    return best[1] if best is not None else None
 
 
 def prune_connections(g: DiagramGraph, text_h: float) -> int:

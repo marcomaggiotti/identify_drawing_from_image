@@ -17,6 +17,7 @@ engine cannot agree with itself.
 
 from __future__ import annotations
 
+import difflib
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -169,27 +170,38 @@ def _family_votes(votes: list[Vote], cs: bool) -> list[Vote]:
 
 def fuse_words(readings: list[tuple[str, float]]) -> str:
     """Word-level weighted vote (ROVER-style) of readings aligned on the strongest one."""
-    import difflib
-
     readings = sorted(readings, key=lambda r: -r[1])
     pivot = readings[0][0].split()
     votes: list[dict[str, float]] = [{w: readings[0][1]} for w in pivot]
     for text, weight in readings[1:]:
-        other = text.split()
-        for op, i0, i1, j0, j1 in difflib.SequenceMatcher(None, pivot, other, autojunk=False).get_opcodes():
-            if op == "equal" or (op == "replace" and i1 - i0 == j1 - j0):
-                for k in range(i1 - i0):
-                    votes[i0 + k][other[j0 + k]] = votes[i0 + k].get(other[j0 + k], 0.0) + weight
-            elif op == "replace":  # n words read as m words ("heis" vs "he is"): vote for the span as a whole
-                span = " ".join(other[j0:j1])
-                votes[i0][span] = votes[i0].get(span, 0.0) + weight
-                for k in range(i0 + 1, i1):
-                    votes[k][""] = votes[k].get("", 0.0) + weight
-            elif op == "delete":
-                for k in range(i0, i1):
-                    votes[k][""] = votes[k].get("", 0.0) + weight
+        _vote_aligned(votes, pivot, text.split(), weight)
     words = [max(v.items(), key=lambda kv: kv[1])[0] for v in votes]
     return " ".join(w for w in words if w)
+
+
+def _vote_aligned(votes: list[dict[str, float]], pivot: list[str], other: list[str], weight: float) -> None:
+    """Add one reading's votes to the pivot's word slots, the two aligned word by word (difflib).
+
+    A word read alike, or read differently with as many words on both sides, votes in its slot;
+    n words read as m words ("heis" vs "he is") vote for the span as a whole in the first slot and
+    for nothing in the others; a pivot word the reading lacks gets a vote for nothing. Words the
+    reading has in addition are not voted for."""
+    for op, i0, i1, j0, j1 in difflib.SequenceMatcher(None, pivot, other, autojunk=False).get_opcodes():
+        if op == "equal" or (op == "replace" and i1 - i0 == j1 - j0):
+            for k in range(i1 - i0):
+                _add_vote(votes[i0 + k], other[j0 + k], weight)
+        elif op == "replace":
+            _add_vote(votes[i0], " ".join(other[j0:j1]), weight)
+            for k in range(i0 + 1, i1):
+                _add_vote(votes[k], "", weight)
+        elif op == "delete":
+            for k in range(i0, i1):
+                _add_vote(votes[k], "", weight)
+
+
+def _add_vote(slot: dict[str, float], word: str, weight: float) -> None:
+    """Add ``weight`` to the votes for ``word`` in one slot ("" votes for no word there)."""
+    slot[word] = slot.get(word, 0.0) + weight
 
 
 def decide(votes: list[Vote], params: ConsensusConfig) -> tuple[str, str, float, list[str], bool]:
@@ -302,17 +314,27 @@ class ConsensusCascade:
                 continue
             ids = sorted(pending)
             self._run_step(step, ids, variants, results)
-            for k in ids:
-                if step[0].tier not in results[k].tiers_run:
-                    results[k].tiers_run.append(step[0].tier)
-                if decide(results[k].votes, self.params)[1] == "consensus":
-                    pending.discard(k)
+            pending -= self._settled(step[0].tier, ids, results)
         for res in results.values():
-            res.text, res.status, res.agreement, res.supporters, res.crossed_out = decide(res.votes, self.params)
-            for v in res.votes:
-                v.agrees = v.engine_id in res.supporters
+            self._decide(res)
             res.seconds = time.time() - t0
         return results
+
+    def _settled(self, tier: int, ids: list[str], results: dict[str, ConsensusResult]) -> set[str]:
+        """Note that ``tier`` ran on the segments ``ids``; returns those that now have a consensus."""
+        settled = set()
+        for k in ids:
+            if tier not in results[k].tiers_run:
+                results[k].tiers_run.append(tier)
+            if decide(results[k].votes, self.params)[1] == "consensus":
+                settled.add(k)
+        return settled
+
+    def _decide(self, res: ConsensusResult) -> None:
+        """The final decision on one segment, and which of its votes agree with it."""
+        res.text, res.status, res.agreement, res.supporters, res.crossed_out = decide(res.votes, self.params)
+        for v in res.votes:
+            v.agrees = v.engine_id in res.supporters
 
     def _run_step(self, step: list[Transcriber], ids: list[str], variants: dict, results: dict[str, ConsensusResult]) -> None:
         """Run one step's engines in parallel on the pending segments and add their votes."""

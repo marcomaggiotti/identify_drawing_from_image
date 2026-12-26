@@ -94,23 +94,38 @@ def score_rows(rows: list[BenchRow], reference: str | None = None, case_sensitiv
         if r.error is not None:
             r.cer = r.wer = r.exact = r.agreement = None
             continue
-        hyp = normalize(r.text, case_sensitive)
-        if ref:
-            r.cer = cer(ref, hyp)
-            r.wer = wer(ref, hyp)
-            r.exact = hyp == ref
-        else:
-            r.cer = r.wer = r.exact = None
-        others = [o for o in ok if family_of(o.engine_id) != family_of(r.engine_id)]
-        if others:
-            wsum = sum(o.weight for o in others)
-            r.agreement = sum(o.weight * similarity(r.text, o.text, case_sensitive) for o in others) / wsum
-        else:
-            r.agreement = None
+        _score_against(r, ref, case_sensitive)
+        r.agreement = _agreement(r, ok, case_sensitive)
     cons = consensus_of_rows(rows, params or ConsensusConfig(case_sensitive=case_sensitive))
+    alike = (params or ConsensusConfig()).similarity
     for r in rows:
-        r.in_consensus = r.error is None and cons.status != "no_answer" and r.engine_id in cons.supporters and similarity(r.text, cons.text, case_sensitive) >= (params or ConsensusConfig()).similarity
+        r.in_consensus = (
+            r.error is None and cons.status != "no_answer" and r.engine_id in cons.supporters
+            and similarity(r.text, cons.text, case_sensitive) >= alike
+        )
     return rows
+
+
+def _score_against(r: BenchRow, ref: str, case_sensitive: bool) -> None:
+    """A row's error rates (characters, words) and exact match against the reference ``ref``
+    (already normalised); none without a reference."""
+    hyp = normalize(r.text, case_sensitive)
+    if ref:
+        r.cer = cer(ref, hyp)
+        r.wer = wer(ref, hyp)
+        r.exact = hyp == ref
+    else:
+        r.cer = r.wer = r.exact = None
+
+
+def _agreement(r: BenchRow, ok: list[BenchRow], case_sensitive: bool) -> float | None:
+    """How much the engines of other families agree with a row: their similarity to its text,
+    weighted by their weight; None when no other family answered."""
+    others = [o for o in ok if family_of(o.engine_id) != family_of(r.engine_id)]
+    if not others:
+        return None
+    wsum = sum(o.weight for o in others)
+    return sum(o.weight * similarity(r.text, o.text, case_sensitive) for o in others) / wsum
 
 
 def consensus_of_rows(rows: list[BenchRow], params: ConsensusConfig | None = None) -> ConsensusResult:

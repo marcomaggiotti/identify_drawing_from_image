@@ -223,6 +223,7 @@ def _vlm_sample(name: str, g: DiagramGraph) -> dict:
 def generate_dataset(
     out_dir: str | Path,
     n: int,
+    *,
     seed: int = 0,
     val_fraction: float = 0.1,
     formats: Iterable[str] = ALL_FORMATS,
@@ -244,12 +245,25 @@ def generate_dataset(
     _make_dirs(out, formats)
     n_val = _validation_size(n, val_fraction)
     jobs = [(i + 1, seed * SEED_STRIDE + i, "val" if i < n_val else "train", str(out), formats, asdict(cfg)) for i in range(n)]
-    recs = _run_jobs(jobs, workers or max(1, min(MAX_WORKERS, (os.cpu_count() or 2))), progress)
+    recs = _run_jobs(jobs, workers or _default_workers(), progress)
     if "yolo" in formats:
         _write_yolo_dataset_file(out, n_val)
     for split in SPLITS:
         _write_split_indexes(out, split, [r for r in recs if r["split"] == split], formats)
-    summary = {
+    summary = _dataset_summary(out, recs, formats, cfg)
+    (out / "dataset.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    return summary
+
+
+def _default_workers() -> int:
+    """One worker process per CPU, at most :data:`MAX_WORKERS`."""
+    return max(1, min(MAX_WORKERS, (os.cpu_count() or 2)))
+
+
+def _dataset_summary(out: Path, recs: list[dict], formats: tuple[str, ...], cfg: SynthConfig) -> dict:
+    """What ``dataset.json`` says of a dataset: where it is, the size of each split, its formats,
+    the detector's classes and the generator's settings."""
+    return {
         "out_dir": str(out),
         "n_train": sum(1 for r in recs if r["split"] == "train"),
         "n_val": sum(1 for r in recs if r["split"] == "val"),
@@ -257,8 +271,6 @@ def generate_dataset(
         "classes": DETECTOR_CLASSES,
         "config": asdict(cfg),
     }
-    (out / "dataset.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    return summary
 
 
 def _make_dirs(out: Path, formats: tuple[str, ...]) -> None:

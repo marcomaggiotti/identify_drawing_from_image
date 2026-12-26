@@ -55,7 +55,10 @@ def write_manifest(dataset_dir: str | Path, rows: list[dict]) -> None:
     p.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
 
 
-def rows_from_synthetic(synth_dir: str | Path, split: str = "train") -> list[tuple[Path, str, dict]]:
+Item = tuple[Path, str, dict]  # a crop's image, its text and what else is known of it
+
+
+def rows_from_synthetic(synth_dir: str | Path, split: str = "train") -> list[Item]:
     """(image path, text, meta) from the OCR crops of ``drawid synth``."""
     tsv = Path(synth_dir) / "ocr" / f"{split}.tsv"
     out = []
@@ -67,7 +70,17 @@ def rows_from_synthetic(synth_dir: str | Path, split: str = "train") -> list[tup
     return out
 
 
-def build_ocr_dataset(out_dir: str | Path, synthetic: list[str] = (), corrections: list[str] = (), split: str = "train", limit: int | None = None, val_fraction: float = 0.1, seed: int = 0, repeat_corrections: int = 3) -> dict:
+def build_ocr_dataset(
+    out_dir: str | Path,
+    synthetic: list[str] = (),
+    corrections: list[str] = (),
+    *,
+    split: str = "train",
+    limit: int | None = None,
+    val_fraction: float = 0.1,
+    seed: int = 0,
+    repeat_corrections: int = 3,
+) -> dict:
     """Merge synthetic crops and human corrections into one train/val dataset.
 
     Corrections are repeated ``repeat_corrections`` times in the training split: they are few,
@@ -75,27 +88,16 @@ def build_ocr_dataset(out_dir: str | Path, synthetic: list[str] = (), correction
     """
     out = Path(out_dir)
     (out / "images").mkdir(parents=True, exist_ok=True)
-    items: list[tuple[Path, str, dict]] = []
-    for s in synthetic:
-        items += rows_from_synthetic(s, split)
-    rng = random.Random(seed)
-    rng.shuffle(items)
-    if limit:
-        items = items[:limit]
-    real: list[tuple[Path, str, dict]] = []
-    for c in corrections:
-        for r in load_manifest(c):
-            real.append((Path(c) / r["file"], r["text"], {k: v for k, v in r.items() if k not in ("file", "text")}))
+    items = _synthetic_items(synthetic, split, seed, limit)
+    real = _corrected_items(corrections)
     rows_train, rows_val = [], []
     n_val_real = int(round(len(real) * val_fraction)) if len(real) >= 10 else 0
     n_val_syn = int(round(len(items) * val_fraction))
-    for i, (src, text, meta) in enumerate(items + real):
-        if not src.exists():
+    for i, item in enumerate(items + real):
+        if not item[0].exists():
             continue
-        name = f"{'s' if meta.get('source') == 'synthetic' else 'c'}{i:06d}{src.suffix or '.png'}"
-        shutil.copyfile(src, out / "images" / name)
-        rec = {"file": f"images/{name}", "text": text, **meta}
-        is_real = meta.get("source") != "synthetic"
+        rec = _copy_item(item, i, out)
+        is_real = item[2].get("source") != "synthetic"
         is_val = (i < n_val_syn) if not is_real else (i - len(items) < n_val_real)
         if is_val:
             rows_val.append(rec)
@@ -104,3 +106,31 @@ def build_ocr_dataset(out_dir: str | Path, synthetic: list[str] = (), correction
     write_manifest(out, rows_train)
     (out / "manifest_val.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows_val), encoding="utf-8")
     return {"out_dir": str(out), "train": len(rows_train), "val": len(rows_val), "synthetic": len(items), "corrections": len(real)}
+
+
+def _synthetic_items(synthetic: list[str], split: str, seed: int, limit: int | None) -> list[Item]:
+    """The crops of ``split`` from every synthetic dataset, shuffled with ``seed``, the first
+    ``limit`` of them when a limit is given."""
+    items: list[Item] = []
+    for s in synthetic:
+        items += rows_from_synthetic(s, split)
+    random.Random(seed).shuffle(items)
+    return items[:limit] if limit else items
+
+
+def _corrected_items(corrections: list[str]) -> list[Item]:
+    """The crops people corrected, from every corrections folder, with the text they gave."""
+    real: list[Item] = []
+    for c in corrections:
+        for r in load_manifest(c):
+            real.append((Path(c) / r["file"], r["text"], {k: v for k, v in r.items() if k not in ("file", "text")}))
+    return real
+
+
+def _copy_item(item: Item, i: int, out: Path) -> dict:
+    """Copy item ``i``'s image into the dataset's images folder (``s…`` synthetic, ``c…``
+    corrected); returns its manifest record."""
+    src, text, meta = item
+    name = f"{'s' if meta.get('source') == 'synthetic' else 'c'}{i:06d}{src.suffix or '.png'}"
+    shutil.copyfile(src, out / "images" / name)
+    return {"file": f"images/{name}", "text": text, **meta}

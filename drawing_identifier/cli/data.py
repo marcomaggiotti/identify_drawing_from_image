@@ -21,7 +21,8 @@ def cmd_synth(args) -> int:
         _write_previews(Path(args.out), args.preview, args.seed, cfg)
         return 0
     formats = [f.strip() for f in args.formats.split(",") if f.strip()]
-    s = generate_dataset(args.out, args.n, args.seed, args.val_fraction, formats, cfg, args.workers)
+    s = generate_dataset(args.out, args.n, seed=args.seed, val_fraction=args.val_fraction, formats=formats, cfg=cfg,
+                         workers=args.workers)
     print(json.dumps({k: v for k, v in s.items() if k != "config"}, indent=2))
     return 0
 
@@ -69,7 +70,8 @@ def cmd_ocr_dataset(args) -> int:
     """Merge synthetic OCR crops and saved corrections into one fine-tuning set and print its counts."""
     from ..transcription.corrections import build_ocr_dataset
 
-    info = build_ocr_dataset(args.out, args.synthetic or [], args.corrections or [], args.split, args.limit, args.val_fraction)
+    info = build_ocr_dataset(args.out, args.synthetic or [], args.corrections or [], split=args.split, limit=args.limit,
+                             val_fraction=args.val_fraction)
     print(json.dumps(info, indent=2))
     return 0
 

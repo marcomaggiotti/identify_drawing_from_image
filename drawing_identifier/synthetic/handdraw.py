@@ -61,28 +61,37 @@ def clean_outline(shape_type: ShapeType, cx: float, cy: float, w: float, h: floa
         t = np.linspace(0, 2 * math.pi, n, endpoint=False)
         pts = np.stack([cx + w / 2 * np.cos(t), cy + h / 2 * np.sin(t)], axis=1)
         return _rot(pts, angle, c)
-    if shape_type == ShapeType.RECTANGLE:
-        poly = np.array([[cx - w / 2, cy - h / 2], [cx + w / 2, cy - h / 2], [cx + w / 2, cy + h / 2], [cx - w / 2, cy + h / 2]])
-    elif shape_type == ShapeType.ROUNDED_RECTANGLE:
-        r = min(w, h) * 0.22
-        pts = []
-        for ox, oy, a0 in ((w / 2 - r, h / 2 - r, 0), (-w / 2 + r, h / 2 - r, 90), (-w / 2 + r, -h / 2 + r, 180), (w / 2 - r, -h / 2 + r, 270)):
-            for k in range(10):
-                a = math.radians(a0 + 90 * k / 9)
-                pts.append((cx + ox + r * math.cos(a), cy + oy + r * math.sin(a)))
-        poly = np.array(pts)
-    elif shape_type == ShapeType.TRIANGLE:
-        poly = np.array([[cx, cy - h / 2], [cx + w / 2, cy + h / 2], [cx - w / 2, cy + h / 2]])
-    elif shape_type == ShapeType.DIAMOND:
-        poly = np.array([[cx, cy - h / 2], [cx + w / 2, cy], [cx, cy + h / 2], [cx - w / 2, cy]])
-    elif shape_type == ShapeType.POLYGON:
-        k = 6
-        t = np.linspace(0, 2 * math.pi, k, endpoint=False) - math.pi / 2
-        poly = np.stack([cx + w / 2 * np.cos(t), cy + h / 2 * np.sin(t)], axis=1)
-    else:
-        raise ValueError(shape_type)
-    poly = _rot(poly, angle, c)
+    poly = _rot(_corners(shape_type, cx, cy, w, h), angle, c)
     return _densify(poly, max(2.0, (w + h) / n))
+
+
+def _corners(shape_type: ShapeType, cx: float, cy: float, w: float, h: float) -> np.ndarray:
+    """The corners of an upright shape with straight sides (a rounded rectangle's corners are
+    quarter circles), centred at (cx, cy)."""
+    if shape_type == ShapeType.RECTANGLE:
+        return np.array([[cx - w / 2, cy - h / 2], [cx + w / 2, cy - h / 2], [cx + w / 2, cy + h / 2], [cx - w / 2, cy + h / 2]])
+    if shape_type == ShapeType.ROUNDED_RECTANGLE:
+        return _rounded_corners(cx, cy, w, h)
+    if shape_type == ShapeType.TRIANGLE:
+        return np.array([[cx, cy - h / 2], [cx + w / 2, cy + h / 2], [cx - w / 2, cy + h / 2]])
+    if shape_type == ShapeType.DIAMOND:
+        return np.array([[cx, cy - h / 2], [cx + w / 2, cy], [cx, cy + h / 2], [cx - w / 2, cy]])
+    if shape_type == ShapeType.POLYGON:
+        t = np.linspace(0, 2 * math.pi, 6, endpoint=False) - math.pi / 2
+        return np.stack([cx + w / 2 * np.cos(t), cy + h / 2 * np.sin(t)], axis=1)
+    raise ValueError(shape_type)
+
+
+def _rounded_corners(cx: float, cy: float, w: float, h: float) -> np.ndarray:
+    """A rounded rectangle's outline: four quarter circles of ten points, their radius 0.22 of the
+    shorter side."""
+    r = min(w, h) * 0.22
+    pts = []
+    for ox, oy, a0 in ((w / 2 - r, h / 2 - r, 0), (-w / 2 + r, h / 2 - r, 90), (-w / 2 + r, -h / 2 + r, 180), (w / 2 - r, -h / 2 + r, 270)):
+        for k in range(10):
+            a = math.radians(a0 + 90 * k / 9)
+            pts.append((cx + ox + r * math.cos(a), cy + oy + r * math.sin(a)))
+    return np.array(pts)
 
 
 def hand_outline(shape_type: ShapeType, cx: float, cy: float, w: float, h: float, rng: np.random.Generator, angle: float = 0.0, wobble: float = 0.012) -> tuple[np.ndarray, np.ndarray]:

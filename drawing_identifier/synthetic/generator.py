@@ -11,6 +11,7 @@ scanner noise.  The ground truth is a ``DiagramGraph`` in final image pixels.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -954,22 +955,35 @@ def _mark_clipped(g: DiagramGraph) -> None:
 
 def _summary(g: DiagramGraph) -> str:
     """A factual one-sentence description (also the 'summary' target for VLM fine-tuning)."""
-    kinds: dict[str, int] = {}
-    for s in g.shapes:
-        if s.type != ShapeType.SCRIBBLE:
-            kinds[s.type.value] = kinds.get(s.type.value, 0) + 1
-    parts = [f"{n} {k.replace('_', ' ')}{'s' if n > 1 else ''}" for k, n in sorted(kinds.items())]
+    parts = _shape_counts(g)
     depth = max((s.depth for s in g.shapes), default=0)
     labels = [t.text for t in g.texts if "label" in t.source and t.text][:6]
     out = "Hand drawing with " + (", ".join(parts) if parts else "no closed shapes")
     if depth:
         out += f", nested {depth + 1} levels deep"
     if g.connections:
-        heavy = sum(1 for c in g.connections if c.heavy)
-        out += f", {len(g.connections)} connecting line{'s' if len(g.connections) > 1 else ''}" + (f" ({heavy} heavy)" if heavy else "")
+        out += _lines_phrase(g.connections)
     if labels:
         out += "; labels include " + ", ".join(f'"{x}"' for x in labels)
     return out + "."
+
+
+def _shape_counts(g: DiagramGraph) -> list[str]:
+    """The drawn shapes counted by kind, in the kinds' alphabetical order ("2 ellipses",
+    "1 rounded rectangle"); scribbles are not shapes."""
+    kinds = Counter(s.type.value for s in g.shapes if s.type != ShapeType.SCRIBBLE)
+    return [f"{n} {k.replace('_', ' ')}{_plural(n)}" for k, n in sorted(kinds.items())]
+
+
+def _lines_phrase(connections: list) -> str:
+    """", 3 connecting lines (1 heavy)": the summary's words for the lines."""
+    heavy = sum(1 for c in connections if c.heavy)
+    return f", {len(connections)} connecting line{_plural(len(connections))}" + (f" ({heavy} heavy)" if heavy else "")
+
+
+def _plural(n: int) -> str:
+    """The English plural ending for ``n`` things."""
+    return "s" if n > 1 else ""
 
 
 def generate_sample(seed: int, cfg: SynthConfig | None = None) -> tuple[np.ndarray, DiagramGraph]:

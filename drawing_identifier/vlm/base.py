@@ -111,61 +111,65 @@ def _strip_comments(snippet: str) -> str:
     while i < len(snippet):
         ch = snippet[i]
         if in_str:
-            out.append(ch)
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
+            in_str, esc = _still_in_string(ch, esc)
         elif ch == '"':
             in_str = True
-            out.append(ch)
-        elif ch == "/" and snippet.startswith("//", i):
+        elif snippet.startswith("//", i):
             nl = snippet.find("\n", i)
             i = len(snippet) if nl == -1 else nl
             continue
-        else:
-            out.append(ch)
+        out.append(ch)
         i += 1
     return "".join(out)
 
 
+def _still_in_string(ch: str, escaped: bool) -> tuple[bool, bool]:
+    """Inside a JSON string, after character ``ch``: (whether the string goes on, whether the next
+    character is escaped). ``escaped`` says whether ``ch`` itself is."""
+    if escaped:
+        return True, False
+    if ch == "\\":
+        return True, True
+    return ch != '"', False
+
+
+_CLOSER = {"{": "}", "[": "]"}
+
+
 def _top_level_spans(cand: str):
     """Yield outermost balanced {...}/[...] spans, in order of appearance."""
-    pairs = {"{": "}", "[": "]"}
     i = 0
-    n = len(cand)
-    while i < n:
-        if cand[i] not in pairs:
+    while i < len(cand):
+        if cand[i] not in _CLOSER:
             i += 1
             continue
-        stack = [pairs[cand[i]]]
-        in_str = esc = False
-        j = i + 1
-        while j < n and stack:
-            ch = cand[j]
-            if in_str:
-                if esc:
-                    esc = False
-                elif ch == "\\":
-                    esc = True
-                elif ch == '"':
-                    in_str = False
-            elif ch == '"':
-                in_str = True
-            elif ch in pairs:
-                stack.append(pairs[ch])
-            elif ch in ("}", "]"):
-                if ch != stack[-1]:
-                    break  # mismatched bracket: not a JSON value
-                stack.pop()
-            j += 1
-        if not stack:
-            yield cand[i:j]
-            i = j
-        else:
+        end = _span_end(cand, i)
+        if end is None:
             return  # unbalanced (e.g. truncated answer): nothing trustworthy after this point
+        yield cand[i:end]
+        i = end
+
+
+def _span_end(cand: str, start: int) -> int | None:
+    """The index just after the bracket that closes the one at ``cand[start]`` (brackets inside
+    strings do not count); ``None`` when it is never closed or a bracket closes the wrong kind,
+    which is then not a JSON value."""
+    expected = [_CLOSER[cand[start]]]
+    in_str = esc = False
+    for j in range(start + 1, len(cand)):
+        ch = cand[j]
+        if in_str:
+            in_str, esc = _still_in_string(ch, esc)
+        elif ch == '"':
+            in_str = True
+        elif ch in _CLOSER:
+            expected.append(_CLOSER[ch])
+        elif ch in ("}", "]"):
+            if ch != expected.pop():
+                return None
+            if not expected:
+                return j + 1
+    return None
 
 
 def extract_json(text: str) -> Any:

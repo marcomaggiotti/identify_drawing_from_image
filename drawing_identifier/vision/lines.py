@@ -193,14 +193,8 @@ def _walk_to_junction(skel: np.ndarray, degree: np.ndarray, start: tuple[int, in
     pixels = [start]
     previous = None
     current = start
-    height, width = skel.shape
     while True:
-        neighbours = [
-            (current[0] + dx, current[1] + dy)
-            for dx, dy in N8
-            if 0 <= current[0] + dx < width and 0 <= current[1] + dy < height and skel[current[1] + dy, current[0] + dx]
-        ]
-        neighbours = [n for n in neighbours if n != previous and n not in pixels]
+        neighbours = [n for n in _skeleton_neighbours(skel, current) if n != previous and n not in pixels]
         if not neighbours:
             return pixels, None
         junction = next((n for n in neighbours if degree[n[1], n[0]] >= 3), None)
@@ -210,6 +204,13 @@ def _walk_to_junction(skel: np.ndarray, degree: np.ndarray, start: tuple[int, in
         pixels.append(current)
         if len(pixels) > limit:
             return pixels, None
+
+
+def _skeleton_neighbours(skel: np.ndarray, p: tuple[int, int]) -> list[tuple[int, int]]:
+    """The skeleton pixels next to pixel ``p`` (8-connected, in :data:`N8` order), inside the image."""
+    height, width = skel.shape
+    x, y = p
+    return [(x + dx, y + dy) for dx, dy in N8 if 0 <= x + dx < width and 0 <= y + dy < height and skel[y + dy, x + dx]]
 
 
 def _remove_arrow_barbs(skel, degree, branches, spur: int, barb_max: int, heads: list) -> bool:
@@ -401,16 +402,7 @@ def join_across_rings(lines: list[LineCandidate], ring: np.ndarray, sw: float) -
     """
     if len(lines) < 2:
         return lines
-    sets = _UnionFind(len(lines))
-    used_ends: set = set()
-    for _, i, j, ea, eb in _ring_links(lines, ring, sw):
-        if (i, ea) in used_ends or (j, eb) in used_ends:
-            continue
-        ri, rj = sets.find(i), sets.find(j)
-        if ri == rj:
-            continue
-        sets.parent[rj] = ri
-        used_ends.update({(i, ea), (j, eb)})
+    sets, used_ends = _linked(len(lines), _ring_links(lines, ring, sw))
     groups: dict[int, list[int]] = {}
     for i in range(len(lines)):
         groups.setdefault(sets.find(i), []).append(i)
@@ -421,6 +413,23 @@ def join_across_rings(lines: list[LineCandidate], ring: np.ndarray, sw: float) -
         else:
             joined.append(_merge_pieces([lines[i] for i in idx], {e for (k, e) in used_ends if k in idx}))
     return joined
+
+
+def _linked(n: int, links: list[tuple]) -> tuple[_UnionFind, set]:
+    """Join ``n`` lines along the candidate ``links`` (closest first): each end is used once, and
+    a link between two pieces already joined is skipped. Returns the groups and the ends used, as
+    (line index, end)."""
+    sets = _UnionFind(n)
+    used_ends: set = set()
+    for _, i, j, ea, eb in links:
+        if (i, ea) in used_ends or (j, eb) in used_ends:
+            continue
+        ri, rj = sets.find(i), sets.find(j)
+        if ri == rj:
+            continue
+        sets.parent[rj] = ri
+        used_ends.update({(i, ea), (j, eb)})
+    return sets, used_ends
 
 
 def _ring_links(lines: list[LineCandidate], ring: np.ndarray, sw: float) -> list[tuple]:
@@ -436,16 +445,21 @@ def _ring_links(lines: list[LineCandidate], ring: np.ndarray, sw: float) -> list
     links = []
     for i, a in enumerate(lines):
         for j in range(i + 1, len(lines)):
-            b = lines[j]
-            if a.heavy != b.heavy:
-                continue
-            for ea in a.endpoints:
-                for eb in b.endpoints:
-                    d = math.dist(ea, eb)
-                    if d <= gap and on_ring(ea) and on_ring(eb):
-                        links.append((d, i, j, ea, eb))
+            if a.heavy == lines[j].heavy:
+                links += [(d, i, j, ea, eb) for d, ea, eb in _close_ends(a, lines[j], gap) if on_ring(ea) and on_ring(eb)]
     links.sort()
     return links
+
+
+def _close_ends(a: LineCandidate, b: LineCandidate, gap: float) -> list[tuple]:
+    """The pairs of ends, one of each line, at most ``gap`` apart: (distance, end of a, end of b)."""
+    pairs = []
+    for ea in a.endpoints:
+        for eb in b.endpoints:
+            d = math.dist(ea, eb)
+            if d <= gap:
+                pairs.append((d, ea, eb))
+    return pairs
 
 
 def _merge_pieces(parts: list[LineCandidate], joined_ends: set) -> LineCandidate:
@@ -459,14 +473,14 @@ def _merge_pieces(parts: list[LineCandidate], joined_ends: set) -> LineCandidate
         heavy=parts[0].heavy,
         length=sum(p.length for p in parts),
         width=float(np.mean([p.width for p in parts])),
-        mask_bbox=(
-            min(p.mask_bbox[0] for p in parts),
-            min(p.mask_bbox[1] for p in parts),
-            max(p.mask_bbox[2] for p in parts),
-            max(p.mask_bbox[3] for p in parts),
-        ),
+        mask_bbox=_covering_box([p.mask_bbox for p in parts]),
         pieces=len(parts),
     )
+
+
+def _covering_box(boxes: list[tuple]) -> tuple:
+    """The smallest box (x0, y0, x1, y1) holding all ``boxes``."""
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
 
 
 def _stitch_paths(paths: list[list]) -> list:
@@ -475,16 +489,19 @@ def _stitch_paths(paths: list[list]) -> list:
     remaining = paths[1:]
     path = list(paths[0])
     while remaining:
-        best = None
-        for k, candidate in enumerate(remaining):
-            for reverse in (False, True):
-                oriented = candidate[::-1] if reverse else candidate
-                for at_end in (True, False):
-                    anchor = path[-1] if at_end else path[0]
-                    d = math.dist(anchor, oriented[0] if at_end else oriented[-1])
-                    if best is None or d < best[0]:
-                        best = (d, k, oriented, at_end)
-        _, k, oriented, at_end = best
+        k, oriented, at_end = _nearest_join(path, remaining)
         path = path + list(oriented) if at_end else list(oriented) + path
         remaining.pop(k)
     return path
+
+
+def _nearest_join(path: list, remaining: list[list]) -> tuple[int, list, bool]:
+    """Which remaining path to add next, which way round, and whether after ``path``'s end (or
+    before its start): the one leaving the smallest gap, the first such on a tie."""
+    options = ((k, oriented, at_end) for k, c in enumerate(remaining) for oriented in (c, c[::-1]) for at_end in (True, False))
+    return min(options, key=lambda o: _join_gap(path, o[1], o[2]))
+
+
+def _join_gap(path: list, oriented: list, at_end: bool) -> float:
+    """The gap left by adding ``oriented`` after ``path``'s end (or before its start)."""
+    return math.dist(path[-1], oriented[0]) if at_end else math.dist(path[0], oriented[-1])
