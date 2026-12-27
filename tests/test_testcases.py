@@ -160,7 +160,7 @@ def test_tab_handlers(tmp_path):
     out = act.on_mark("two", box, "", "", "man", {})
     assert out[3]["value"] == "D1" and "Marked **D1**" in out[4] and out[7] == "man"
     draft, pad_value = out[8], out[9]  # the new diagram opens in the element editor
-    assert draft.title == "D1" and draft.case == "two" and pad_value["background"].shape[2] == 3 and draft.view().k > 1
+    assert draft.title == "D1" and draft.case == "two" and json.loads(pad_value)["version"] == draft.version() and draft.view().k > 1
     act.on_mark("two", None, "", "", "", {})
     assert "Select a diagram first" in gr.warned
     page, md, results = act.on_run("two", None, True, {})
@@ -294,12 +294,9 @@ class _FakeGr:
         self.warned = msg
 
 
-def test_tab_draws_the_expected_lines_and_ovals_by_hand(tmp_path):
-    """Picking a marked diagram opens it in the drawing pad; what is drawn there is saved as its
-    expected lines and ovals, and the pad then shows how the drawing was understood."""
-    import cv2
-
-    from drawing_identifier.testcases.strokes import HEAVY, OVAL
+def test_tab_saves_what_was_drawn_on_the_pad(tmp_path):
+    """Picking a marked diagram opens it on the drawing pad; what is drawn there is saved as its
+    expected lines and ovals, and the pad then shows what was saved."""
     from drawing_identifier.ui_components import Components
     from drawing_identifier.ui_testcases import _TestCaseActions
 
@@ -308,28 +305,25 @@ def test_tab_draws_the_expected_lines_and_ovals_by_hand(tmp_path):
     act = _TestCaseActions(_FakeGr(), str(cfg), Components())
     TestCaseStore(tmp_path / "cases").create("two", EXAMPLE)
     act.on_mark("two", [150, 255, 219, 461], "", "", "", {})
-    label, egif, text, draft, value, items, kind, info, drafts = act.on_pick_marked("two", "D1")
-    view = draft.view()
+    label, egif, text, draft, value, info, drafts = act.on_pick_marked("two", "D1")
+    view, state = draft.view(), json.loads(value)
     assert label == "D1" and view.k > 1 and view.x < 150 and view.y < 255  # enlarged, with room round it
-    assert items["choices"] == [] and "0 line(s), 0 oval(s)" in info
+    assert state["elements"] == [] and state["bbox"] == [150, 255, 219, 461] and "**D1**" in info
 
-    at = view.pixel  # where a point of the file is on the pad
-    layer = value["layers"][0]
-    cv2.line(layer, at(160, 300), at(205, 302), (*HEAVY, 255), 8)
-    cv2.ellipse(layer, at(178, 365), (int(25 * view.k), int(35 * view.k)), 0, 0, 360, (*OVAL, 255), 5)
-    page, msg, draft2, value2, items, kind, info, drafts = act.on_save_drawing("two", draft, value, drafts, {})
+    state["elements"] = [  # what the person drew on the pad
+        {"kind": "heavy", "a": [160, 300], "b": [205, 302], "source": "", "uid": 1},
+        {"kind": "oval", "a": [203, 400], "b": [153, 330], "source": "", "uid": 2},
+    ]
+    page, msg, draft2, value2, info, drafts = act.on_save_drawing("two", draft, json.dumps(state), drafts, {})
     d = TestCaseStore(tmp_path / "cases").load("two").diagrams[0]
     assert "1 line(s) (1 heavy), 1 oval(s)" in msg and len(d.lines) == 1 and d.lines[0].heavy
-    a, b = sorted([d.lines[0].a, d.lines[0].b])
-    assert abs(a[0] - 160) <= 3 and abs(b[0] - 205) <= 3 and abs(a[1] - 300) <= 3
-    assert all(abs(u - v) <= 3 for u, v in zip(d.ovals[0].bbox, [153, 330, 203, 400]))
-    assert (value2["layers"][0][..., 3] > 0).any() and not draft2.changed  # the saved drawing is shown again
-    assert [c[0] for c in items["choices"]] == ["🟢 O1 · oval", "🔴 L1 · heavy line"]  # listed beside the pad
+    assert (d.lines[0].a, d.lines[0].b) == ([160, 300], [205, 302]) and d.ovals[0].bbox == [153, 330, 203, 400]
+    assert len(json.loads(value2)["elements"]) == 2 and not draft2.changed  # the saved drawing is shown again
     assert act.on_save_drawing("two", None, value, drafts, {})[0] == {} and "Choose a marked diagram" in act.gr.warned
     act.on_save("two", "D1", "", "man", {})
     assert TestCaseStore(tmp_path / "cases").load("two").diagrams[0].text == "man"
     page, marked, msg, draft3, pad_value, *_ = act.on_unmark("two", "D1", {})
-    assert draft3 is None and pad_value is None and "Unmarked" in msg
+    assert draft3 is None and pad_value == "" and "Unmarked" in msg
 
 
 def test_diagram_view_adds_a_diagram_to_a_case(tmp_path):
@@ -348,11 +342,11 @@ def test_diagram_view_adds_a_diagram_to_a_case(tmp_path):
     shown = Shown(res.context.image, res.graph, EXAMPLE)
     gr = _FakeGr()
     form = DiagramToCase(gr, str(cfg))
-    names, label, words, egif, filled, draft, drawing, items, kind, info, drafts, msg = form.on_pick(shown, None, None, None, "", "", "", "", 1)
+    names, label, words, egif, filled, draft, drawing, info, drafts, msg = form.on_pick(shown, None, None, None, "", "", "", "", 1)
     d = res.graph.diagrams[1]  # the one with an oval
     assert label == d["id"] and label in msg and draft.view().k > 1
-    assert (drawing["layers"][0][..., 3] > 0).any()  # the app's lines and ovals are drawn on the pad
-    assert len(draft.ovals()) == len(d.get("shape_ids", [])) and any("the app's S" in c[0] for c in items["choices"])
+    sources = [e["source"] for e in json.loads(drawing)["elements"]]  # the app's lines and ovals are on the pad
+    assert len(draft.ovals()) == len(d.get("shape_ids", [])) and any(s.startswith("S") for s in sources)
     rot = res.graph.image.rotation
     assert rot in (90, 270) and draft.rotation == rot  # the page is on its side: the pad shows the diagram upright
     v = draft.view()

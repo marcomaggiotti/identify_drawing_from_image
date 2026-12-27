@@ -1,0 +1,17 @@
+{
+  "name": "element-pad",
+  "private": true,
+  "description": "The test-case editor's drawing pad (React), bundled into drawing_identifier/resources/element_pad.js",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "type": "module"
+}

@@ -1,49 +1,41 @@
-"""The expected elements of one diagram, edited one at a time: the list beside the drawing pad.
+"""The expected elements of one diagram, as the drawing pad edits them.
 
 A :class:`Draft` is one diagram being edited in a test case editor (the Analyse tab's *Add this
 diagram to a test case* and the Test cases tab): where the diagram is in its image file, how it
 is turned to show upright, and its expected elements (an oval, that is a cut; a heavy line, that
-is a line of identity; or a thin line), in the image file's pixels. The person changes them in two
-ways that always agree:
+is a line of identity; or a thin line), in the image file's pixels.
 
-* **by hand on the drawing pad** (:mod:`drawing_identifier.testcases.strokes`): what is erased is
-  removed, what is drawn is added. :meth:`Draft.absorb` reads the pad before any other change, so
-  no stroke is lost when the pad is drawn again (and it never reads a pad the draft was not drawn
-  on: :meth:`Draft.version`);
-* **in the element list beside the pad**: pick an element (it glows yellow on the pad), then change
-  its kind, move it, make it bigger or smaller, or delete it; or add a new one.
+The person changes them on the drawing pad (:mod:`drawing_identifier.ui_element_pad`, a React
+component): pick an element to see and type its values, drag it, resize it, draw new ones by hand,
+delete them. The pad works on its own and keeps the elements as the person left them in its value;
+:meth:`Draft.absorb` takes them from there before any other change, and never from a pad showing
+another diagram or an earlier state of this one (:meth:`Draft.version`). :meth:`Draft.pad_state` is
+what the pad is given.
 
-Moves follow the screen: → moves an element right on the pad, however the page is turned. Every
-change returns a new draft (the one given is never changed), so a Gradio ``State`` can hold it.
-:class:`Drafts` keeps the drafts of the diagrams the person moved away from, so each diagram keeps
-its changes until they are saved. Nothing is saved here: the editors save :meth:`Draft.expected`
-into the test case.
+Every change returns a new draft (the one given is never changed), so a Gradio ``State`` can hold
+it. :class:`Drafts` keeps the drafts of the diagrams the person moved away from, so each diagram
+keeps its changes until they are saved. Nothing is saved here: the editors save
+:meth:`Draft.expected` into the test case.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+from dataclasses import replace
 from functools import lru_cache
-from typing import Iterable, Literal
+from typing import Any, Iterable, Literal
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
+from .legend import describe
 from .model import ExpectedLine, ExpectedOval, box_iou
-from .pad_version import drawn_on
-from .strokes import describe, editor_value, read_edits
 from .view import View, quarter_turn
 
 
 Kind = Literal["oval", "heavy", "thin", "line"]  # "line": a line whose weight was not given (typed on the command line)
-KIND_NAMES = {"oval": "oval", "heavy": "heavy line", "thin": "thin line", "line": "line (either weight)"}
-KIND_CHOICES = [(KIND_NAMES[k], k) for k in ("oval", "heavy", "thin")]  # what the list offers: (shown, value)
-DOTS = {"oval": "🟢", "heavy": "🔴", "thin": "🔵", "line": "🔵"}  # each kind's brush colour
-MOVE_SHARE = 0.03  # one press of an arrow moves the picked element by this share of the diagram's longer side
-GROW = 1.15  # one press of Bigger multiplies the picked element's size by this (Smaller divides)
-NEW_SHARE = 0.4  # a new element spans this share of the diagram
-MIN_SIZE = 4.0  # an element is never made smaller than this (file pixels)
 SAME_DIAGRAM = 0.5  # two readings' boxes that overlap by this (IoU) are the same diagram of the page
 SAME_ELEMENT = 1.0  # two readings' elements whose ends are this close (file pixels) are the same element
 
@@ -122,8 +114,8 @@ class Draft(BaseModel):
     loaded or last saved. ``fields`` keeps the form's other fields (label, words, EGIF) with the
     drawing, and ``typed`` names those the person changed since then.
 
-    The draft always matches the pad as the editor last drew it; strokes drawn since are read by
-    the next change (:meth:`absorb`), which then draws the pad again from the draft.
+    The draft is what the pad was last given; what the person did on the pad since is taken by the
+    next change (:meth:`absorb`), which then gives the pad the new draft.
     """
 
     key: str
@@ -183,43 +175,9 @@ class Draft(BaseModel):
         """What the test case will expect of the diagram: its lines and its ovals."""
         return self.lines(), self.ovals()
 
-    def names(self) -> list[str]:
-        """Each element's name, as the pad and the case's page write it: O1, O2… for the ovals and
-        L1, L2… for the lines, each kind counted in the elements' order."""
-        count = {True: 0, False: 0}
-        out = []
-        for e in self.elements:
-            count[e.is_oval] += 1
-            out.append(f"{'O' if e.is_oval else 'L'}{count[e.is_oval]}")
-        return out
-
-    def choices(self) -> list[tuple[str, str]]:
-        """The element list: one entry per element, ovals first, as ``(what is shown, its uid)``.
-        An entry says the element's colour, name and kind, and what the app called it."""
-        names = self.names()
-        order = sorted(range(len(self.elements)), key=lambda i: (not self.elements[i].is_oval, i))
-        out = []
-        for i in order:
-            e = self.elements[i]
-            text = f"{DOTS[e.kind]} {names[i]} · {KIND_NAMES[e.kind]}" + (f" · the app's {e.source}" if e.source else "")
-            out.append((text, str(e.uid)))
-        return out
-
-    def picked_value(self) -> str | None:
-        """The list's value for the picked element (its uid), or ``None``."""
-        e = self.picked()
-        return str(e.uid) if e is not None else None
-
     def picked(self) -> Element | None:
-        """The element picked in the list, if any."""
-        i = self._picked_index()
-        return self.elements[i] if i is not None else None
-
-    def _picked_index(self) -> int | None:
-        """Where the picked element is in the list of elements."""
-        if self.selected is None:
-            return None
-        return next((i for i, e in enumerate(self.elements) if e.uid == self.selected), None)
+        """The element picked on the pad, if any."""
+        return next((e for e in self.elements if e.uid == self.selected), None)
 
     def summary(self) -> str:
         """One line on the draft: which diagram, what it holds, how it is turned, whether it changed."""
@@ -230,117 +188,50 @@ class Draft(BaseModel):
             parts.append("✏️ changed, not saved yet")
         return " · ".join(parts)
 
-    def pad(self) -> dict:
-        """The drawing pad's value: the diagram upright, its elements drawn and named, the picked
-        one glowing yellow."""
-        value, _ = editor_value(
-            page_image(self.image), self.bbox, self.lines(), self.ovals(), self.rotation, self._picked_ref(), self.version(),
-        )
-        return value
+    def pad_view(self) -> View:
+        """The view the pad shows: :meth:`view`, the picture on its own (not placed on a larger canvas)."""
+        return replace(self.view(), left=0, top=0)
 
-    def _picked_ref(self) -> tuple[str, int] | None:
-        """The picked element as the pad counts it: ``("oval", i)`` or ``("line", i)``, from 0 among its kind."""
-        at = self._picked_index()
-        if at is None:
-            return None
-        e = self.elements[at]
-        return ("oval" if e.is_oval else "line", sum(1 for x in self.elements[:at] if x.is_oval == e.is_oval))
+    def picture(self) -> np.ndarray:
+        """The pad's picture: the diagram enlarged and turned upright, nothing drawn on it (BGR)."""
+        return self.pad_view().picture(page_image(self.image))
+
+    def pad_state(self) -> dict[str, Any]:
+        """What the pad is given (with the picture's URL, added by the page): the view that maps the
+        image file onto the picture, the part of the file shown (elements stay inside it), the
+        diagram's box, the elements in the file's pixels, the picked one, and the version that
+        :meth:`absorb` checks."""
+        v = self.pad_view()
+        return {
+            "version": self.version(), "title": self.title or self.key, "rotation": self.rotation,
+            "view": {"x": v.x, "y": v.y, "w": v.w, "h": v.h, "k": v.k, "rot": v.rot, "size": list(v.size)},
+            "bounds": list(v.box), "bbox": list(self.bbox),
+            "elements": [e.model_dump() for e in self.elements], "selected": self.selected, "next_uid": self.next_uid,
+        }
 
     # ------------------------------------------------------------ changes (each returns a new draft)
-    def absorb(self, value: dict | None) -> "Draft":
-        """This draft with what was drawn or erased on the pad since it was drawn: the elements
-        mostly erased are removed, the new strokes added at the end of the list (ovals, then lines,
-        with the next uids). The elements left alone keep their exact place, their uid and what the
-        app called them. The same pad read twice gives the same draft (and the same uids). A pad this
-        draft was not drawn on changes nothing (see :mod:`~drawing_identifier.testcases.pad_version`)."""
-        if not drawn_on(value, self.version()):
-            return self
-        keep_lines, keep_ovals, new_lines, new_ovals = read_edits(value, self.view(), self.lines(), self.ovals())
-        kept = self._still_there(keep_lines, keep_ovals)
-        if len(kept) == len(self.elements) and not new_lines and not new_ovals:
-            return self
-        new = self._numbered([oval_element(o) for o in new_ovals] + [line_element(ln) for ln in new_lines])
-        elements = [*kept, *new]
-        selected = self.selected if any(e.uid == self.selected for e in elements) else None
-        return self.model_copy(update={"elements": elements, "selected": selected, "changed": True, "next_uid": self.next_uid + len(new)})
+    def absorb(self, value: str | dict | None) -> "Draft":
+        """This draft with the elements as the pad holds them (``value``: the pad's value, JSON).
 
-    def select(self, item: str | int | None) -> "Draft":
-        """This draft with the element ``item`` picked (its uid, as the list gives it); none when
-        ``item`` is empty or no element has it."""
+        A pad showing another diagram, or an earlier state of this one, changes nothing: its version
+        is not this draft's (the browser may send the pad a moment behind). Nor does a value that
+        cannot be read. The same pad read twice gives the same draft."""
+        pad = _pad_value(value)
+        if pad is None or pad.get("version") != self.version():
+            return self
         try:
-            uid = int(item) if item is not None and str(item) != "" else None
-        except ValueError:
-            uid = None
-        return self.model_copy(update={"selected": uid if any(e.uid == uid for e in self.elements) else None})
-
-    def retype(self, kind: str) -> "Draft":
-        """This draft with the picked element of another kind. Heavy and thin lines only change
-        weight; an oval becomes the line along its longer side, a line the oval round it (and the
-        app's name for it no longer applies)."""
-        e = self.picked()
-        if e is None or kind == e.kind or kind not in KIND_NAMES:
+            elements = [_in_order(Element.model_validate(e)) for e in pad.get("elements") or []]
+        except (ValidationError, TypeError, ValueError):
             return self
-        if e.is_oval == (kind == "oval"):
-            return self._replace(e.model_copy(update={"kind": kind}))
-        return self._replace(_reshaped(e, kind))
-
-    def move(self, sx: int, sy: int) -> "Draft":
-        """This draft with the picked element moved one step in a direction of the screen
-        (``(1, 0)`` is right on the pad, however the page is turned); it stays on the pad."""
-        e = self.picked()
-        if e is None:
+        if len({e.uid for e in elements}) != len(elements):
             return self
-        step = max(1.0, MOVE_SHARE * self._side())
-        dx, dy = (v * step for v in self.view().file_direction(sx, sy))
-        dx, dy = self._kept_on_pad(e, dx, dy)
-        return self._replace(e.model_copy(update={"a": [e.a[0] + dx, e.a[1] + dy], "b": [e.b[0] + dx, e.b[1] + dy]}))
-
-    def resize(self, factor: float) -> "Draft":
-        """This draft with the picked element ``factor`` times as big, round its centre: a line
-        longer or shorter, an oval wider and taller (never under :data:`MIN_SIZE`, never off the pad)."""
-        e = self.picked()
-        if e is None:
+        uids = {e.uid for e in elements}
+        selected = pad.get("selected") if pad.get("selected") in uids else None
+        if elements == self.elements and selected == self.selected:
             return self
-        cx, cy = e.centre()
-        half = [(e.b[0] - e.a[0]) / 2 * factor, (e.b[1] - e.a[1]) / 2 * factor]
-        size = max(abs(half[0]), abs(half[1])) * 2
-        if size < MIN_SIZE:  # too small: grow it back to the least size, keeping its shape
-            half = [h * MIN_SIZE / max(size, 1e-6) for h in half]
-        x0, y0, x1, y1 = self.view().box
-        a = [min(max(cx - half[0], x0), x1), min(max(cy - half[1], y0), y1)]
-        b = [min(max(cx + half[0], x0), x1), min(max(cy + half[1], y0), y1)]
-        return self._replace(e.model_copy(update={"a": a, "b": b}))
-
-    def delete(self) -> "Draft":
-        """This draft without the picked element (nothing is picked afterwards)."""
-        if self.picked() is None:
-            return self
-        elements = [e for e in self.elements if e.uid != self.selected]
-        return self.model_copy(update={"elements": elements, "selected": None, "changed": True})
-
-    def emptied(self) -> "Draft":
-        """This draft without any element."""
-        return self.model_copy(update={"elements": [], "selected": None, "changed": self.changed or bool(self.elements)})
-
-    def add(self, kind: str) -> "Draft":
-        """This draft with a new element of ``kind`` in the middle of the diagram, picked so the
-        arrows and Bigger/Smaller can place it: an oval over the middle of the diagram, or a line
-        across the screen."""
-        if kind not in KIND_NAMES:
-            return self
-        x0, y0, x1, y1 = self.bbox
-        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-        if kind == "oval":
-            hw, hh = max(MIN_SIZE, NEW_SHARE * (x1 - x0)) / 2, max(MIN_SIZE, NEW_SHARE * (y1 - y0)) / 2
-            e = Element(kind="oval", a=[cx - hw, cy - hh], b=[cx + hw, cy + hh])
-        else:
-            ux, uy = self.view().file_direction(1, 0)  # across the screen, left to right
-            half = max(MIN_SIZE, NEW_SHARE * (abs(ux) * (x1 - x0) + abs(uy) * (y1 - y0))) / 2
-            e = Element(kind=kind, a=[cx - ux * half, cy - uy * half], b=[cx + ux * half, cy + uy * half])
-        e = self._numbered([e])[0]
-        return self.model_copy(update={
-            "elements": [*self.elements, e], "selected": e.uid, "changed": True, "next_uid": self.next_uid + 1,
-        })
+        next_uid = max(self.next_uid, int(pad.get("next_uid") or 0), 1 + max(uids, default=0))
+        changed = self.changed or elements != self.elements
+        return self.model_copy(update={"elements": elements, "selected": selected, "next_uid": next_uid, "changed": changed})
 
     def turn(self, by: int) -> "Draft":
         """This draft shown turned ``by`` more degrees clockwise. Only the picture turns: the
@@ -377,48 +268,22 @@ class Draft(BaseModel):
         })
 
     # ------------------------------------------------------------ helpers
-    def _still_there(self, keep_lines: list[bool], keep_ovals: list[bool]) -> list[Element]:
-        """The elements still on the pad, in their order: ``keep_lines`` says which of the lines
-        (L1, L2…) are, ``keep_ovals`` which of the ovals (O1, O2…)."""
-        keep = {False: iter(keep_lines), True: iter(keep_ovals)}
-        return [e for e in self.elements if next(keep[e.is_oval], False)]
-
-    def _numbered(self, elements: list[Element]) -> list[Element]:
-        """New elements given the next uids, in their order."""
-        return [e.model_copy(update={"uid": self.next_uid + i}) for i, e in enumerate(elements)]
-
-    def _replace(self, e: Element) -> "Draft":
-        """This draft with the picked element replaced by ``e``, which keeps its uid (an oval's
-        corners put in order)."""
-        if e.is_oval:
-            x0, y0, x1, y1 = e.extent()
-            e = e.model_copy(update={"a": [x0, y0], "b": [x1, y1]})
-        e = e.model_copy(update={"uid": self.selected})
-        elements = [e if x.uid == self.selected else x for x in self.elements]
-        return self.model_copy(update={"elements": elements, "changed": True})
-
-    def _side(self) -> float:
-        """The diagram's longer side (file pixels)."""
-        return max(1.0, self.bbox[2] - self.bbox[0], self.bbox[3] - self.bbox[1])
-
-    def _kept_on_pad(self, e: Element, dx: float, dy: float) -> tuple[float, float]:
-        """A move cut short where it would take the element off the pad."""
-        x0, y0, x1, y1 = self.view().box
-        ex0, ey0, ex1, ey1 = e.extent()
-        return min(max(dx, x0 - ex0), max(0.0, x1 - ex1)), min(max(dy, y0 - ey0), max(0.0, y1 - ey1))
+def _pad_value(value: str | dict | None) -> dict | None:
+    """The pad's value as a dict (it comes as JSON text), or None when there is none or it cannot be read."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else None
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
 
 
-def _reshaped(e: Element, kind: str) -> Element:
-    """An oval made a line (along the longer side of its box, through its centre), or a line made
-    an oval (the box round its ends, at least 30 % as thick as it is long)."""
-    cx, cy = e.centre()
+def _in_order(e: Element) -> Element:
+    """An oval with its corners in order (``a`` upper left, ``b`` lower right); a line as it is."""
+    if not e.is_oval:
+        return e
     x0, y0, x1, y1 = e.extent()
-    if e.is_oval:
-        a, b = ([x0, cy], [x1, cy]) if x1 - x0 >= y1 - y0 else ([cx, y0], [cx, y1])
-        return Element(kind=kind, a=a, b=b)
-    thick = 0.3 * float(np.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1])) / 2
-    hw, hh = max((x1 - x0) / 2, thick, MIN_SIZE / 2), max((y1 - y0) / 2, thick, MIN_SIZE / 2)
-    return Element(kind="oval", a=[cx - hw, cy - hh], b=[cx + hw, cy + hh])
+    return e.model_copy(update={"a": [x0, y0], "b": [x1, y1]})
 
 
 class Drafts(BaseModel):

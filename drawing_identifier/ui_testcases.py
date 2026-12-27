@@ -3,9 +3,9 @@
 The person picks or creates a case, clicks two opposite corners round each diagram on the page and
 marks it (optionally with its expected EGIF and words). Picking a marked diagram in the list shows
 it, enlarged and upright, in the element editor (:mod:`drawing_identifier.ui_element_editor`): its
-expected lines and ovals are drawn on a pad, listed beside it, and corrected in the list (kind,
-move, size, delete, add) or **by hand** on the pad (red: a heavy line, blue: a thin line, green: an
-oval or any closed shape; :mod:`drawing_identifier.testcases.strokes` reads the strokes), then saved.
+expected lines and ovals are drawn on the pad (:mod:`drawing_identifier.ui_element_pad`), listed
+beside it, and corrected there: click one to see and type its values, drag it, resize it, draw new ones
+by hand (red: a heavy line, blue: a thin line, green: an oval or any closed shape), delete; then saved.
 Each diagram keeps its changes until they are saved or undone, even while another one is open.
 ⟲ / ⟳ turn a page scanned on its side; the turn is saved with the case and the page is shown with
 it (clicks on it still land on the right pixels of the file). Nothing is typed as coordinates.
@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 
 from .config import load_config
-from .testcases.strokes import LEGEND, describe
+from .testcases.legend import LEGEND, describe
 from .testcases.editor import Draft, Drafts, as_drafts, elements_of, page_image
 from .testcases import CaseResult, ExpectedDiagram, TestCaseStore, draw_case, page_view, result_markdown, run_case, summary_markdown
 from .ui_components import Components
@@ -54,9 +54,9 @@ HELP = (
     "✅ found (overlap ≥ `found_iou`), 🟡 similar (right place, wrong size), 🟠 merged (cropped together with "
     "another diagram), ❌ missed, ➕ extra. Green boxes are yours, blue the app's, orange the app's extras.\n\n"
     "**Expected lines and ovals.** Pick a marked diagram in the list: it appears enlarged and upright in the "
-    "drawing pad under the page, with the list of its elements beside it. In the list, pick an element to change its "
-    "kind, move it, resize it or delete it, or add one; or draw by hand on the pad, roughly: "
-    + LEGEND + ". Draw each new line in one stroke; the eraser removes. Then **Save the drawing** (each diagram keeps "
+    "drawing pad under the page, with the list of its elements beside it. On the pad, "
+    "click an element (on the picture or in the list beside it) to see its values and type new ones, drag it to move it, drag its handles to resize it, choose a pen and draw new ones by hand, Delete removes it, Ctrl+Z undoes: "
+    + LEGEND + ". Then **Save the drawing** (each diagram keeps "
     "its changes until you save or undo them). ⟲ / ⟳ under the pad turn a page scanned on its side, for the whole case. "
     "An app line counts when both its ends are within `line_tolerance` of yours, an app shape counts as your oval "
     "when their boxes overlap by `oval_iou`. "
@@ -92,7 +92,7 @@ def _layout(gr, store: TestCaseStore) -> Components:
     with gr.Group():
         gr.Markdown("#### The expected result of the chosen diagram\n" + LEGEND)
         ui.editor = ElementEditor(gr, "testcases")
-        ui.editor.layout("The chosen diagram, enlarged and upright: correct its lines and ovals in the list or by hand", height=640)
+        ui.editor.layout("The chosen diagram, enlarged and upright: click a line or oval to see and change its values, drag it, or draw new ones", height=640)
         with gr.Row():
             ui.save_drawing = gr.Button("Save the drawing", variant="primary")
             ui.reset_drawing = gr.Button("Undo the changes (show what is saved)")
@@ -245,8 +245,8 @@ class _TestCaseActions:
                            rotation=case.rotation, title=label, case=name)
 
     def _kept(self, drafts: Drafts, draft: Draft | None, value) -> Drafts:
-        """The drafts with the diagram being edited kept while it has changes not saved (the strokes
-        on the pad read into it); without changes it is simply read again from the case next time."""
+        """The drafts with the diagram being edited kept while it has changes not saved (what the person
+        did on the pad taken into it); without changes it is simply read again from the case next time."""
         if draft is None:
             return drafts
         draft = draft.absorb(value)

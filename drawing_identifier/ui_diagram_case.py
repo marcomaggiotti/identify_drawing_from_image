@@ -4,10 +4,9 @@ Under the picked diagram an accordion, *Add this diagram to a test case*, holds 
 with what the app found in that diagram: its words, its EGIF, and the element editor
 (:mod:`drawing_identifier.ui_element_editor`). The editor shows the diagram enlarged and turned
 upright as the analysis turned the page (⟲ / ⟳ turn it further), the app's lines and ovals drawn
-over it, and beside it the list of those elements (``🟢 O1 · oval · the app's S1 ellipse``). The
-person corrects them by hand on the pad (eraser, then the red, blue or green brush) or in the list
-(pick an element, then change its kind, move it, resize it or delete it; or add one), corrects the
-words, picks a test case (or types a new name, which creates the case from this page) and presses
+over it, and beside it the list of those elements (``O1 · oval · the app's S1 ellipse``). The
+person corrects them on the pad: clicks one to see its values and types new ones, drags it, resizes it,
+draws new ones by hand with the red, blue or green pen, deletes them; corrects the words, picks a test case (or types a new name, which creates the case from this page) and presses
 **Add to the test case**. Nothing is typed as coordinates.
 
 Each diagram keeps its changes: picking another diagram in the gallery keeps the one being edited
@@ -35,7 +34,7 @@ import json
 from typing import Any
 
 from .config import load_config
-from .testcases.strokes import LEGEND, describe
+from .testcases.legend import LEGEND, describe
 from .testcases.editor import Draft, Drafts, Element, as_drafts, at_place, oval_element, page_image
 from .testcases import ExpectedDiagram, ExpectedOval, FoundDiagram, TestCase, TestCaseStore, found_diagrams, safe_name
 from .ui_diagram_view import DiagramSegments
@@ -43,8 +42,8 @@ from .ui_element_editor import ElementEditor
 
 HELP = (
     "The form starts with what the app found in this diagram, shown upright (⟲ / ⟳ under the pad turn it if it is not). "
-    "**Correct it to what is really drawn**: the test case expects exactly this. In the list beside the pad, pick an "
-    "element to change its kind, move it, resize it or delete it, or add one; or erase and draw by hand on the pad: "
+    "**Correct it to what is really drawn**: the test case expects exactly this. On the pad, "
+    "click an element (on the picture or in the list beside it) to see its values and type new ones, drag it to move it, drag its handles to resize it, choose a pen and draw new ones by hand, Delete removes it, Ctrl+Z undoes: "
     + LEGEND + ". Lines and shapes only: the texts among the segments (T1, T2…) are the expected words. Each diagram "
     "keeps your changes while you go from one to another in the gallery; **Add** saves the one shown. Roughly is enough: an app line counts when both its ends are close to yours, an app shape counts as your oval "
     "when their boxes overlap by half."
@@ -77,7 +76,7 @@ class DiagramToCase:
             v.case_words = gr.Textbox(label="Expected words (what is written in the diagram)", max_lines=3)
             v.case_egif = gr.Textbox(label="Expected EGIF (optional; leave empty not to check it)", max_lines=3)
             v.case_form = gr.Textbox(visible=False)  # what the three fields were filled with (_filled_with)
-            self.editor.layout("Expected lines and ovals: correct them in the list beside the pad, or by hand", height=520)
+            self.editor.layout("Expected lines and ovals: click one to see and change its values, drag it, or draw new ones", height=520)
             v.case_drafts = gr.State(None)  # the diagrams moved away from, with their changes
             v.case_add = gr.Button("Add to the test case", variant="primary")
             v.case_msg = gr.Markdown("")
@@ -96,7 +95,7 @@ class DiagramToCase:
         opened = [*v.pick(*view.OPEN), *self.outputs(v)]
         inputs = [v.shown, v.picked, *form]
         # a second thumbnail clicked before the first one is shown: the last click counts
-        v.diagrams_gal.select(self._gallery_handler(view), inputs, opened, **ed.in_turn(v.diagram_img, ed.items, trigger_mode="always_last"))
+        v.diagrams_gal.select(self._gallery_handler(view), inputs, opened, **ed.in_turn(v.diagram_img, ed.info, trigger_mode="always_last"))
         v.shown.change(self._reading_handler(view), inputs, opened, **ed.in_turn(show_progress="hidden"))
         v.case_add.click(self.on_add, [v.case_name, *form], self.outputs(v), **ed.in_turn())
 
@@ -148,8 +147,8 @@ class DiagramToCase:
         return int(new.key), self._form(new, kept, self._opened(new, kept, shown.running), on_screen)
 
     def on_pick(self, shown, drafts, draft, value, label, words, egif, filled, index: int) -> tuple:
-        """A diagram was picked in the gallery. The one being edited is kept with its changes (the
-        strokes on the pad and the form's fields included); the picked one opens as it was left,
+        """A diagram was picked in the gallery. The one being edited is kept with its changes (what
+        was done on the pad and the form's fields included); the picked one opens as it was left,
         or as the app read it, shown with the last turn chosen."""
         drafts = self._kept(as_drafts(drafts), draft, value, label, words, egif, filled)
         new = drafts.get(str(index)) or self.draft_of(shown, index, drafts.rotation)
@@ -206,7 +205,7 @@ class DiagramToCase:
         return drafts[index] if 0 <= index < len(drafts) else None
 
     def _kept(self, drafts: Drafts, draft: Draft | None, value, label, words, egif, filled) -> Drafts:
-        """The drafts with the one being edited kept: the strokes on the pad read into it, the
+        """The drafts with the one being edited kept: what was done on the pad taken into it, the
         form's fields with it (unless they come from an earlier form), and its turn used for the
         next diagrams."""
         if draft is None:

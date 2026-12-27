@@ -11,6 +11,8 @@ HTML, and the browser takes the pictures it already has from its cache.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import shutil
 import tempfile
 import threading
@@ -74,6 +76,22 @@ def pictures_of(run: str) -> PictureFiles:
             _, old = _RUNS.popitem(last=False)
             shutil.rmtree(old.folder, ignore_errors=True)
         return _RUNS[run]
+
+
+def picture_file(key: str, make) -> str:
+    """The URL of a picture known by ``key`` (any text saying what it shows): written the first time,
+    with ``make()`` (a BGR array), and only linked afterwards. For pictures shown again and again,
+    such as a diagram on the drawing pad."""
+    path = ROOT / "pads" / (hashlib.sha256(key.encode()).hexdigest()[:24] + ".jpg")
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(path.stem + f".{threading.get_ident()}.part.jpg")
+        cv2.imwrite(str(part), make(), [cv2.IMWRITE_JPEG_QUALITY, QUALITY])
+        try:
+            os.replace(part, path)  # a browser never gets a file half written
+        except OSError:  # Windows: the same picture, written meanwhile, is being sent; it is the right one
+            part.unlink(missing_ok=True)
+    return _url(path)
 
 
 def serve_pictures(gr) -> None:
