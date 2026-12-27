@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import uuid4
 
 # the steps, in the default workflow's order (each once), then the verifier
 STEPS = tuple(dict.fromkeys(
@@ -56,6 +57,7 @@ class StepSession:
     settings_key: str
     finished: bool = False
     order: list[str] = field(default_factory=list)  # the steps run, in the order clicked
+    id: str = field(default_factory=lambda: uuid4().hex)  # tells this analysis from the others, as LiveRun.id does
 
 
 def build_stepwise(gr) -> Any:
@@ -247,7 +249,9 @@ def _after(gr, session: StepSession, note: str = "") -> tuple:
     title = "The page after every step (step by step)"
     try:
         res = _result(session)
-        views = list(_views_of(gr, res, _analysis_markdown(res), bool(session.orchestrator.config.diagrams.enabled), session.image))
+        views = list(_views_of(
+            gr, res, _analysis_markdown(res), bool(session.orchestrator.config.diagrams.enabled), session.image, session.id,
+        ))
         views[_ResultViews.OUTPUTS.index("steps")] = steps_html(session.context.snapshots or [], title, note=note or None)
     except Exception:  # an early state some view cannot show yet: the notebook is enough
         views = [gr.skip()] * len(_ResultViews.OUTPUTS)

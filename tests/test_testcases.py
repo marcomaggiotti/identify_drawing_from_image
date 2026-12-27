@@ -313,9 +313,7 @@ def test_tab_draws_the_expected_lines_and_ovals_by_hand(tmp_path):
     assert label == "D1" and view.k > 1 and view.x < 150 and view.y < 255  # enlarged, with room round it
     assert items["choices"] == [] and "0 line(s), 0 oval(s)" in info
 
-    def at(x, y):  # where a point of the file is on the pad
-        return (int(round((x - view.x) * view.k)), int(round((y - view.y) * view.k)))
-
+    at = view.pixel  # where a point of the file is on the pad
     layer = value["layers"][0]
     cv2.line(layer, at(160, 300), at(205, 302), (*HEAVY, 255), 8)
     cv2.ellipse(layer, at(178, 365), (int(25 * view.k), int(35 * view.k)), 0, 0, 360, (*OVAL, 255), 5)
@@ -350,7 +348,7 @@ def test_diagram_view_adds_a_diagram_to_a_case(tmp_path):
     shown = Shown(res.context.image, res.graph, EXAMPLE)
     gr = _FakeGr()
     form = DiagramToCase(gr, str(cfg))
-    names, label, words, egif, draft, drawing, items, kind, info, drafts, msg = form.on_pick(shown, None, None, None, "", "", "", 1)
+    names, label, words, egif, filled, draft, drawing, items, kind, info, drafts, msg = form.on_pick(shown, None, None, None, "", "", "", "", 1)
     d = res.graph.diagrams[1]  # the one with an oval
     assert label == d["id"] and label in msg and draft.view().k > 1
     assert (drawing["layers"][0][..., 3] > 0).any()  # the app's lines and ovals are drawn on the pad
@@ -358,21 +356,21 @@ def test_diagram_view_adds_a_diagram_to_a_case(tmp_path):
     rot = res.graph.image.rotation
     assert rot in (90, 270) and draft.rotation == rot  # the page is on its side: the pad shows the diagram upright
     v = draft.view()
-    assert drawing["background"].shape[:2] == (round(v.w * v.k), round(v.h * v.k))  # turned: width and height swapped
-    out = form.on_add("my page", drafts, draft, drawing, label, "man disgraced", "")
+    assert v.shown_size == v.size[::-1]  # turned: width and height swapped
+    out = form.on_add("my page", drafts, draft, drawing, label, "man disgraced", "", filled)
     cases, msg = out[0], out[-1]
     assert cases["value"] == "my-page" and "Created the test case **my-page**" in msg
     case = TestCaseStore(tmp_path / "cases").load("my-page")
     assert case.diagrams[0].label == d["id"] and case.diagrams[0].text == "man disgraced" and len(case.diagrams[0].lines) == len(draft.lines())
     assert len(case.diagrams[0].ovals) == len(d.get("shape_ids", [])) and case.rotation == rot  # the case shows the page upright too
-    msg = form.on_add("my-page", out[-2], out[4], None, "", "man", "")[-1]  # the same diagram again: replaced
+    msg = form.on_add("my-page", out[-2], out[5], None, "", "man", "", out[4])[-1]  # the same diagram again: replaced
     assert "Added to **my-page**" in msg and len(TestCaseStore(tmp_path / "cases").load("my-page").diagrams) == 1
     other = tmp_path / "other.png"
     cv2.imwrite(str(other), cv2.imread(EXAMPLE)[:300])
     TestCaseStore(tmp_path / "cases").create("other", other)
-    form.on_add("other", drafts, draft, None, "", "", "")
+    form.on_add("other", drafts, draft, None, "", "", "", filled)
     assert "another page" in gr.warned
-    form.on_add("x", None, None, None, "", "", "")
+    form.on_add("x", None, None, None, "", "", "", "")
     assert "pick a diagram" in gr.warned
 
 

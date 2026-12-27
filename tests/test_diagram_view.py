@@ -126,7 +126,11 @@ class _FakeGr:
 def test_handlers_go_to_the_detection_and_back(analysed):
     res, g, d = analysed
     ui = DiagramSegments(_FakeGr)
-    img, seg, check, md, back, all_btn, shown, picked = ui.after_analysis(res.context.image, g)
+    md, back, all_btn, shown, picked = ui.after_analysis(res.context.image, g)
+    assert md == "" and picked is None and not back["update"]["visible"] and not all_btn["update"]["visible"]
+    assert shown.graph == g and shown.graph is not g  # a copy: the next step of the analysis changes the graph
+    gallery, img, seg, check, picked, overlay, md, back, all_btn = ui.open(shown, 0)
+    assert gallery["update"]["selected_index"] == 0  # its thumbnail is marked
     assert picked == {"diagram": 0, "segment": None} and img.shape[2] == 3 and md == ""
     assert "No VLM check" in check  # analysed without a VLM: the panel says how to get one
     assert [ref for _, ref in seg["update"]["choices"]] == segment_ids(d)
@@ -154,7 +158,25 @@ def test_handlers_go_to_the_detection_and_back(analysed):
 
 def test_handlers_without_an_analysis():
     ui = DiagramSegments(_FakeGr)
-    img, seg, check, md, back, all_btn, shown, picked = ui.after_analysis(None, None)
-    assert img is None and shown is None and picked is None
+    md, back, all_btn, shown, picked = ui.after_analysis(None, None)
+    assert shown is None and picked is None
     assert ui.on_click(None, None, 5, 5)[-1] is None
-    assert ui.on_gallery(None, None, 0)[3] is None
+    gallery, img, seg, check, picked, *_ = ui.open(None, 0)
+    assert img is None and seg["update"]["choices"] == [] and picked is None
+
+
+def test_opening_a_diagram_leaves_the_detection_pointed_out_before(analysed):
+    """The Detections tab shows every detection again once another diagram is opened; and a page read
+    again with fewer diagrams shows none in place of one that is gone."""
+    res, g, d = analysed
+    ui = DiagramSegments(_FakeGr)
+    shown = ui.after_analysis(res.context.image, g)[3]
+    ref = segment_ids(d)[0]
+    picked = ui.on_segment(shown, {"diagram": 0, "segment": None}, ref)[-1]
+    overlay = ui.open(shown, 0, picked)[ui.OPEN.index("overlay")]
+    assert (overlay == page_view(shown.image, shown.graph)).all()
+    assert ui.open(shown, 0, {"diagram": 0, "segment": None})[ui.OPEN.index("overlay")] == {"update": {}}  # nothing was pointed out
+    gone = len(g.diagrams)
+    assert ui.open(shown, gone)[ui.OPEN.index("picked")] is None
+    assert ui.on_segment(shown, {"diagram": gone, "segment": None}, ref)[-1] == {"diagram": gone, "segment": None}
+    assert ui.on_all(shown, {"diagram": gone, "segment": ref})[-1] == {"diagram": gone, "segment": None}

@@ -7,8 +7,9 @@ import cv2
 import numpy as np
 import pytest
 
-from drawing_identifier.testcases.strokes import HEAVY, OVAL, editor_value, paint_line, read_edits, read_strokes
+from drawing_identifier.testcases.strokes import HEAVY, OVAL, editor_value, paint_line, paint_oval, read_edits, read_strokes
 from drawing_identifier.testcases.editor import Draft, Drafts, Element
+from drawing_identifier.testcases.view import PAD_FRAME, PAD_SIZE
 from drawing_identifier.testcases import (
     ExpectedLine, ExpectedOval, TestCaseStore, View, page_view, quarter_turn,
 )
@@ -70,11 +71,52 @@ def test_the_pad_reads_back_through_the_turn(page, rot):
     oval = ExpectedOval(bbox=[330, 190, 480, 280])
     line = ExpectedLine(a=[220, 230], b=[320, 232], heavy=True)
     value, view = editor_value(img, BOX, [line], [oval], rotation=rot)
-    assert value["background"].shape[:2] == (round(view.w * view.k), round(view.h * view.k))  # upright: sides swapped
+    assert view.shown_size == view.size[::-1]  # upright: sides swapped
+    assert (value["background"][view.area] == view.picture(img)[:, :, ::-1]).mean() > 0.95  # but for the names on it
     lines, ovals = read_strokes(value, view)
     tol = 12 / view.k + 2
     assert len(lines) == 1 and lines[0].heavy and _near(sorted([lines[0].a, lines[0].b])[0], line.a, tol)
     assert len(ovals) == 1 and _near(ovals[0].bbox, oval.bbox, tol)
+
+
+@pytest.mark.parametrize("rot", [0, 90])
+@pytest.mark.parametrize("box", [[200, 150, 500, 300], [300, 100, 340, 500], [10, 10, 40, 30], [0, 0, 800, 600]])
+def test_every_diagram_has_a_pad_of_the_same_size(page, box, rot):
+    """Gradio's editor puts the strokes in the middle of the picture it showed before. Were the next
+    diagram's picture larger or smaller, its strokes would land beside it, and be read back there."""
+    x0, y0, x1, y1 = box
+    d = Draft.start("0", page[0], box, [Element(kind="heavy", a=[x0 + 4, y0 + 4], b=[x1 - 4, y1 - 4])], rotation=rot)
+    value, view = d.pad(), d.view()
+    assert value["background"].shape[1::-1] == PAD_SIZE and value["layers"][0].shape[1::-1] == PAD_SIZE
+    w, h = view.shown_size
+    assert min(view.left, view.top) >= PAD_FRAME and abs(PAD_SIZE[0] - w - 2 * view.left) <= 1 and abs(PAD_SIZE[1] - h - 2 * view.top) <= 1
+    assert w >= PAD_SIZE[0] - 2 * PAD_FRAME - 1 or h >= PAD_SIZE[1] - 2 * PAD_FRAME - 1 or view.k == 6  # as large as it fits
+    line = read_strokes(value, view)[0][0]
+    ends = sorted([line.a, line.b])
+    assert _near(ends[0], [x0 + 4, y0 + 4], 8 / view.k + 1) and _near(ends[1], [x1 - 4, y1 - 4], 8 / view.k + 1)
+    assert d.absorb(value) is d  # nothing drawn: nothing changes
+
+
+def test_elements_hidden_under_others_are_not_taken_for_erased(page):
+    """In a crowded diagram the elements cover each other: a pad nobody touched reads as it is."""
+    rng = np.random.default_rng(5)
+    under = Element(kind="thin", a=[240, 200], b=[460, 200])
+    over = [Element(kind="oval", a=[230 + 7 * i, 196], b=[250 + 7 * i, 204]) for i in range(31)]  # little ovals all along it
+    crowd = [
+        Element(kind=("oval", "heavy", "thin")[i % 3], a=[float(x), float(y)], b=[float(x + w), float(y + h)])
+        for i, (x, y, w, h) in enumerate(zip(rng.integers(200, 460, 40), rng.integers(150, 270, 40), rng.integers(4, 40, 40), rng.integers(4, 30, 40)))
+    ]
+    d = _draft(page[0], elements=[under, *over, *crowd])
+    assert d.absorb(d.pad()) is d
+    value = d.pad()
+    value["layers"][0][d.view().area] = 0  # and one wiped clean has none left
+    assert d.absorb(value).elements == []
+
+    d = _draft(page[0], elements=[under, Element(kind="oval", a=[300, 180], b=[340, 220])])
+    value, gone = d.pad(), np.zeros(PAD_SIZE[::-1], np.uint8)
+    paint_oval(gone, d.view(), d.ovals()[0], 255, 14)
+    value["layers"][0][gone > 0] = 0  # an oval erased, with the bits of the line it crossed: the line stays
+    assert [e.kind for e in d.absorb(value).elements] == ["thin"]
 
 
 def test_edits_keep_touching_lines_apart_and_see_erased_and_new_strokes(page):
@@ -93,6 +135,21 @@ def test_edits_keep_touching_lines_apart_and_see_erased_and_new_strokes(page):
     keep_lines, keep_ovals, new_lines, new_ovals = read_edits(value, view, lines, ovals)
     assert keep_lines == [True, False] and keep_ovals == [True] and len(new_lines) == 1 and not new_ovals
     assert _near(sorted([new_lines[0].a, new_lines[0].b])[0], [230, 280], 4)
+
+
+def test_a_stroke_drawn_over_an_element_is_read_whole(page):
+    """A new line that runs along an oval's edge, or crosses it at a small angle, is one line; and an
+    element painted over in another colour becomes that kind."""
+    d = _draft(page[0], elements=[Element(kind="oval", a=[230, 180], b=[470, 280]), Element(kind="thin", a=[230, 160], b=[460, 164])])
+    value, v = d.pad(), d.view()
+    cv2.line(value["layers"][0], v.pixel(280, 272), v.pixel(420, 282), (*HEAVY, 255), 8)
+    seen = d.absorb(value)
+    assert [e.kind for e in seen.elements] == ["oval", "thin", "heavy"]
+    new = seen.lines()[1]
+    assert _near(new.a, [280, 272], 3) and _near(new.b, [420, 282], 3)
+    value = d.pad()
+    cv2.line(value["layers"][0], v.pixel(230, 160), v.pixel(460, 164), (*HEAVY, 255), 12)  # red over the blue line
+    assert [e.kind for e in d.absorb(value).elements] == ["oval", "heavy"]
 
 
 # ------------------------------------------------------------------ the element list
@@ -166,6 +223,73 @@ def test_absorb_reads_the_pad_once_and_the_same_way(page):
     assert len(after.lines()) == 1 and after.picked() is None  # the picked line was erased
 
 
+def test_a_pad_out_of_step_with_the_diagram_changes_nothing(page):
+    """Gradio's editor may send a pad it no longer shows, or one it has only half loaded. Read as the
+    diagram now open, it would remove its elements and add those of another."""
+    first = _draft(page[0])
+    second = Draft.start("1", page[0], [100, 350, 300, 500], [Element(kind="oval", a=[120, 370], b=[250, 480])], title="D2")
+    assert second.absorb(first.pad()) is second and first.absorb(second.pad()) is first  # another diagram's
+    for later in (first.select("1").move(1, 0), first.select("1").delete(), first.add("oval"), first.turn(90)):
+        assert later.absorb(first.pad()) is later  # its own, as it was before the change
+    value = first.pad()
+    for layers in ([], [np.zeros_like(value["layers"][0])]):  # the picture is there, the strokes are not yet
+        assert first.absorb({**value, "layers": layers}) is first
+    assert first.absorb(None) is first
+
+
+def test_what_the_person_changed_is_known_from_what_the_app_reads(page):
+    d = _draft(page[0]).with_fields({"label": "", "words": "", "egif": ""})
+    assert not d.edited and "changed" not in d.summary()
+    typed = d.with_fields({"label": "", "words": "man", "egif": ""})
+    assert typed.edited and typed.typed == ["words"] and not typed.changed and "changed" in typed.summary()
+    assert typed.with_fields({"label": "", "words": "man", "egif": "[]"}).typed == ["egif", "words"]
+    saved = typed.saved(label="D1")
+    assert not saved.edited and saved.fields == {"label": "D1", "words": "man", "egif": ""}
+    emptied = d.select("1").emptied()
+    assert emptied.elements == [] and emptied.picked() is None and emptied.edited
+    assert not emptied.saved().emptied().edited  # nothing was there to remove
+
+
+def test_a_page_read_again_keeps_what_the_person_changed(page):
+    """The app reads a page several times in one analysis, and may number its shapes anew."""
+    path = page[0]
+    fields = {"label": "D1", "words": "", "egif": "~[]"}
+    before = _draft(path).model_copy(update={"fields": fields})
+    now = Draft.start("2", path, [202, 149, 503, 301], [
+        Element(kind="oval", a=[330.4, 190], b=[480, 280.3], source="S7 ellipse"),
+        Element(kind="heavy", a=[220, 230], b=[320, 232], source="C4"),
+    ], title="D3", fields={"label": "D3", "words": "man wounded", "egif": "~[ (man) ]"})
+
+    same = before.read_again(now)  # nothing changed by the person: all as the app reads it now
+    assert same.elements == now.elements and same.fields == now.fields and (same.key, same.title) == ("2", "D3") and not same.edited
+
+    typed = before.with_fields({**fields, "words": "man"}).read_again(now)
+    assert typed.fields == {"label": "D3", "words": "man", "egif": "~[ (man) ]"} and typed.elements == now.elements and typed.edited
+
+    moved = before.select("2").move(0, 1).add("thin").read_again(now)  # elements changed: they stay, by the app's new names
+    assert [(e.kind, e.source) for e in moved.elements] == [("oval", "S7 ellipse"), ("heavy", ""), ("heavy", ""), ("thin", "")]
+    assert moved.fields == now.fields and (moved.key, moved.bbox) == ("2", now.bbox) and moved.edited
+
+    added = before.saved(words="man").model_copy(update={"case": "one"}).read_again(now)  # in a case already: as it was added
+    assert added.fields["words"] == "man" and len(added.elements) == 3 and not added.edited
+
+
+def test_drafts_follow_their_diagrams_when_the_page_is_read_again(page):
+    a = _draft(page[0]).select("1").delete()
+    b = Draft.start("1", page[0], [100, 350, 300, 500], [], title="D2")
+    c = Draft.start("2", page[0], [600, 400, 760, 560], [], title="D3").add("oval")
+    now = [  # D3 is no longer found, and the other two changed places
+        Draft.start("0", page[0], [98, 352, 300, 498], [], title="D1"),
+        Draft.start("1", page[0], BOX, [], title="D2"),
+    ]
+    drafts, lost = Drafts(run="r").put(a).put(b).put(c).turned(90).read_again(now)
+    assert lost == ["D3"] and sorted(drafts.items) == ["0", "1"] and (drafts.run, drafts.rotation) == ("r", 90)
+    assert drafts.get("1").title == "D2" and len(drafts.get("1").elements) == 2 and drafts.get("1").edited
+    assert drafts.unsaved() == ["D2"]
+    unchanged = Drafts().put(b).read_again([])
+    assert unchanged == (Drafts(), [])  # nothing was changed there: nothing is lost
+
+
 def test_drafts_keep_each_diagram_and_the_turn(page):
     a = _draft(page[0]).select("1").delete()
     b = Draft.start("1", page[0], BOX, [], title="D2")
@@ -196,10 +320,19 @@ def test_editor_handlers_read_the_pad_first(page):
     added = ed.on_add(d, out[1], "oval")
     assert len(added[0].ovals()) == 2 and added[2]["value"] == str(added[0].selected)
     value = out[1]
-    cv2.ellipse(value["layers"][0], (200, 200), (50, 30), 0, 0, 360, (*OVAL, 255), 5)
+    cv2.ellipse(value["layers"][0], d.view().pixel(260, 170), (50, 30), 0, 0, 360, (*OVAL, 255), 5)
     state, items, info = ed.on_drawn(d, value)
     assert state == {} and len(items["choices"]) == 4 and "changed" in info  # listed at once; the draft waits for the next change
-    assert ed.on_drawn(d, d.pad()) == ({}, {}, {})
+    state, items, info = ed.on_drawn(d, d.pad())  # the stroke undone on the pad: the list follows
+    assert state == {} and items["choices"] == d.choices() and "changed" not in info
+    other = Draft.start("1", page[0], [100, 350, 300, 500], [Element(kind="oval", a=[120, 370], b=[250, 480])])
+    assert ed.on_drawn(d, other.pad()) == ({}, {}, {}) == ed.on_drawn(None, d.pad())  # a pad no longer shown: left alone
+    unread = d.pad()
+    unread["layers"][0][:, :, 3] = np.where(unread["layers"][0][:, :, 3] > 127, 255, 0)  # strokes without a version
+    assert "cannot be read" in ed.on_drawn(d, unread)[2]
+    cleared = ed.on_cleared(d)  # the pad's own 🗑 takes the diagram away with the strokes: it is drawn again
+    assert cleared[0].elements == [] and (cleared[1]["background"] != 255).any() and cleared[2]["choices"] == []
+    assert ed.on_cleared(None) == ed.unchanged() and ed.keep(d) == (d, {}, {}, {}, {})
     typed = Draft.start("1", page[0], BOX, [Element(kind="line", a=[220, 230], b=[320, 232])]).select("1")
     out = ed.show(typed)  # a line typed without a weight: listed, its kind left unchosen, saved without a weight
     assert "line (either weight)" in out[2]["choices"][0][0] and out[3]["value"] is None and typed.lines()[0].heavy is None

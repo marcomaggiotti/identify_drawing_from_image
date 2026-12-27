@@ -21,6 +21,7 @@ import numpy as np
 from PIL import Image
 
 from .strokes import BRUSH_COLORS
+from .view import PAD_SIZE
 
 
 UPLOAD_WAIT = 3.0  # seconds the pad waits for its uploaded pictures to be complete (see read_when_complete)
@@ -33,7 +34,7 @@ def pad(gr, label: str, **kw: Any):
     """The drawing pad: the three brushes (red, blue, green), an eraser, no upload, no cropping.
     It never touches a half-written picture (:func:`_never_half_written`)."""
     editor = gr.ImageEditor(
-        label=label, type="numpy", image_mode="RGBA", sources=(), transforms=(), layers=False,
+        label=label, type="numpy", image_mode="RGBA", sources=(), transforms=(), layers=False, canvas_size=PAD_SIZE,
         brush=gr.Brush(colors=BRUSH_COLORS, default_color=BRUSH_COLORS[0], color_mode="fixed", default_size=6),
         eraser=gr.Eraser(default_size=16), **kw,
     )
@@ -69,13 +70,17 @@ def picture_files(value: Any, folder: str | Path) -> Any:
     already in its cache, and the browser may be fetching that very file at that moment: it gets a
     picture cut short. A file named by its content's hash, and never written again, cannot change
     under the browser. PNG keeps the brushes' colours exact for when the strokes are read back.
+
+    The files are named ``pad_…``, never as the browser names the pictures it uploads (``background``,
+    ``layer_0``, ``composite``): it uploads a pad left alone with the very same content, and under the
+    same name that would be the very file it is still fetching (see :mod:`drawing_identifier.ui_uploads`).
     """
     if not isinstance(value, dict):
         return value
     return {
-        "background": _picture_file(value.get("background"), folder, "background"),
-        "layers": [_picture_file(layer, folder, f"layer_{i}") for i, layer in enumerate(value.get("layers") or [])],
-        "composite": _picture_file(value.get("composite"), folder, "composite"),
+        "background": _picture_file(value.get("background"), folder, "pad_background"),
+        "layers": [_picture_file(layer, folder, f"pad_layer_{i}") for i, layer in enumerate(value.get("layers") or [])],
+        "composite": _picture_file(value.get("composite"), folder, "pad_composite"),
     }
 
 

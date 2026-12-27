@@ -35,8 +35,9 @@ case fail.
 The package: :mod:`~.model` (the case documents), :mod:`~.store` (one folder per case),
 :mod:`~.found` (the app's diagrams in the file's pixels), :mod:`~.compare` (pairing, scores,
 running), :mod:`~.report` (Markdown), :mod:`~.view` and :mod:`~.drawing` (the pictures), and for the
-editors :mod:`~.strokes` (the drawing pad's picture and the strokes read back), :mod:`~.drawing_pad`
-(the Gradio component) and :mod:`~.editor` (the element list).
+editors :mod:`~.strokes` (the drawing pad's picture and the strokes read back), :mod:`~.pad_version`
+(which pad the strokes were drawn on), :mod:`~.drawing_pad` (the Gradio component) and
+:mod:`~.editor` (the element list).
 """
 
 from .compare import MERGED_INSIDE, CaseResult, DiagramResult, compare, compare_lines, compare_ovals, line_distance, run_case, run_cases, save_results  # noqa: F401

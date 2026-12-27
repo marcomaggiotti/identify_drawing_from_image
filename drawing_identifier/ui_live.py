@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextvars
 import threading
 from typing import Any, Callable, Iterator
+from uuid import uuid4
 
 from .progress import Stopped, listening, stopping
 
@@ -33,6 +34,7 @@ class LiveRun:
 
     def __init__(self, tracker: Any = None):
         """Prepare a run reporting to ``tracker`` (a :class:`~drawing_identifier.ui_progress.ProgressTracker`, or None)."""
+        self.id = uuid4().hex  # tells this analysis from the others: the Diagrams tab keeps what the person has open while it goes on
         self.tracker = tracker
         self.cells: list[dict] = []  # finished steps, in order (the notebook)
         self.running: str | None = None  # the agent running now
@@ -84,7 +86,7 @@ class LiveRun:
 
     def diagrams_to_show(self) -> tuple[Any, Any] | None:
         """The diagrams found so far (working image, graph) when they changed since last asked,
-        else None, so the Diagrams tab is only redrawn (and its picked diagram reset) on a change."""
+        else None, so the Diagrams tab is only redrawn on a change."""
         with self._lock:
             if self.diagrams is None or self.diagrams[2] == self.diagrams_shown:
                 return None

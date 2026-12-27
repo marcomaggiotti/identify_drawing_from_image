@@ -8,7 +8,8 @@ ways that always agree:
 
 * **by hand on the drawing pad** (:mod:`drawing_identifier.testcases.strokes`): what is erased is
   removed, what is drawn is added. :meth:`Draft.absorb` reads the pad before any other change, so
-  no stroke is lost when the pad is drawn again;
+  no stroke is lost when the pad is drawn again (and it never reads a pad the draft was not drawn
+  on: :meth:`Draft.version`);
 * **in the element list beside the pad**: pick an element (it glows yellow on the pad), then change
   its kind, move it, make it bigger or smaller, or delete it; or add a new one.
 
@@ -21,6 +22,7 @@ into the test case.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from functools import lru_cache
 from typing import Iterable, Literal
@@ -28,7 +30,8 @@ from typing import Iterable, Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from .model import ExpectedLine, ExpectedOval
+from .model import ExpectedLine, ExpectedOval, box_iou
+from .pad_version import drawn_on
 from .strokes import describe, editor_value, read_edits
 from .view import View, quarter_turn
 
@@ -41,6 +44,8 @@ MOVE_SHARE = 0.03  # one press of an arrow moves the picked element by this shar
 GROW = 1.15  # one press of Bigger multiplies the picked element's size by this (Smaller divides)
 NEW_SHARE = 0.4  # a new element spans this share of the diagram
 MIN_SIZE = 4.0  # an element is never made smaller than this (file pixels)
+SAME_DIAGRAM = 0.5  # two readings' boxes that overlap by this (IoU) are the same diagram of the page
+SAME_ELEMENT = 1.0  # two readings' elements whose ends are this close (file pixels) are the same element
 
 
 class Element(BaseModel):
@@ -69,6 +74,11 @@ class Element(BaseModel):
         """The box round the element: ``x0, y0, x1, y1``."""
         xs, ys = (self.a[0], self.b[0]), (self.a[1], self.b[1])
         return min(xs), min(ys), max(xs), max(ys)
+
+    def same_place(self, other: "Element") -> bool:
+        """Whether both are ovals, or both lines, with their corners or ends at the same place."""
+        ends = zip([*self.a, *self.b], [*other.a, *other.b])
+        return self.is_oval == other.is_oval and all(abs(p - q) <= SAME_ELEMENT for p, q in ends)
 
 
 def oval_element(o: ExpectedOval, source: str = "") -> Element:
@@ -108,9 +118,9 @@ class Draft(BaseModel):
     ``key`` tells the diagrams apart in :class:`Drafts` (the diagram's place in the gallery in the
     Diagrams tab; the case and the label in the Test cases tab). ``title`` names it in messages
     (D1). ``case`` is the test case the diagram is saved in, when it already is. ``selected`` is
-    the uid of the picked element. ``fields`` keeps the form's other fields (label, words, EGIF)
-    with the drawing. ``changed`` says whether anything changed since the draft was loaded or last
-    saved.
+    the uid of the picked element. ``changed`` says whether the elements changed since the draft was
+    loaded or last saved. ``fields`` keeps the form's other fields (label, words, EGIF) with the
+    drawing, and ``typed`` names those the person changed since then.
 
     The draft always matches the pad as the editor last drew it; strokes drawn since are read by
     the next change (:meth:`absorb`), which then draws the pad again from the draft.
@@ -128,6 +138,7 @@ class Draft(BaseModel):
     selected: int | None = None
     fields: dict[str, str] = Field(default_factory=dict)
     changed: bool = False
+    typed: list[str] = Field(default_factory=list)
     next_uid: int = 1
 
     @classmethod
@@ -143,7 +154,19 @@ class Draft(BaseModel):
     # ------------------------------------------------------------ what it holds
     def view(self) -> View:
         """The pad's view of the diagram: enlarged, with room round it, turned upright."""
-        return View.around(self.bbox, self.width, self.height, self.rotation)
+        return View.on_pad(self.bbox, self.width, self.height, self.rotation)
+
+    def version(self) -> int:
+        """A number for exactly what the editor shows for this draft: the diagram, its place and
+        turn, its elements and the picked one. The pad's strokes carry it, so :meth:`absorb` can tell
+        this draft's pad from an earlier one or another diagram's."""
+        shown = self.model_dump_json(include={"key", "title", "image", "bbox", "rotation", "elements", "selected", "next_uid"})
+        return int.from_bytes(hashlib.sha256(shown.encode()).digest()[:4], "big")
+
+    @property
+    def edited(self) -> bool:
+        """Whether the person changed anything that is not saved yet: an element or a field."""
+        return self.changed or bool(self.typed)
 
     def lines(self) -> list[ExpectedLine]:
         """The expected lines, in order (L1, L2…)."""
@@ -203,14 +226,16 @@ class Draft(BaseModel):
         parts = [f"**{self.title or self.key}**", describe(*self.expected())]
         if self.rotation:
             parts.append(f"shown turned {self.rotation}°")
-        if self.changed:
+        if self.edited:
             parts.append("✏️ changed, not saved yet")
         return " · ".join(parts)
 
     def pad(self) -> dict:
         """The drawing pad's value: the diagram upright, its elements drawn and named, the picked
         one glowing yellow."""
-        value, _ = editor_value(page_image(self.image), self.bbox, self.lines(), self.ovals(), self.rotation, self._picked_ref())
+        value, _ = editor_value(
+            page_image(self.image), self.bbox, self.lines(), self.ovals(), self.rotation, self._picked_ref(), self.version(),
+        )
         return value
 
     def _picked_ref(self) -> tuple[str, int] | None:
@@ -226,8 +251,9 @@ class Draft(BaseModel):
         """This draft with what was drawn or erased on the pad since it was drawn: the elements
         mostly erased are removed, the new strokes added at the end of the list (ovals, then lines,
         with the next uids). The elements left alone keep their exact place, their uid and what the
-        app called them. The same pad read twice gives the same draft (and the same uids)."""
-        if not value:
+        app called them. The same pad read twice gives the same draft (and the same uids). A pad this
+        draft was not drawn on changes nothing (see :mod:`~drawing_identifier.testcases.pad_version`)."""
+        if not drawn_on(value, self.version()):
             return self
         keep_lines, keep_ovals, new_lines, new_ovals = read_edits(value, self.view(), self.lines(), self.ovals())
         kept = self._still_there(keep_lines, keep_ovals)
@@ -292,6 +318,10 @@ class Draft(BaseModel):
         elements = [e for e in self.elements if e.uid != self.selected]
         return self.model_copy(update={"elements": elements, "selected": None, "changed": True})
 
+    def emptied(self) -> "Draft":
+        """This draft without any element."""
+        return self.model_copy(update={"elements": [], "selected": None, "changed": self.changed or bool(self.elements)})
+
     def add(self, kind: str) -> "Draft":
         """This draft with a new element of ``kind`` in the middle of the diagram, picked so the
         arrows and Bigger/Smaller can place it: an oval over the middle of the diagram, or a line
@@ -317,9 +347,34 @@ class Draft(BaseModel):
         elements stay where they are in the file, and the draft is not changed by it."""
         return self.model_copy(update={"rotation": quarter_turn(self.rotation + by)})
 
+    def with_fields(self, fields: dict[str, str]) -> "Draft":
+        """This draft with the form's fields as the person left them, those they changed noted in
+        ``typed``."""
+        typed = {k for k, v in fields.items() if v != self.fields.get(k, "")}
+        if not typed:
+            return self
+        return self.model_copy(update={"fields": {**self.fields, **fields}, "typed": sorted({*self.typed, *typed})})
+
     def saved(self, **fields: str) -> "Draft":
         """This draft once saved: unchanged since, with the form's fields as they were saved."""
-        return self.model_copy(update={"changed": False, "fields": {**self.fields, **fields}})
+        return self.model_copy(update={"changed": False, "typed": [], "fields": {**self.fields, **fields}})
+
+    def read_again(self, now: "Draft") -> "Draft":
+        """This draft after the app read the page again and now reads the diagram as ``now``: what the
+        person changed (or saved in a case) stays, everything else is as the app reads it now.
+
+        The app may have numbered its shapes and lines anew, so the elements that stay take the
+        app's names from ``now``; one the app has nothing at the place of has no such name."""
+        fields = self.fields if self.case else {**now.fields, **{k: self.fields[k] for k in self.typed}}
+        if not self.changed and not self.case:
+            selected = self.selected if now.elements == self.elements else None
+            return now.model_copy(update={"fields": fields, "typed": self.typed, "selected": selected})
+        elements = [
+            e.model_copy(update={"source": next((n.source for n in now.elements if n.same_place(e)), "")}) for e in self.elements
+        ]
+        return self.model_copy(update={
+            "key": now.key, "title": now.title, "bbox": now.bbox, "rotation": now.rotation, "elements": elements, "fields": fields,
+        })
 
     # ------------------------------------------------------------ helpers
     def _still_there(self, keep_lines: list[bool], keep_ovals: list[bool]) -> list[Element]:
@@ -369,10 +424,12 @@ def _reshaped(e: Element, kind: str) -> Element:
 class Drafts(BaseModel):
     """The drafts of the diagrams the person moved away from, by key, so each diagram keeps its
     changes until they are saved; and the last turn chosen, which every diagram of the page then
-    shows (a page turned once is turned for all its diagrams)."""
+    shows (a page turned once is turned for all its diagrams). ``run`` names the analysis that read
+    the diagrams (in the Diagrams tab)."""
 
     items: dict[str, Draft] = Field(default_factory=dict)
     rotation: int | None = None
+    run: str = ""
 
     def put(self, draft: Draft | None) -> "Drafts":
         """These drafts with ``draft`` kept under its key (replacing an older one)."""
@@ -395,9 +452,28 @@ class Drafts(BaseModel):
         """These drafts with the turn every diagram is now shown with."""
         return self.model_copy(update={"rotation": quarter_turn(rotation)})
 
+    def read_again(self, now: list[Draft]) -> tuple["Drafts", list[str]]:
+        """These drafts after the app read the page again, ``now`` being its diagrams as it reads them:
+        each draft goes to the diagram at its place (:meth:`Draft.read_again`), which may have another
+        number. Also the titles of the drafts changed but no longer at the place of any diagram."""
+        items, lost = {}, []
+        for d in self.items.values():
+            there = at_place(d.bbox, now)
+            if there is not None:
+                items[there.key] = d.read_again(there)
+            elif d.edited:
+                lost.append(d.title or d.key)
+        return self.model_copy(update={"items": items}), lost
+
     def unsaved(self, but: str | None = None) -> list[str]:
         """The titles of the kept drafts changed and not saved (leaving out the key ``but``)."""
-        return [d.title or d.key for k, d in self.items.items() if d.changed and k != but]
+        return [d.title or d.key for k, d in self.items.items() if d.edited and k != but]
+
+
+def at_place(bbox: list[float], drafts: list[Draft]) -> Draft | None:
+    """The draft whose diagram is at ``bbox`` of the page, if any."""
+    best = max(drafts, key=lambda d: box_iou(d.bbox, bbox), default=None)
+    return best if best is not None and box_iou(best.bbox, bbox) >= SAME_DIAGRAM else None
 
 
 def as_drafts(value) -> Drafts:
