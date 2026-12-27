@@ -529,7 +529,36 @@ def _empty_views(gr, msg: str) -> tuple:
 
 
 def launch(config_path: str | None = None, host: str = "127.0.0.1", port: int = 7860, share: bool = False, open_browser: bool = False) -> None:
-    """Start the web UI (optionally opening the browser, or with a public Gradio link)."""
-    build_app(config_path).launch(server_name=host, server_port=port, share=share, inbrowser=open_browser, css=CSS)
+    """Start the web UI (optionally opening the browser, or with a public Gradio link). Ctrl+C ends it at once."""
+    app = build_app(config_path)
+    quit_on_ctrl_c()
+    app.launch(server_name=host, server_port=port, share=share, inbrowser=open_browser, css=CSS)
+    _quit()  # the server stopped in another way: do not wait for the analysis threads either
+
+
+def quit_on_ctrl_c() -> None:
+    """Make Ctrl+C (and Ctrl+Break, or closing the window, on Windows) end the app at once.
+
+    Python would first shut down cleanly: it waits for running work and frees every object, the
+    loaded VLMs too. With a model on the GPU, or a thread inside a CUDA call (an analysis still
+    running in the background), that can take minutes or never end, so the terminal could not be
+    left. Nothing has to be saved at that point (the database and test cases are written as they
+    change), so the process ends right away.
+    """
+    import signal
+
+    for name in ("SIGINT", "SIGBREAK", "SIGTERM"):  # SIGBREAK: Ctrl+Break and closing the console, Windows only
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: _quit())
+
+
+def _quit() -> None:
+    """End the process now, without Python's shutdown (see :func:`quit_on_ctrl_c`)."""
+    import os
+    import sys
+
+    print("\nStopping the UI.", flush=True)
+    sys.stderr.flush()
+    os._exit(0)
 
 
