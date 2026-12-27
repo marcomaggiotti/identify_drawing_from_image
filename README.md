@@ -63,7 +63,7 @@ Agents never call each other. They read and write a shared **blackboard** (the `
 |---|---|---|
 | `preprocess` | finds the page in a microfilm frame, fixes the orientation (classical guess, confirmed by the VLM), flattens stains and lighting, binarises the ink, removes ruled lines and gutters | CV + VLM |
 | `triage` | finds the hand-drawn diagrams first, on the whole page: lines of identity, ovals with gaps and closed loops, each with the words on its line; then the page's mix of prose, diagrams, formulas and drawings (saved as `page` in the JSON) | CV + VLM |
-| `separate` | splits the ink into two channels, diagrams first: the diagram channel goes on to the next steps, the text not related to the diagrams is set aside (on by default) | CV |
+| `separate` | splits the ink into two channels, diagrams first, then cuts the diagram channel into **one picture per diagram** (only its own ink, lines never cut); the next steps look at each picture on its own, and the text not related to the diagrams is set aside (on by default) | CV |
 | `shapes` | finds closed outlines (enclosed areas, merged when lines cut them, plus filled outlines for cluttered interiors; pen gaps are bridged) and classifies them by IoU against fitted primitives. Can fuse a locally trained YOLO-seg detector | CV + local model |
 | `connections` | erases outlines, separates connectors from handwriting by skeleton statistics, extracts heavy lines of identity by stroke width, detects arrow heads, and re-joins lines cut at outlines | CV |
 | `text_layout` | groups the remaining ink into words and lines without crossing outlines | CV |
@@ -282,8 +282,11 @@ The first two steps after preprocessing find the diagrams and set the rest of th
    The regions are shown in the Steps notebook with why each counts, and saved as `page.diagram_regions` and `page.diagram_reasons`.
 2. **Separate** keeps the ink in those regions (plus a margin, `separate.margin_lines`) as the **diagram channel**. A line leaving a diagram is kept whole when most of it lies inside, and a piece of ink that is a figure by itself (a closed or open outline) is always kept, framed or not. Everything else is the **text channel**. When triage finds no diagram, nothing is cut.
    From then on the **working image itself is the diagrams only** on white paper: the shapes, lines, VLMs, text reader, diagram crops, the Detections view and every picture in the Steps notebook see the diagrams and nothing else. The whole page is kept (`prep.page_image`) for the text steps and the page views.
+   Then **separate cuts the diagram channel into one picture per diagram** (`separate.one_image_per_diagram`, on by default), numbered D1, D2… top to bottom. The diagrams are found as the `diagrams` step would find them (the triage regions and the loops in the ink as seeds, each taking in its whole drawing, two drawings with empty paper right across between them kept apart), and every piece of ink belongs to the one diagram whose box holds most of it. So each picture holds only its own diagram's ink on white paper, even when two diagrams' boxes overlap, and a line leaving the diagram is never cut. The notebook's `separate` cell shows the pictures as cards, and the **Diagrams** tab shows them as soon as this step is done.
+
+   **The next steps look at each picture on its own**: the shapes, the lines and the words are found in each diagram's picture (the code is in `agents/parts.py`: `DiagramPart.prep` gives a step the picture as if it were the page, `placed` puts what it found back on the page), and every element is tagged with its diagram (`attributes.diagram`). Topology relates only the elements of the same diagram, so an oval of one diagram never holds a word of another. The VLMs read and check each picture, the text reader cuts each word out of its diagram's picture, and the database stores these pictures as the diagrams' crops. With the setting off, the steps see the whole diagram channel at once, as before.
 3. The **shapes** step adds the ovals triage found that the shape detector missed (drawn open, broken, or as two arcs), as ellipses marked `source: triage`, so they count as cuts of the existential graph.
-4. The **diagrams** step uses the triage regions as seeds, and works on the diagram channel only.
+4. The **diagrams** step lists the diagrams cut out by `separate`, each with the shapes, texts and lines found in its picture (with the picture setting off, it uses the triage regions as seeds on the diagram channel).
 5. The **text channel** is still there: `text_layout` adds its lines as text items marked `channel: text` (read with "Read the text outside the diagrams too"), the **Text only** view and `text_blocks` show it, and the logic reader never makes them part of a graph.
 
 The Analyse tab's **Remove the text not related to the diagrams** checkbox turns this on or off (on by default; `drawid analyze --keep-all-ink`, or `separate.enabled: false`, turns it off). The slider sets the margin round each diagram. The **Drawings only** view (`<name>_drawings_only.png`) shows the diagrams only, on white paper; the triage cell of the Steps notebook shows it right after the diagrams are recognised. The older cut by distance from the shapes (`preprocess.clean_prose`) is still there for old configs.
@@ -298,7 +301,7 @@ The [`freehand/`](freehand/) folder runs a [FreeHand](https://github.com/microso
 
 ## Each diagram, cropped
 
-The `diagrams` step finds each separate diagram on the page and crops it; the Analyse tab's **Diagrams** tab shows them as a grid of previews (tick or untick **Crop each diagram**), and each crop is saved as `<name>_diagram_D1.png`, `_D2`, ... The list is in the JSON as `diagrams`, with the shapes, texts and lines inside each.
+The `separate` step cuts each diagram on the page out as its own picture, and the `diagrams` step lists them; the Analyse tab's **Diagrams** tab shows those pictures as a grid of previews (tick or untick **Crop each diagram**), and each is saved as `<name>_diagram_D1.png`, `_D2`, ... The list is in the JSON as `diagrams`, with the shapes, texts and lines inside each. The rules below decide where each diagram's box goes.
 
 A diagram starts from a closed outline (an oval, a box, a cut) clearly bigger than a line of text, or an outline left open (cut by the page edge), then takes in the labels and lines round it. Outlines are found directly in the ink, also in fainter pencil, so a thin or low-resolution oval the shape detector misses still counts; shapes the detector did find are used too. Sizes are measured in text-line heights, so the settings (`diagrams:` in the config) work at any resolution.
 
@@ -313,12 +316,13 @@ Prose next to a diagram is not taken in: its words are short and never run along
 
 Example: on `examples/images/two_diagrams_rotated.png`, a low-resolution page turned 90°, the two "man / wounded" ovals come out as D1 and D2, upright, with their labels and without the prose around them. On `examples/images/rotated_nested_rectangles.jpg` the four figures come out whole, the big one with all four of its frames, two of them drawn as broken strokes. Known limits: an oval whose outline is broken in the scan is missed (`oval_with_sentence.png`); ruled boxes or heavily overwritten prose can come out as small extra diagrams; and a line too faint to survive binarisation, which the line step also misses, cannot hold two parts of a figure together (the "rejects" oval next to D4 on `logic_universal_color.webp`).
 
-**Each diagram's segments lead to their detections.** Click a preview and the diagram is shown below it, enlarged (up to 4× on a low-resolution page, so small writing is legible), with only its own segments drawn on it: the shapes, lines and texts found in it. The same segments are listed beside the picture. Click one in the picture, or pick it from the list, and the **Detections** tab opens with that detection pointed out in magenta on the page (the rest faded) and its details below:
+**Click a segment to see its values.** Click a preview and the diagram's own picture is shown below it, enlarged (up to 4× on a low-resolution page, so small writing is legible), with only its own segments drawn on it: the shapes, lines and texts found in it. The same segments are listed beside the picture. Click one in the picture, or pick it from the list, and it is pointed out in magenta on the picture (the rest faded) and its values appear beside it. The page stays on the Diagrams tab:
+- **what identifies it**: its id and kind, the **colour** it is drawn in (with its hex code), its **position** (its box in the diagram's picture and on the page), its **centroid** (the centre of mass of a shape's outline, of a line's path weighted by length, or of a text's box), its **number of points** (on a shape's outline, along a line's path, or a text box's 4 corners) and a shape's area or a line's length;
 - a shape: how sure the detector is and which one found it, what it is inside and how deep, what it contains, the text inside and near it, and the lines touching or crossing it;
 - a line: what each end touches (and whether it has an arrow head), what it crosses, its labels;
 - a text: its reading, or why it was not read, each engine's reading and the consensus, and where it is written (inside a shape, on a line, near one, or free).
 
-**← Back to diagram D1** returns to the Diagrams tab, and **Show all** clears the highlight. When a click falls on several detections, the smallest one under it wins: a word before the oval it is written in, the oval's outline before the region it encloses. Detections lying exactly on top of each other can be reached through the list. A click on empty paper changes nothing.
+When a click falls on several detections, the smallest one under it wins: a word before the oval it is written in, the oval's outline before the region it encloses. Detections lying exactly on top of each other can be reached through the list. A click on empty paper picks nothing again.
 
 ## Every VLM checks each diagram
 
@@ -779,7 +783,7 @@ Most functions that still take more than 6 arguments are either Gradio event han
 
 ```
 drawing_identifier/
-  agents/        base (Agent, blackboard), perception agents, VLM agents, diagram check (every VLM checks each diagram), logic (existential graphs), orchestrator (makes and runs the agents), lc_tools (the agents as LangChain tools), planner (the VLM planner, a LangChain chain), lc_graph (LangGraph runner), result (AnalysisResult)
+  agents/        base (Agent, blackboard), parts (one picture per diagram, cut out by separate), perception agents, VLM agents, diagram check (every VLM checks each diagram), logic (existential graphs), orchestrator (makes and runs the agents), lc_tools (the agents as LangChain tools), planner (the VLM planner, a LangChain chain), lc_graph (LangGraph runner), result (AnalysisResult)
   vision/        image_utils (load_image, rotate, estimate_rotation, ImagePolisher: crop, resize, flatten, binarise, specks, rules), preprocess (orientation, stroke width),
                  shapes, lines, text_layout, topology, geometry, oval_ensemble, clean, text_blocks
   vlm/           backends (anthropic, openai/compatible, gemini, ollama, hf, mock) + registry
@@ -798,7 +802,7 @@ drawing_identifier/
                  legend.py: the elements' colours and names in words
   eg.py          existential-graph interpreter (EGIF + first-order logic)   workflow.py  editable agent workflow
   ui.py (Analyse tab), ui_bench.py (Benchmark), ui_database.py (Database), ui_testcases.py (Test cases), ui_agents.py (Agents), ui_workflow.py + resources/workflow_editor.* (Workflow),
-  ui_diagram_view.py (a picked diagram and its segments), ui_diagram_case.py (its "Add to a test case" form), ui_element_pad.py (the drawing pad: React, in frontend/element_pad), ui_uploads.py (Windows: a file being sent is never overwritten),
+  ui_diagram_view.py (a picked diagram, its segments and the values of the one clicked), ui_diagram_case.py (its "Add to a test case" form), ui_element_pad.py (the drawing pad: React, in frontend/element_pad), ui_uploads.py (Windows: a file being sent is never overwritten),
   ui_vlm.py (VLM readings panel), ui_progress.py (progress bar), ui_components.py (shared component bag)
   progress.py    progress events   step_tools.py  the tools and settings shown for each workflow step
 configs/example.yaml   examples/images   testcases/ (your marked pages)   scripts/download_fonts.py   tests/

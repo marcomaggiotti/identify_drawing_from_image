@@ -86,6 +86,8 @@ STEP_TOOLS: dict[str, list[Tool]] = {
         _t("agents.perception:SeparateAgent.run", "Keeps the diagram channel for the next steps and sets the text not related to the diagrams aside.",
            "separate.enabled", "separate.margin_lines"),
         _t("agents.perception:_split_channels", "Ink pieces touching a diagram region (grown by the margin) are diagram ink; the rest is text."),
+        _t("agents.parts:find_parts", "Cuts each diagram out as its own picture (only its own ink, lines never cut); the next steps look at each one on its own.",
+           "separate.one_image_per_diagram", "diagrams.pad_lines", "diagrams.split_lines"),
     ],
     "shapes": [
         _t("vision.shapes:detect_shapes", "Finds closed outlines in the ink and fits regular shapes to them.",

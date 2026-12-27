@@ -35,6 +35,7 @@ from ..schema import (
 )
 from .. import progress
 from .base import Agent, AgentReport, AnalysisContext
+from .parts import DIAGRAM_KEY, part_of
 from .scope import UNREAD_KEY, UNREAD_OUTSIDE, in_zones, reading_zones
 
 log = logging.getLogger(__name__)
@@ -85,7 +86,7 @@ class TextReaderAgent(Agent):
         if not todo:
             return AgentReport(self.name, "nothing to read" + _outside_note(outside), {"outside": outside})
         # a text of the text channel (prose, read when asked) is cut from the whole page
-        crops = {t.id: self._crop(ctx.page_image if t.attributes.get("channel") == "text" else ctx.image, t, ctx.th) for t in todo}
+        crops = {t.id: self._crop(*self._picture_of(ctx, t), ctx.th) for t in todo}
         if self.config.text.ocr == "consensus":
             rep = self._run_consensus(todo, crops)
         else:
@@ -125,10 +126,24 @@ class TextReaderAgent(Agent):
         outside = [] if zones is None else [t for t in todo if not in_zones(t.bbox, zones)]
         return [t for t in todo if t not in outside], outside
 
-    def _crop(self, img: np.ndarray, t: TextItem, th: float) -> np.ndarray:
-        """The text's box with a margin, enlarged to at least ``MIN_CROP_HEIGHT`` px."""
+    @staticmethod
+    def _picture_of(ctx: AnalysisContext, t: TextItem) -> tuple[np.ndarray, tuple[float, float, float, float]]:
+        """Where a text is cut from, and its box there: a text of the text channel (prose, read when
+        asked) from the whole page; a text of a diagram from that diagram's own picture (so nothing of
+        a neighbouring diagram comes in); else from the working image."""
+        box = t.bbox.xyxy
+        if t.attributes.get("channel") == "text":
+            return ctx.page_image, box
+        part = part_of(t, ctx.parts) if ctx.parts else None
+        if part is None:
+            return ctx.image, box
+        x0, y0 = part.offset
+        return part.image, (box[0] - x0, box[1] - y0, box[2] - x0, box[3] - y0)
+
+    def _crop(self, img: np.ndarray, box: tuple[float, float, float, float], th: float) -> np.ndarray:
+        """The box (x0, y0, x1, y1 in ``img``) with a margin, enlarged to at least ``MIN_CROP_HEIGHT`` px."""
         pad = int(self.config.text.crop_pad + 0.25 * th)
-        x0, y0, x1, y1 = (int(round(v)) for v in t.bbox.xyxy)
+        x0, y0, x1, y1 = (int(round(v)) for v in box)
         h, w = img.shape[:2]
         crop = img[max(0, y0 - pad) : min(h, y1 + pad), max(0, x0 - pad) : min(w, x1 + pad)]
         if crop.size == 0:
@@ -325,15 +340,17 @@ class VLMAnalystAgent(Agent):
         errors: list[Exception] = []
         for n, d in enumerate(zones, 1):
             progress.emit("detail", text=f"{d['id']} ({n}/{len(zones)})")
-            x0, y0, x1, y1 = (int(v) for v in d["bbox"])
+            x0, y0 = (int(v) for v in d["bbox"][:2])
             try:
-                part = self._read_image(vlm, ctx.image[y0:y1, x0:x1])
+                part = self._read_image(vlm, ctx.diagram_picture(d))  # the diagram's own picture
             except Exception as e:
                 log.warning("vlm_analyst (%s) could not read %s: %s", vlm.name, d["id"], e)
                 failed.append({"diagram": d["id"], "error": f"{e.__class__.__name__}: {e}"[:300]})
                 errors.append(e)
                 continue
             part.shift(x0, y0)
+            for item in (*part.shapes, *part.texts, *part.connections):
+                item.attributes[DIAGRAM_KEY] = d["id"]  # read in this diagram's picture
             g.absorb(part)
             if part.summary:
                 summaries.append(f"{d['id']}: {part.summary}")

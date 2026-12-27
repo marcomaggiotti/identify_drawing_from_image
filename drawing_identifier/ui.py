@@ -239,28 +239,26 @@ def _result_views(gr, config_path: str | None = None) -> _ResultViews:
 
     v = _ResultViews()
     v.to_case = DiagramToCase(gr, config_path)
-    with gr.Tabs() as v.tabs:  # named, so a click on a diagram's segment can open the Detections tab
+    with gr.Tabs() as v.tabs:  # named, so the run can bring the Steps notebook to the front
         with gr.Tab("Detections", id="detections"):
             v.overlay = gr.Image(label="Detections (all agents, fused)")
-            v.detection_md = gr.Markdown("")  # the detection picked in the Diagrams tab
-            with gr.Row():
-                v.back_btn = gr.Button("← Back to the diagram", visible=False, size="sm")
-                v.all_btn = gr.Button("Show all detections", visible=False, size="sm")
         with gr.Tab("Text only", id="text_only"):
             v.text_img = gr.Image(label="Only the parts of the page that are text, cut out (no drawings)", interactive=False)
             v.text_md = gr.Markdown("Run an analysis to see the text-only parts of the page.")
         with gr.Tab("Diagrams", id="diagrams"):
-            # thumbnails only pick the diagram: its picture with the segments is shown large below
+            # thumbnails only pick the diagram: its own picture with the segments is shown large below
             v.diagrams_gal = gr.Gallery(
-                label="Each diagram on the page, cropped: click one to see its segments", columns=6, height=210,
-                object_fit="contain", allow_preview=False, elem_id="diagram-gallery",
+                label="Each diagram on its own picture (cut out by the separate step): click one to see its segments", columns=6,
+                height=210, object_fit="contain", allow_preview=False, elem_id="diagram-gallery",
             )
             with gr.Row():
                 v.diagram_img = gr.Image(
-                    label="Its segments: click a shape, line or text to go to its detection", interactive=False, scale=3,
+                    label="Its segments: click a shape, line or text to point it out and see its values", interactive=False, scale=3,
                     elem_id="diagram-view",
                 )
-                v.segments = gr.Radio([], label="Segments of this diagram", scale=1)
+                with gr.Column(scale=1):
+                    v.segments = gr.Radio([], label="Segments of this diagram")
+                    v.segment_info = gr.HTML("", elem_id="segment-values")  # the picked segment's values
             v.to_case.layout(v)  # the picked diagram into a test case, with its expected words and lines
             v.check_md = gr.Markdown("")  # how every VLM checked the picked diagram, readings compared
             v.diagrams_md = gr.Markdown(DIAGRAMS_HINT)
@@ -410,7 +408,7 @@ def _live_views(gr, live, open_steps: bool = False, page_path: str | None = None
     )
     found = live.diagrams_to_show()
     if found is not None:
-        for name, value in zip(_DIAGRAM_VIEWS, _diagram_views(gr, *found, page_path, live.id)):
+        for name, value in zip(_DIAGRAM_VIEWS, _diagram_views(gr, found, page_path, live.id)):
             out[_ResultViews.OUTPUTS.index(name)] = value
     return (*out, gr.Tabs(selected="steps") if open_steps else gr.skip())
 
@@ -419,16 +417,19 @@ def _live_views(gr, live, open_steps: bool = False, page_path: str | None = None
 _DIAGRAM_VIEWS = ("diagrams_gal", "diagrams_md", *DiagramSegments.ANALYSIS_OUTPUTS)
 
 
-def _diagram_views(gr, image, graph, page_path: str | None, run: str) -> tuple:
-    """The Diagrams tab's views (``_DIAGRAM_VIEWS`` order) for a working image and its graph while the
-    analysis ``run`` goes on: each diagram cropped with its caption, the list under them, and what
-    was read."""
+def _diagram_views(gr, found, page_path: str | None, run: str) -> tuple:
+    """The Diagrams tab's views (``_DIAGRAM_VIEWS`` order) for the diagrams found so far while the
+    analysis ``run`` goes on (``found``: the working image, its graph and each diagram's own
+    picture): each diagram's picture with its caption, the list under them, and what was read."""
+    from .ui_diagram_view import Shown
     from .ui_vlm import diagram_caption, diagrams_markdown
-    from .vision.diagrams import crop
 
-    gallery = [(crop(image, d)[:, :, ::-1], diagram_caption(d)) for d in graph.diagrams]
+    image, graph, pictures = found
     path = page_path if isinstance(page_path, str) else None
-    return (gallery, diagrams_markdown(graph, True), *DiagramSegments(gr).after_analysis(image, graph, path, run=run, running=True))
+    shown = Shown(image, graph, pictures=pictures)
+    gallery = [(shown.picture(d)[:, :, ::-1], diagram_caption(d)) for d in graph.diagrams]
+    return (gallery, diagrams_markdown(graph, True),
+            *DiagramSegments(gr).after_analysis(image, graph, path, pictures, run=run, running=True))
 
 
 def _stopped_views(gr, live) -> tuple:
@@ -515,7 +516,8 @@ def _views_of(gr, res, md: str, crop_diagrams: bool, page_path: str | None, run:
         steps_html(res.context.snapshots or [], "The page after every step", pictures=pictures_of(run)),
         [(img[:, :, ::-1], diagram_caption(d)) for d, img in res.diagram_crops()],
         diagrams_markdown(res.graph, crop_diagrams),
-        *DiagramSegments(gr).after_analysis(res.context.image, res.graph, page_path if isinstance(page_path, str) else None, run=run),
+        *DiagramSegments(gr).after_analysis(res.context.image, res.graph, page_path if isinstance(page_path, str) else None,
+                                            res.context.diagram_pictures(), run=run),
     )
 
 

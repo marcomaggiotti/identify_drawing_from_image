@@ -117,7 +117,7 @@ def test_the_vlm_sees_the_diagram_beside_what_was_found():
     orc = _orc(_Checker(), diagram_check={"enabled": False})
     res = orc.analyze(_page())
     d = res.graph.diagrams[0]
-    pic = check_picture(res.context.image, res.graph, d)
+    pic = check_picture(res.context.diagram_picture(d), res.graph, d)
     x0, y0, x1, y1 = d["bbox"]
     assert pic.shape[1] > 2 * (x1 - x0) and pic.shape[0] > (y1 - y0)  # two halves side by side, with labels
     assert not d.get("check") and "No VLM check" in diagram_check_markdown(d)

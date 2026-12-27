@@ -100,7 +100,7 @@ class DiagramCheckAgent(Agent):
         for d in diagrams:
             sub = diagram_subgraph(ctx.graph, d)
             pipeline = interpret_graph(sub, "pipeline", self.config.eg, store_graph=False)
-            questions.append((d, check_picture(ctx.image, ctx.graph, d), diagram_check_prompt(describe_reading(sub, pipeline))))
+            questions.append((d, check_picture(ctx.diagram_picture(d), ctx.graph, d), diagram_check_prompt(describe_reading(sub, pipeline))))
         out = [{"diagram": d["id"], "bbox": list(d["bbox"]), "answers": []} for d, _, _ in questions]
         total, n = len(diagrams) * len(vlms), 0
         for vlm in vlms:
@@ -146,18 +146,20 @@ def _tally(diagrams: list[dict]) -> tuple[Counter, Counter, int]:
 
 
 # --------------------------------------------------------------------------- the question
-def check_picture(image: np.ndarray, g: DiagramGraph, d: dict) -> np.ndarray:
+def check_picture(picture: np.ndarray, g: DiagramGraph, d: dict) -> np.ndarray:
     """The diagram as drawn (left) and with the pipeline's detections drawn and labelled (right).
 
-    One picture rather than two, so models that take a single image per call can check too.
-    Small diagrams are enlarged so their handwriting stays legible.
+    ``picture`` is the diagram's own picture (its box on the page, see
+    :meth:`~drawing_identifier.agents.base.AnalysisContext.diagram_picture`); the detections are
+    moved onto it. One picture rather than two, so models that take a single image per call can
+    check too. Small diagrams are enlarged so their handwriting stays legible.
     """
-    x0, y0, x1, y1 = (int(round(v)) for v in d["bbox"])
-    h, w = image.shape[:2]
-    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    x0, y0 = (max(0, int(round(v))) for v in d["bbox"][:2])
     ids = set(d.get("shape_ids", [])) | set(d.get("text_ids", [])) | set(d.get("connection_ids", []))
-    drawn = render_overlay(image, g, only=ids, fade=0.3)
-    left, right = _bgr(image[y0:y1, x0:x1]), _bgr(drawn[y0:y1, x0:x1])
+    local = g.model_copy(deep=True)
+    local.shift(-x0, -y0)
+    left = _bgr(picture)
+    right = _bgr(render_overlay(left, local, only=ids, fade=0.3))
     k = max(1.0, PANEL_MIN_SIDE / max(1, min(left.shape[:2])))
     if k > 1:
         size = (int(left.shape[1] * k), int(left.shape[0] * k))

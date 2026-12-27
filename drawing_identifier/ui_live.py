@@ -48,7 +48,7 @@ class LiveRun:
         self._lock = threading.Lock()
         # the diagrams found so far, for the Diagrams tab while the analysis runs: (working image,
         # a copy of the graph, a signature that changes when the diagrams or their readings do)
-        self.diagrams: tuple[Any, Any, tuple] | None = None
+        self.diagrams: tuple[Any, Any, tuple, dict] | None = None  # image, graph, signature, pictures
         self.diagrams_shown: tuple | None = None  # the signature last sent to the Diagrams tab
 
     # ------------------------------------------------------------ the analysis side (background thread)
@@ -82,16 +82,16 @@ class LiveRun:
             for d in g.diagrams
         )
         if self.diagrams is None or self.diagrams[2] != sig:
-            self.diagrams = (ctx.image, g.model_copy(deep=True), sig)
+            self.diagrams = (ctx.image, g.model_copy(deep=True), sig, ctx.diagram_pictures())
 
-    def diagrams_to_show(self) -> tuple[Any, Any] | None:
-        """The diagrams found so far (working image, graph) when they changed since last asked,
-        else None, so the Diagrams tab is only redrawn on a change."""
+    def diagrams_to_show(self) -> tuple[Any, Any, dict] | None:
+        """The diagrams found so far (working image, graph, each diagram's own picture by its id)
+        when they changed since last asked, else None, so the Diagrams tab is only redrawn on a change."""
         with self._lock:
             if self.diagrams is None or self.diagrams[2] == self.diagrams_shown:
                 return None
             self.diagrams_shown = self.diagrams[2]
-            return self.diagrams[0], self.diagrams[1]
+            return self.diagrams[0], self.diagrams[1], self.diagrams[3]
 
     def start(self, analysis: Callable[[], Any]) -> "LiveRun":
         """Run ``analysis()`` on a daemon thread. The thread gets a copy of the caller's context variables

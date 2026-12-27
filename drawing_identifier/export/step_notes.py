@@ -130,11 +130,18 @@ def _separate(ctx, rep) -> list[str]:
     total = float(prep.page_ink.sum())
     text = float(ctx.artifacts["far_text_mask"].sum()) if "far_text_mask" in ctx.artifacts else 0.0
     margin = ctx.config.separate.margin_lines
-    return [
+    out = [
         f"Diagram channel: the ink of the {rep.data.get('n_regions', 0)} triage region(s) grown by {margin:g} line(s), "
         f"plus whole strokes mostly inside them and open frames round them: {_pct(total - text, total)} of the ink.",
         f"Text channel: everything else, {_pct(text, total)} of the ink, set aside as prose.",
-        "From here on shapes, lines and diagrams see only the diagram channel; the text steps read the text channel.",
+    ]
+    if not ctx.parts:
+        return out + ["From here on shapes, lines and diagrams see only the diagram channel; the text steps read the text channel."]
+    return out + [
+        f"Cut the diagram channel into {len(ctx.parts)} picture(s), one per diagram ({', '.join(p.id for p in ctx.parts)}): "
+        "each holds only its own diagram's ink on white paper, framed so its lines are never cut (see the cards below).",
+        "From here on the shapes, lines, words and their relations are found in each picture on its own; "
+        "these same pictures are the ones in the Diagrams tab.",
     ]
 
 
@@ -191,7 +198,10 @@ def _topology(ctx, rep) -> list[str]:
 
 def _diagrams(ctx, rep) -> list[str]:
     """Each diagram with its size and what it holds."""
-    out = ["Started from the triage regions and the shapes, grew each to the whole drawing (frames, lines leaving it), and split drawings that are clearly two."]
+    if ctx.parts:
+        out = ["The diagrams cut out by the separate step, each listed with what was found in its own picture."]
+    else:
+        out = ["Started from the triage regions and the shapes, grew each to the whole drawing (frames, lines leaving it), and split drawings that are clearly two."]
     for d in ctx.graph.diagrams:
         x0, y0, x1, y1 = d["bbox"]
         out.append(f"{d['id']}: {x1 - x0}×{y1 - y0} px with {len(d.get('shape_ids', []))} shape(s), "

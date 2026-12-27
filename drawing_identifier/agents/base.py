@@ -48,6 +48,7 @@ class AnalysisContext:
     requests: list[str] = field(default_factory=list)  # agents another agent asked to re-run
     step: int = 0
     snapshots: list[dict] | None = None  # pictures after every step (orchestrator.step_images); None = off
+    parts: list[Any] = field(default_factory=list)  # one picture per diagram, cut out by `separate` (agents/parts.py)
 
     @property
     def image(self) -> np.ndarray:
@@ -68,6 +69,20 @@ class AnalysisContext:
     def th(self) -> float:
         """The typical height of a line of writing: measured by the text layout, else six stroke widths."""
         return self.text_height or max(10.0, 6 * self.sw)
+
+    def diagram_picture(self, d: dict) -> np.ndarray:
+        """The picture of the diagram ``d`` (an entry of ``graph.diagrams``): the one ``separate`` cut
+        out for it (only its own ink), else the working image inside its box."""
+        part = next((p for p in self.parts if p.id == d["id"] and list(p.box) == [int(v) for v in d["bbox"]]), None)
+        if part is not None:
+            return part.image
+        h, w = self.image.shape[:2]
+        x0, y0, x1, y1 = (int(round(v)) for v in d["bbox"])
+        return self.image[max(0, y0):min(h, y1), max(0, x0):min(w, x1)].copy()
+
+    def diagram_pictures(self) -> dict[str, np.ndarray]:
+        """Every diagram's picture by its id (:meth:`diagram_picture`)."""
+        return {d["id"]: self.diagram_picture(d) for d in self.graph.diagrams}
 
     def given_up(self) -> set[str]:
         """The agents that were skipped or failed in this analysis (not worth asking again)."""

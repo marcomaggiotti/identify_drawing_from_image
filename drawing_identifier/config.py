@@ -154,6 +154,7 @@ class SeparateConfig(ToggleConfig):
     """
 
     margin_lines: float = 0.5  # ink this far (in text lines) round a diagram region stays with the diagram
+    one_image_per_diagram: bool = True  # cut each diagram out as its own picture; the next steps look at each one on its own
 
 
 class DiagramsConfig(ToggleConfig):

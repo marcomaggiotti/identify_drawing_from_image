@@ -151,6 +151,18 @@ class _Marker:
         cv2.rectangle(self.img, (x0, y0), (x1, y1), HIGHLIGHT, self.wide)
 
 
+def colour_of(g: DiagramGraph, ref: str) -> tuple[int, int, int] | None:
+    """The BGR colour a detection is drawn in by :func:`render_overlay` (a shape's own colour, red for
+    a heavy line, violet for a thin one, green for a text box); None when there is no such detection."""
+    for i, s in enumerate(g.shapes):
+        if s.id == ref:
+            return _color(i)
+    c = g.connection(ref)
+    if c is not None:
+        return HEAVY_LINE if c.heavy else THIN_LINE
+    return TEXT_BOX if g.text(ref) is not None else None
+
+
 def _color(i: int) -> tuple[int, int, int]:
     """Distinct BGR colour for item ``i``: golden-ratio steps around the hue circle keep neighbouring ids apart."""
     h = (i * 0.618033988749895) % 1.0

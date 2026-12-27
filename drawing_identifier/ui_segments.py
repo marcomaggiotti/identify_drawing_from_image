@@ -1,9 +1,11 @@
-"""The Analyse tab's diagram view: each diagram's segments, clickable, linked to their detection.
+"""The Analyse tab's diagram view: each diagram's segments, clickable.
 
 A *segment* is one detection inside a diagram: a shape (S#), a line or arrow (C#), or a text (T#),
 with the same ids and colours as on the Detections view. The Diagrams tab draws them on the
-diagram's crop; clicking one on the picture (or its name in the list beside it) goes to that
-detection: the Detections tab opens with it pointed out on the page and its details below.
+diagram's own picture (the one the ``separate`` step cut out); clicking one on the picture (or its
+name in the list beside it) points it out in magenta on that picture and shows the values that
+identify it beside the picture (:func:`segment_details`): its kind, colour, position, centroid,
+number of points, and what it touches.
 
 Everything here is plain Python on the analysis graph, so it is tested without a browser; the
 Gradio wiring is in :mod:`drawing_identifier.ui`.
@@ -11,14 +13,16 @@ Gradio wiring is in :mod:`drawing_identifier.ui`.
 
 from __future__ import annotations
 
+import html
 import math
+import re
 from typing import Any
 
 import cv2
 import numpy as np
 
 from .agents.scope import UNREAD_KEY
-from .export.render import render_overlay
+from .export.render import colour_of, render_overlay
 from .schema import Connection, DiagramGraph, Shape, TextItem
 
 MIN_TOLERANCE = 8.0  # px: a click this close to a line or an outline picks it
@@ -162,16 +166,16 @@ def view_zoom(d: dict) -> float:
     return max(1.0, min(MAX_ZOOM, VIEW_SIDE / side))
 
 
-def diagram_view(image_bgr: np.ndarray, g: DiagramGraph, d: dict, selected: str | None = None) -> np.ndarray:
-    """The diagram's crop (RGB), enlarged by :func:`view_zoom`, with its segments drawn and numbered
-    and the selected one pointed out.
+def diagram_view(picture_bgr: np.ndarray, g: DiagramGraph, d: dict, selected: str | None = None) -> np.ndarray:
+    """The diagram's own picture (RGB; ``picture_bgr`` is the part of the page in its box), enlarged
+    by :func:`view_zoom`, with its segments drawn and numbered and the selected one pointed out.
 
-    The graph is moved and scaled onto the enlarged crop (a copy: the analysis is not changed);
+    The graph is moved and scaled onto the enlarged picture (a copy: the analysis is not changed);
     its shapes keep their order, so each keeps the colour it has on the page.
     """
-    x0, y0, x1, y1 = (int(v) for v in d["bbox"])
+    x0, y0 = (max(0, int(v)) for v in d["bbox"][:2])
     k = view_zoom(d)
-    crop = image_bgr[y0:y1, x0:x1]
+    crop = picture_bgr
     if k > 1.0:
         crop = cv2.resize(crop, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
     local = g.model_copy(deep=True)
@@ -181,29 +185,94 @@ def diagram_view(image_bgr: np.ndarray, g: DiagramGraph, d: dict, selected: str 
     return np.ascontiguousarray(out[:, :, ::-1])
 
 
-def page_view(image_bgr: np.ndarray, g: DiagramGraph, selected: str | None = None) -> np.ndarray:
-    """The Detections view (RGB): every detection, the selected one pointed out."""
-    return np.ascontiguousarray(render_overlay(image_bgr, g, highlight=selected)[:, :, ::-1])
+# ----------------------------------------------------------------------------- one segment's values
+PICK_HINT = "Click a shape, a line or a text on the picture (or pick it in the list) to see its values here."
 
 
-# ----------------------------------------------------------------------------- details
-def detection_markdown(g: DiagramGraph, ref: str, diagram: str | None = None) -> str:
-    """The details of one detection, for the panel under the Detections view."""
-    s, c, t = g.shape(ref), g.connection(ref), g.text(ref)
-    if s is not None:
-        head, rows = f"{s.id} · {s.type.value}", _shape_rows(g, s)
-    elif c is not None:
-        head, rows = f"{c.id} · {_line_kind(c)}", _connection_rows(g, c)
-    elif t is not None:
-        head, rows = f"{t.id} · text", _text_rows(g, t)
-    else:
-        return f"Detection `{ref}` is not in this analysis any more."
-    where = f" in diagram **{diagram}**" if diagram else ""
-    lines = [f"### 🔎 {head}", f"Pointed out in magenta on the page{where}.", ""]
-    lines += [f"- **{k}:** {v}" for k, v in rows if v not in (None, "", [])]
-    return "\n".join(lines)
+def segment_details(g: DiagramGraph, d: dict, ref: str | None) -> str:
+    """The values that identify one segment of the diagram ``d`` (HTML for the panel beside the
+    picture): its id and kind, the colour it is drawn in, its box and centroid (in the diagram's
+    picture and on the page), its number of points, then what it touches; a hint when none is picked."""
+    item = _item(g, ref) if ref else None
+    if item is None:
+        return f'<div class="seg-values" style="color:#888;font-size:0.9em">{html.escape(PICK_HINT)}</div>'
+    x0, y0 = (int(v) for v in d["bbox"][:2])
+    cx, cy = _centroid(item)
+    bx0, by0, bx1, by1 = (int(round(v)) for v in item.bbox.xyxy)
+    n, what = _points(item)
+    rows = [
+        ("Colour", _swatch(colour_of(g, item.id)) + " <i>(magenta while picked)</i>"),
+        ("Position", f"({bx0 - x0}, {by0 - y0})–({bx1 - x0}, {by1 - y0}) in {html.escape(d['id'])}, "
+                     f"{bx1 - bx0}×{by1 - by0} px<br><small>on the page: ({bx0}, {by0})–({bx1}, {by1})</small>"),
+        ("Centroid", f"({cx - x0:.0f}, {cy - y0:.0f}) in {html.escape(d['id'])}<br><small>on the page: ({cx:.0f}, {cy:.0f})</small>"),
+        ("Points", f"{n} {what}"),
+        *_size_rows(item),
+        *[(k, _italics(html.escape(str(v)))) for k, v in _rows(g, item) if k != "Box" and v not in (None, "", [])],
+    ]
+    cell = "border:0;border-bottom:1px solid rgba(127,127,127,0.25);padding:3px 8px 3px 0;vertical-align:top"
+    body = "".join(f'<tr><th style="{cell};text-align:left;white-space:nowrap">{k}</th><td style="{cell}">{v}</td></tr>' for k, v in rows)
+    return (f'<div class="seg-values"><div style="font-weight:700;font-size:1.05em;margin-bottom:4px">'
+            f'{html.escape(segment_label(g, item.id))}</div><table style="font-size:0.9em;border-collapse:collapse;border:0;width:100%">'
+            f'{body}</table></div>')
 
 
+def _italics(text: str) -> str:
+    """The detail rows' ``*words*`` (written for Markdown) in italics for HTML."""
+    return re.sub(r"\*([^*]+)\*", r"<i>\1</i>", text)
+
+
+def _rows(g: DiagramGraph, item: Any) -> list[tuple[str, Any]]:
+    """The detail rows of a shape, a line or a text (what it holds, joins or says)."""
+    if isinstance(item, Shape):
+        return _shape_rows(g, item)
+    if isinstance(item, Connection):
+        return _connection_rows(g, item)
+    return _text_rows(g, item)
+
+
+def _centroid(item: Any) -> tuple[float, float]:
+    """The centre of mass of a shape's outline (its box's centre without one), of a line's path
+    (weighted by length) or of a text's box, on the page."""
+    if isinstance(item, Shape) and len(item.polygon) >= 3:
+        m = cv2.moments(np.asarray(item.polygon, np.float32))
+        if m["m00"]:
+            return m["m10"] / m["m00"], m["m01"] / m["m00"]
+    if isinstance(item, Connection) and len(item.path) >= 2:
+        pts = np.asarray(item.path, float)
+        mids, lengths = (pts[1:] + pts[:-1]) / 2, np.linalg.norm(pts[1:] - pts[:-1], axis=1)
+        if lengths.sum() > 0:
+            return tuple(float(v) for v in (mids * lengths[:, None]).sum(axis=0) / lengths.sum())
+    return item.bbox.center
+
+
+def _points(item: Any) -> tuple[int, str]:
+    """How many points describe the segment, and what they are."""
+    if isinstance(item, Shape):
+        return (len(item.polygon), "on its outline") if item.polygon else (4, "box corners (no outline)")
+    if isinstance(item, Connection):
+        return len(item.path), "along its path"
+    return 4, "box corners"
+
+
+def _size_rows(item: Any) -> list[tuple[str, str]]:
+    """A shape's area or a line's length, in pixels."""
+    if isinstance(item, Shape) and len(item.polygon) >= 3:
+        return [("Area", f"{abs(cv2.contourArea(np.asarray(item.polygon, np.float32))):.0f} px²")]
+    if isinstance(item, Connection) and len(item.path) >= 2:
+        return [("Length", f"{_path_length(item.path):.0f} px")]
+    return []
+
+
+def _swatch(bgr: tuple[int, int, int] | None) -> str:
+    """A small square of the colour with its hex code (RGB)."""
+    if bgr is None:
+        return "—"
+    hexa = "#{:02x}{:02x}{:02x}".format(bgr[2], bgr[1], bgr[0])
+    return (f'<span style="display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:middle;'
+            f'background:{hexa};border:1px solid #0003"></span> <code>{hexa}</code>')
+
+
+# ----------------------------------------------------------------------------- detail rows
 def _name(g: DiagramGraph, ref: str | None) -> str:
     """An id with what it is: "S3 (ellipse)", "T5 “loves”"."""
     if not ref:
