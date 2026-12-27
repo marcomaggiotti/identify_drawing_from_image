@@ -231,11 +231,13 @@ def _running(gr, session: StepSession, live, fresh: bool) -> tuple:
     tab is brought to the front when a new session starts."""
     from .export.steps import steps_html
     from .ui import _ResultViews
+    from .ui_pictures import pictures_of
 
     out = [gr.skip()] * len(_ResultViews.OUTPUTS)
     _, running, detail = live.snapshot()
     out[_ResultViews.OUTPUTS.index("steps")] = steps_html(
-        list(session.context.snapshots or []), "The page after every step (step by step)", running=running or True, detail=detail
+        list(session.context.snapshots or []), "The page after every step (step by step)", running=running or True, detail=detail,
+        pictures=pictures_of(session.id),
     )
     return (session, *_buttons(gr, session), _status(session), *out, gr.Tabs(selected="steps") if fresh else gr.skip())
 
@@ -245,15 +247,16 @@ def _after(gr, session: StepSession, note: str = "") -> tuple:
     made yet, e.g. right after preprocessing)."""
     from .export.steps import steps_html
     from .ui import _ResultViews, _analysis_markdown, _views_of
+    from .ui_pictures import pictures_of
 
-    title = "The page after every step (step by step)"
+    title, pictures = "The page after every step (step by step)", pictures_of(session.id)
     try:
         res = _result(session)
         views = list(_views_of(
             gr, res, _analysis_markdown(res), bool(session.orchestrator.config.diagrams.enabled), session.image, session.id,
         ))
-        views[_ResultViews.OUTPUTS.index("steps")] = steps_html(session.context.snapshots or [], title, note=note or None)
+        views[_ResultViews.OUTPUTS.index("steps")] = steps_html(session.context.snapshots or [], title, note=note or None, pictures=pictures)
     except Exception:  # an early state some view cannot show yet: the notebook is enough
         views = [gr.skip()] * len(_ResultViews.OUTPUTS)
-        views[_ResultViews.OUTPUTS.index("steps")] = steps_html(session.context.snapshots or [], title, note=note or None)
+        views[_ResultViews.OUTPUTS.index("steps")] = steps_html(session.context.snapshots or [], title, note=note or None, pictures=pictures)
     return (session, *_buttons(gr, session), _status(session, note), *views, gr.skip())

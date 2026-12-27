@@ -43,10 +43,12 @@ def build_app(config_path: str | None = None):
     from .ui_database import build_database_tab
     from .ui_search import build_search_tab
     from .ui_testcases import build_testcases_tab
+    from .ui_pictures import serve_pictures
     from .ui_uploads import keep_uploaded_files
     from .ui_workflow import build_workflow_tab
 
     keep_uploaded_files()
+    serve_pictures(gr)  # the Steps notebook links to its pictures instead of carrying them
     base_cfg = load_config(config_path)
     with gr.Blocks(title="Hand drawing identifier") as app:
         gr.Markdown("## Hand drawing identifier\nShapes, how they are nested and connected, and the text inside/near them.")
@@ -397,10 +399,13 @@ def _live_views(gr, live, open_steps: bool = False, page_path: str | None = None
     was read, which opens a diagram. Nothing else changes until the end.
     ``open_steps`` also brings the Steps tab to the front, at the start of the run."""
     from .export.steps import steps_html
+    from .ui_pictures import pictures_of
 
     cells, running, detail = live.snapshot()
     out = [gr.skip()] * len(_ResultViews.OUTPUTS)
-    out[_ResultViews.OUTPUTS.index("steps")] = steps_html(cells, "The page after every step (running…)", running=running or True, detail=detail)
+    out[_ResultViews.OUTPUTS.index("steps")] = steps_html(
+        cells, "The page after every step (running…)", running=running or True, detail=detail, pictures=pictures_of(live.id),
+    )
     found = live.diagrams_to_show()
     if found is not None:
         for name, value in zip(_DIAGRAM_VIEWS, _diagram_views(gr, *found, page_path, live.id)):
@@ -427,12 +432,15 @@ def _diagram_views(gr, image, graph, page_path: str | None, run: str) -> tuple:
 def _stopped_views(gr, live) -> tuple:
     """After Stop: every view emptied except the notebook, which keeps the steps done so far."""
     from .export.steps import steps_html
+    from .ui_pictures import pictures_of
 
     cells, running, _ = live.snapshot()
     left = f" The step that was running ({running}) was abandoned." if running else ""
     note = f"⏹ Stopped by you after {len(cells)} step(s).{left} Press Analyse to start again."
     views = list(_empty_views(gr, f"**{note}** The steps done so far are in the **Steps** tab."))
-    views[_ResultViews.OUTPUTS.index("steps")] = steps_html(cells, "The page after every step (stopped)", note=note)
+    views[_ResultViews.OUTPUTS.index("steps")] = steps_html(
+        cells, "The page after every step (stopped)", note=note, pictures=pictures_of(live.id),
+    )
     return (*views, gr.skip())
 
 
@@ -487,6 +495,7 @@ def _views_of(gr, res, md: str, crop_diagrams: bool, page_path: str | None, run:
     analysis the result belongs to."""
     from .export.formats import to_mermaid
     from .export.steps import steps_html
+    from .ui_pictures import pictures_of
     from .ui_vlm import diagram_caption, diagrams_markdown, text_blocks_markdown, vlm_markdown, vlm_overlays
 
     vimgs = vlm_overlays(res.context.image[:, :, ::-1], res.graph)
@@ -501,7 +510,7 @@ def _views_of(gr, res, md: str, crop_diagrams: bool, page_path: str | None, run:
         res.text_only()[:, :, ::-1] if res.graph.text_blocks else None,
         text_blocks_markdown(res.graph),
         None if drawings is None else drawings[:, :, ::-1],
-        steps_html(res.context.snapshots or [], "The page after every step"),
+        steps_html(res.context.snapshots or [], "The page after every step", pictures=pictures_of(run)),
         [(img[:, :, ::-1], diagram_caption(d)) for d, img in res.diagram_crops()],
         diagrams_markdown(res.graph, crop_diagrams),
         *DiagramSegments(gr).after_analysis(res.context.image, res.graph, page_path if isinstance(page_path, str) else None, run=run),
