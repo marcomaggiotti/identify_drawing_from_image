@@ -225,3 +225,6 @@ models/
 data/
 *.pt
 !tests/**/*.pt
+
+# The element pad's npm packages (the built bundle is committed: drawing_identifier/resources/element_pad.js)
+frontend/element_pad/node_modules/

@@ -1,6 +1,7 @@
 """The Diagrams tab's test case form: it always shows the diagram that is picked, with the segments the
 app lists for it, whatever the browser sends and however often the page is read again."""
 
+import json
 import re
 from types import SimpleNamespace
 
@@ -14,7 +15,7 @@ from drawing_identifier.testcases import TestCaseStore
 from drawing_identifier.ui_diagram_case import DiagramToCase
 from drawing_identifier.ui_diagram_view import DiagramSegments, Shown
 
-FORM = ("names", "label", "words", "egif", "filled", "draft", "pad", "items", "kind", "info", "drafts", "msg")
+FORM = ("names", "label", "words", "egif", "filled", "draft", "pad", "info", "drafts", "msg")
 SENT = ("pad", "label", "words", "egif", "filled")  # what the browser sends of the form (the server keeps the drafts)
 D1, D2, D3 = 0, 1, 2
 
@@ -69,6 +70,24 @@ def page(tmp_path_factory):
     return str(path), res.context.image, res.graph
 
 
+def _adding(kind):
+    """An element drawn by hand on the pad, across the diagram (an oval round it, or a line through it)."""
+
+    def draw(state):
+        x0, y0, x1, y1 = state["bbox"]
+        a, b = ([x0 + 2, y0 + 2], [x1 - 2, y1 - 2]) if kind == "oval" else ([x0 + 2, (y0 + y1) / 2], [x1 - 2, (y0 + y1) / 2])
+        state["elements"].append({"kind": kind, "a": a, "b": b, "source": "", "uid": state["next_uid"]})
+        state["next_uid"] += 1
+        return state
+
+    return draw
+
+
+def _elements(pad):
+    """The elements on the pad, as it shows them."""
+    return json.loads(pad)["elements"] if pad else []
+
+
 def _read_again(shown, order=(D1, D2, D3), words=None, running=False):
     """The same page read again in the same analysis: its diagrams in another order (or some of them),
     every shape and line numbered anew, the texts read as ``words``."""
@@ -117,10 +136,10 @@ class _Tab:
         handler = self.form._gallery_handler(self.view)
         self.put(self.on, handler(self.shown, *kept, *self.sent(late).values(), SimpleNamespace(index=index)))
 
-    def change(self, change):
-        """A button of the element list was pressed."""
-        out = self.form.editor.changer(change, needs_element=False)(self.on["draft"], self.on["pad"])
-        self.put(("draft", "pad", "items", "kind", "info"), out)
+    def edit(self, change):
+        """Something was done on the pad. It happens in the browser: the server hears of it with the
+        next event, which sends the pad's value."""
+        self.on["pad"] = json.dumps({**change(json.loads(self.on["pad"])), "edited": True})
 
     def add(self, name, late=None):
         """*Add to the test case* was pressed."""
@@ -131,11 +150,11 @@ class _Tab:
         those of them that are shapes and lines."""
         d = self.shown.graph.diagrams[index]
         refs = [ref for _, ref in self.on["segments"]["choices"] if not ref.startswith("T")]
-        listed = [re.search(r"the app's (\S+)", name) for name, _ in self.on["items"]["choices"]]
+        listed = [e["source"].split()[0] for e in _elements(self.on["pad"]) if e["source"]]
         return (
             self.on["diagrams_gal"]["selected_index"] == self.on["picked"]["diagram"] == index
             and d["id"] in self.on["segments"]["label"] and f"**{d['id']}**" in self.on["info"]
-            and refs == [*d["shape_ids"], *d["connection_ids"]] and [m[1] for m in listed if m] == refs
+            and refs == [*d["shape_ids"], *d["connection_ids"]] and listed == refs
         )
 
 
@@ -169,17 +188,17 @@ def test_a_browser_a_moment_behind_changes_no_diagram(tab, late):
 
 def test_each_diagram_keeps_what_was_changed_in_it(tab):
     tab.on["words"] = "man wounded"
-    tab.change(lambda d: d.add("oval"))
+    tab.edit(_adding("oval"))
     tab.click(D2)
     assert tab.shows(D2) and tab.on["words"] != "man wounded" and "not added yet: D1" in tab.on["msg"]
     tab.click(D1)
-    assert len(tab.on["items"]["choices"]) == 3 and tab.on["words"] == "man wounded" and "with your changes" in tab.on["msg"]
+    assert len(_elements(tab.on["pad"])) == 3 and tab.on["words"] == "man wounded" and "with your changes" in tab.on["msg"]
 
 
 def test_the_diagram_open_stays_open_while_the_page_is_read_on(tab):
     """More steps of the same analysis find the diagrams again, in another order and numbered anew."""
     tab.click(D2)
-    tab.change(lambda d: d.add("thin"))
+    tab.edit(_adding("thin"))
     tab.on["words"] = "typed by hand"
     tab.read(_read_again(tab.shown, order=(D3, D1, D2), words="read", running=True))
     assert tab.on["picked"]["diagram"] == 2 and tab.shows(2)  # the same diagram, now D3, its elements by their new names
@@ -195,7 +214,7 @@ def test_what_is_on_screen_is_left_alone_when_the_reading_is_the_same(tab):
     shown = Shown(tab.shown.image, tab.shown.graph.model_copy(deep=True), tab.shown.page_path, run=tab.shown.run)
     _, out = tab.form.on_reading(shown, tab.on["drafts"], tab.on["draft"], *tab.sent().values())
     out = dict(zip(FORM, out))
-    assert all(out[k] == {} for k in ("label", "words", "egif", "pad", "items", "kind", "info"))
+    assert all(out[k] == {} for k in ("label", "words", "egif", "pad", "info"))
     typing = {**tab.sent(), "words": "being typ"}
     _, out = tab.form.on_reading(_read_again(tab.shown, words="read"), tab.on["drafts"], tab.on["draft"], *typing.values())
     out = dict(zip(FORM, out))
@@ -204,7 +223,7 @@ def test_what_is_on_screen_is_left_alone_when_the_reading_is_the_same(tab):
 
 def test_another_analysis_starts_afresh(tab):
     tab.click(D2)
-    tab.change(lambda d: d.add("oval"))
+    tab.edit(_adding("oval"))
     tab.on["words"] = "typed by hand"
     again = _read_again(tab.shown)
     tab.read(Shown(again.image, again.graph, again.page_path))  # a new analysis, of the same page
@@ -215,11 +234,11 @@ def test_another_analysis_starts_afresh(tab):
 
 def test_a_changed_diagram_that_is_no_longer_found_is_told(tab):
     tab.click(D3)
-    tab.change(lambda d: d.add("oval"))
+    tab.edit(_adding("oval"))
     tab.read(_read_again(tab.shown, order=(D1, D2)))
     assert tab.shows(D1) and len(tab.gr.warned) == 1 and "D3" in tab.gr.warned[0]
     tab.read(_read_again(tab.shown, order=()))  # no diagram at all
-    assert tab.on["draft"] is None and tab.on["items"]["choices"] == [] and tab.on["label"] == "" and tab.on["diagram_img"] is None
+    assert tab.on["draft"] is None and tab.on["pad"] == "" and tab.on["label"] == "" and tab.on["diagram_img"] is None
 
 
 def test_only_what_the_person_sees_is_added(tab):
@@ -237,17 +256,17 @@ def test_only_what_the_person_sees_is_added(tab):
 
 def test_what_reads_or_sets_the_drawing_runs_one_after_another():
     """Two events at once would both start from the same draft, and the later one undo the other. And
-    a thumbnail or an element clicked while the one before is being opened must not be skipped. Nor
+    a thumbnail or a diagram picked while the one before is being opened must not be skipped. Nor
     may "working" ever show on the pad: Gradio could leave it there for good, over the drawing."""
     pytest.importorskip("gradio")
     from drawing_identifier.ui import build_app
 
     app = build_app(None)
-    pads = [b for b in app.blocks.values() if b.get_block_name() == "imageeditor"]
+    pads = [b for b in app.blocks.values() if "element-pad" in (getattr(b, "elem_classes", None) or [])]
     assert len(pads) == 2  # the Diagrams tab's and the Test cases tab's
     for pad in pads:
         events = [f for f in app.fns.values() if pad in [*f.inputs, *f.outputs]]
-        assert len(events) >= 14 and len({f.concurrency_id for f in events}) == 1 and {f.concurrency_limit for f in events} == {1}
+        assert len(events) >= 5 and len({f.concurrency_id for f in events}) == 1 and {f.concurrency_limit for f in events} == {1}
         picks = [f for f in events if any(t[1] in ("select", "input") for t in f.targets)]
-        assert len(picks) >= 4 and {f.trigger_mode for f in picks} == {"always_last"}
+        assert len(picks) >= 1 and {f.trigger_mode for f in picks} == {"always_last"}
         assert all(f.show_progress_on and pad not in f.show_progress_on for f in events)

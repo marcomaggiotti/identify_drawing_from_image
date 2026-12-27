@@ -482,21 +482,27 @@ Mark the diagrams of a page yourself, and the app checks whether its analysis fi
    **Start from the app's diagrams** marks what the app finds now, for you to correct (the case is
    only a fair test once you have corrected it).
 3. **Expected lines and ovals.** Pick the diagram in **Marked diagrams**: it opens, enlarged and
-   upright, in the drawing pad under the page, with **the list of its elements beside it**
-   (`🟢 O1 · oval`, `🔴 L1 · heavy line`…; the same names are written on the pad and on the page).
-   - **In the list:** pick an element (it glows yellow on the pad), then change its kind (oval,
-     heavy line, thin line), move it with ← ↑ ↓ →, make it **Bigger** or **Smaller**, or
-     **Delete it**. **Add** puts a new oval or line in the middle of the diagram, ready to move.
-   - **By hand on the pad:** the eraser removes an element; the brushes add one: **red** a heavy line
-     (line of identity), **blue** a thin line, **green** an oval or any closed shape (a cut). A new
-     stroke shows up in the list at once. Draw each new line in one stroke. Roughly is enough.
+   upright, in the **drawing pad** under the page, with the list of its elements beside it
+   (`O1 · oval`, `L1 · heavy line`…; the same names are written on the pad and on the page).
+   The colours: **green** an oval or any closed shape (a cut), **red** a heavy line (line of
+   identity), **blue** a thin line.
+   - **Click an element** (on the picture or in the list) and its values appear beside the pad: its
+     kind, and for an oval its centre, width and height, for a line its two ends (and its length),
+     in pixels of the scanned image. **Type new values** and the element follows at once.
+   - **Drag it** to move it (an oval from anywhere inside it, a line from anywhere along it); drag
+     one of its **handles** (the small squares) to resize it, or to move one end of a line. The
+     arrow keys move the picked element a little (Shift: ten times more).
+   - **Draw new ones by hand:** choose ◯ *Draw oval*, ━ *Draw heavy line* or ─ *Draw thin line*
+     and draw on the picture: an oval round what you drew, a line from where you started to where you
+     stopped. Roughly is enough. Or use **Add** beside the pad: a new one in the middle of the diagram.
+   - **Delete** (the button, or the Delete key) removes the picked element; **Ctrl+Z** / **Ctrl+Y**
+     undo and redo; **Zoom** enlarges the picture for small details.
    - **⟲ / ⟳** under the pad turn a page scanned on its side. The turn is saved with the case, and
      the page is shown with it (clicks on the page still land on the right place of the file).
 
-   Press **Save the drawing**: the pad is drawn again from what was understood (straight lines
-   from end to end, ovals), so you can check it. Each diagram keeps its changes while you open
-   another one, until you save them or press **Undo the changes** (back to what is saved).
-   No coordinates are typed anywhere.
+   All of this happens in the browser, at once. Press **Save the drawing** to save it in the case.
+   Each diagram keeps its changes while you open another one, until you save them or press **Undo
+   the changes** (back to what is saved).
 4. **Run this case** analyses the page with the current settings and the workflow drawn in the
    Workflow tab, and shows your boxes in green and the app's in blue (orange when extra).
 
@@ -504,9 +510,9 @@ Mark the diagrams of a page yourself, and the app checks whether its analysis fi
 diagram to a test case**. The form starts with what the app found in that diagram: its words, its
 EGIF, and the same element editor: the diagram enlarged and turned upright as the analysis turned
 the page, the app's lines and ovals drawn over it, and the list of them beside it with the app's
-names (`🟢 O1 · oval · the app's S1 ellipse`). The list holds the lines and shapes of the segments
+names (`O1 · oval · the app's S1 ellipse`). The list holds the lines and shapes of the segments
 shown above it; the texts among the segments (T1, T2…) are the **Expected words**. Correct it to what
-is really drawn, in the list or by hand, pick a case or type a new name (a new case is made from the
+is really drawn on the pad (click, type, drag, draw, as above), pick a case or type a new name (a new case is made from the
 analysed page), and press **Add to the test case**. Go from diagram to diagram in the gallery: each
 one keeps your changes (and its words and EGIF) until you add it, and the message names the diagrams
 changed but not added yet. The form can be opened while the analysis still runs, or between two
@@ -514,6 +520,12 @@ steps: what you did not change follows what the app reads next, what you changed
 analysis of the page starts afresh. A turn chosen for one diagram is used for the others and saved
 with the case. Adding the same diagram again replaces it instead of marking it twice. A case of
 another page (another image size) is refused.
+
+**The drawing pad is a React component** (`frontend/element_pad`), placed in the Gradio page with
+`gr.HTML`. It is bundled, React included, into `drawing_identifier/resources/element_pad.js`, which
+is committed: nothing has to be installed to use it. To change it, install Node.js, then
+`cd frontend/element_pad`, `npm install`, edit `src/`, `npm run build` (rewrites the bundle) and
+`npm test` (checks that its geometry agrees with the server's).
 
 Each of your diagrams is paired with one of the app's by box overlap (IoU):
 
@@ -733,7 +745,7 @@ The code follows the rules of Robert C. Martin's *Clean Code*:
 
 A second pass also followed Martin Fowler's *Refactoring*. Each change is one named refactoring, checked before the next:
 
-* **Split a module into a package:** `testcases.py` (950 lines) and the two editor modules became `testcases/`, one module per job: model, store, found, compare, report, view, drawing, strokes, drawing_pad, editor.
+* **Split a module into a package:** `testcases.py` (950 lines) and the two editor modules became `testcases/`, one module per job: model, store, found, compare, report, view, drawing, editor (the drawing pad's modules have since been replaced by the React pad).
 * **Replace Primitive with Object:** a test case's view (a dict of six numbers) is a `View` value object. Its methods map points between the file and the picture shown.
 * **Combine Functions into Class:** a page's detections are drawn by `_Marker`, a test case's marks by `_Canvas`, and a page's diagrams are read for a test case by `_AnalysedPage`.
 * **Extract Function:** long or deeply nested functions are split into named steps. Examples:
@@ -782,16 +794,16 @@ drawing_identifier/
   db/            drawings database: documents (file / diagram / textZone), stores (SQLite, Cosmos), blobs, consensus, interpret (each tool's reading of a diagram), repository (DrawingDB)
   cli/           drawid commands, one module per group: analysis, evaluation, data, database, testcases, training
   testcases/     test cases marked by a person: model, store, found (the app's diagrams), compare, report, view, drawing
-                 strokes.py, drawing_pad.py, editor.py (+ ui_element_editor.py): the test case editor: drawing pad (strokes read back), element list (kind, move, size, delete, add), turn
-                 pad_version.py: an unseen mark on the pad, so a pad the browser sends late is never read as another diagram's drawing
+                 editor.py (+ ui_element_editor.py, ui_element_pad.py): the test case editor: the diagram's elements as the drawing pad edits them, and the turn
+                 legend.py: the elements' colours and names in words
   eg.py          existential-graph interpreter (EGIF + first-order logic)   workflow.py  editable agent workflow
   ui.py (Analyse tab), ui_bench.py (Benchmark), ui_database.py (Database), ui_testcases.py (Test cases), ui_agents.py (Agents), ui_workflow.py + resources/workflow_editor.* (Workflow),
-  ui_diagram_view.py (a picked diagram and its segments), ui_diagram_case.py (its "Add to a test case" form), ui_uploads.py (Windows: a file being sent is never overwritten),
+  ui_diagram_view.py (a picked diagram and its segments), ui_diagram_case.py (its "Add to a test case" form), ui_element_pad.py (the drawing pad: React, in frontend/element_pad), ui_uploads.py (Windows: a file being sent is never overwritten),
   ui_vlm.py (VLM readings panel), ui_progress.py (progress bar), ui_components.py (shared component bag)
   progress.py    progress events   step_tools.py  the tools and settings shown for each workflow step
 configs/example.yaml   examples/images   testcases/ (your marked pages)   scripts/download_fonts.py   tests/
 ```
 
 ```bash
-pytest          # about 200 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
+pytest          # about 270 tests (a few skipped without Tesseract / its training tools); scripted mock VLMs exercise the agent loop and the consensus cascade
 ```

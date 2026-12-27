@@ -43,12 +43,14 @@ def build_app(config_path: str | None = None):
     from .ui_database import build_database_tab
     from .ui_search import build_search_tab
     from .ui_testcases import build_testcases_tab
+    from .ui_element_pad import serve_element_pad
     from .ui_pictures import serve_pictures
     from .ui_uploads import keep_uploaded_files
     from .ui_workflow import build_workflow_tab
 
     keep_uploaded_files()
     serve_pictures(gr)  # the Steps notebook links to its pictures instead of carrying them
+    serve_element_pad(gr)  # the test case editors' drawing pad (React)
     base_cfg = load_config(config_path)
     with gr.Blocks(title="Hand drawing identifier") as app:
         gr.Markdown("## Hand drawing identifier\nShapes, how they are nested and connected, and the text inside/near them.")

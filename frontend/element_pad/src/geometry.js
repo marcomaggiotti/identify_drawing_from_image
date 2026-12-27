@@ -1,0 +1,224 @@
+// Geometry of the element pad: the picture of a diagram, its elements, and the way between the
+// image file's pixels (where the elements are kept and saved) and the picture on screen (enlarged,
+// then turned a quarter turn when the page was scanned on its side).
+//
+// It mirrors drawing_identifier/testcases/view.py (View.to_picture / View.to_file) and the element
+// changes of testcases/editor.py, so the pad and the server always agree on where an element is.
+
+export const KINDS = ["oval", "heavy", "thin", "line"];
+export const KIND_NAMES = { oval: "oval", heavy: "heavy line", thin: "thin line", line: "line (either weight)" };
+export const COLORS = { oval: "#14a028", heavy: "#dc1e1e", thin: "#1e5ae6", line: "#1e5ae6" };
+export const NEW_SHARE = 0.4; // a new element spans this share of the diagram (as the server's Draft.add)
+export const MIN_SIZE = 4; // an element is never smaller than this (file pixels)
+
+export const isOval = (e) => e.kind === "oval";
+
+// ----------------------------------------------------------------------------- file <-> picture
+// view: {x, y, w, h, k, rot, size: [W, H]}: the box x, y, w, h of the file, enlarged k times into a
+// W x H picture, then turned rot degrees clockwise (as cv2.rotate turns it).
+
+/** The picture's size as shown (turned). */
+export function shownSize(view) {
+  const [W, H] = view.size;
+  return view.rot === 90 || view.rot === 270 ? [H, W] : [W, H];
+}
+
+function turned(rot, x, y, W, H) {
+  if (rot === 90) return [H - 1 - y, x];
+  if (rot === 180) return [W - 1 - x, H - 1 - y];
+  if (rot === 270) return [y, W - 1 - x];
+  return [x, y];
+}
+
+function unturned(rot, x, y, W, H) {
+  if (rot === 90) return [y, H - 1 - x];
+  if (rot === 180) return [W - 1 - x, H - 1 - y];
+  if (rot === 270) return [W - 1 - y, x];
+  return [x, y];
+}
+
+/** A point of the file on the picture. */
+export function toPicture(view, [x, y]) {
+  const [W, H] = view.size;
+  return turned(view.rot, (x - view.x) * view.k, (y - view.y) * view.k, W, H);
+}
+
+/** A point of the picture in the file's pixels, to a tenth of a pixel (as View.to_file). */
+export function toFile(view, [px, py]) {
+  const [W, H] = view.size;
+  const [ux, uy] = unturned(view.rot, px, py, W, H);
+  return [round1(view.x + ux / view.k), round1(view.y + uy / view.k)];
+}
+
+/** A direction on the screen (sx right, sy down) as a direction in the file. */
+export function fileDirection(view, sx, sy) {
+  if (view.rot === 90) return [sy, -sx];
+  if (view.rot === 180) return [-sx, -sy];
+  if (view.rot === 270) return [-sy, sx];
+  return [sx, sy];
+}
+
+export const round1 = (v) => Math.round(v * 10) / 10;
+
+// ----------------------------------------------------------------------------- elements
+// An element: {uid, kind, a: [x, y], b: [x, y], source}. A line goes from a to b; an oval fills the
+// box with a as its upper left corner and b as its lower right one (file pixels).
+
+/** O1, O2… for the ovals and L1, L2… for the lines, each kind counted in the elements' order. */
+export function names(elements) {
+  let ovals = 0;
+  let lines = 0;
+  const out = {};
+  for (const e of elements) out[e.uid] = isOval(e) ? `O${++ovals}` : `L${++lines}`;
+  return out;
+}
+
+/** The elements as the list shows them: ovals first, each kind in its order. */
+export function listed(elements) {
+  return [...elements.filter(isOval), ...elements.filter((e) => !isOval(e))];
+}
+
+/** "2 line(s) (1 heavy, 1 thin), 1 oval(s)", as the server's describe(). */
+export function describe(elements) {
+  const lines = elements.filter((e) => !isOval(e));
+  const heavy = lines.filter((e) => e.kind === "heavy").length;
+  const thin = lines.filter((e) => e.kind === "thin").length;
+  const weights = [heavy && `${heavy} heavy`, thin && `${thin} thin`].filter(Boolean).join(", ");
+  return `${lines.length} line(s)${weights ? ` (${weights})` : ""}, ${elements.length - lines.length} oval(s)`;
+}
+
+/** An oval with its corners in order (a upper left, b lower right). */
+export function ordered(e) {
+  if (!isOval(e)) return e;
+  return { ...e, a: [Math.min(e.a[0], e.b[0]), Math.min(e.a[1], e.b[1])], b: [Math.max(e.a[0], e.b[0]), Math.max(e.a[1], e.b[1])] };
+}
+
+/** The element on the picture: an oval's box {x0, y0, x1, y1}, or a line's two ends. */
+export function onPicture(view, e) {
+  const p = toPicture(view, e.a);
+  const q = toPicture(view, e.b);
+  if (!isOval(e)) return { a: p, b: q };
+  return { x0: Math.min(p[0], q[0]), y0: Math.min(p[1], q[1]), x1: Math.max(p[0], q[0]), y1: Math.max(p[1], q[1]) };
+}
+
+/** An element placed from where it is on the picture (the inverse of onPicture), kept inside bounds. */
+export function fromPicture(view, e, shape, bounds) {
+  const keep = (pt) => clampPoint(toFile(view, pt), bounds);
+  if (!isOval(e)) return { ...e, a: keep(shape.a), b: keep(shape.b) };
+  return ordered({ ...e, a: keep([shape.x0, shape.y0]), b: keep([shape.x1, shape.y1]) });
+}
+
+export function clampPoint([x, y], bounds) {
+  if (!bounds) return [x, y];
+  const [x0, y0, x1, y1] = bounds;
+  return [round1(Math.min(Math.max(x, x0), x1)), round1(Math.min(Math.max(y, y0), y1))];
+}
+
+/** The element moved by (dx, dy) picture pixels, as a whole: never partly off the bounds. A move on
+ * screen is the same move in the file, turned back and shrunk by the zoom. */
+export function moved(view, e, dx, dy, bounds) {
+  const [fx, fy] = fileDirection(view, dx, dy);
+  return shifted(e, fx / view.k, fy / view.k, bounds);
+}
+
+/** The element moved by (dx, dy) file pixels (the arrow keys move along the screen: see fileDirection). */
+export function shifted(e, dx, dy, bounds) {
+  const xs = [e.a[0], e.b[0]];
+  const ys = [e.a[1], e.b[1]];
+  if (bounds) {
+    dx = Math.min(Math.max(dx, bounds[0] - Math.min(...xs)), bounds[2] - Math.max(...xs));
+    dy = Math.min(Math.max(dy, bounds[1] - Math.min(...ys)), bounds[3] - Math.max(...ys));
+  }
+  return { ...e, a: [round1(e.a[0] + dx), round1(e.a[1] + dy)], b: [round1(e.b[0] + dx), round1(e.b[1] + dy)] };
+}
+
+/** An oval's box on the picture with one handle dragged to (px, py): n, s, e, w or a corner. */
+export function resizedBox(box, handle, px, py, minSide) {
+  let { x0, y0, x1, y1 } = box;
+  if (handle.includes("w")) x0 = Math.min(px, x1 - minSide);
+  if (handle.includes("e")) x1 = Math.max(px, x0 + minSide);
+  if (handle.includes("n")) y0 = Math.min(py, y1 - minSide);
+  if (handle.includes("s")) y1 = Math.max(py, y0 + minSide);
+  return { x0, y0, x1, y1 };
+}
+
+/** The oval's centre and size, or the line's ends, as the fields show them (file pixels). */
+export function fields(e) {
+  if (isOval(e)) {
+    return { cx: round1((e.a[0] + e.b[0]) / 2), cy: round1((e.a[1] + e.b[1]) / 2), w: round1(e.b[0] - e.a[0]), h: round1(e.b[1] - e.a[1]) };
+  }
+  return { x1: e.a[0], y1: e.a[1], x2: e.b[0], y2: e.b[1], length: round1(Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1])) };
+}
+
+/** The element with one field typed in (an oval keeps its centre when its size changes). */
+export function withField(e, name, value) {
+  if (!Number.isFinite(value)) return e;
+  if (isOval(e)) {
+    const f = { ...fields(e), [name]: value };
+    const w = Math.max(MIN_SIZE, f.w) / 2;
+    const h = Math.max(MIN_SIZE, f.h) / 2;
+    return { ...e, a: [round1(f.cx - w), round1(f.cy - h)], b: [round1(f.cx + w), round1(f.cy + h)] };
+  }
+  const at = { x1: ["a", 0], y1: ["a", 1], x2: ["b", 0], y2: ["b", 1] }[name];
+  if (!at) return e;
+  const point = [...e[at[0]]];
+  point[at[1]] = round1(value);
+  return { ...e, [at[0]]: point };
+}
+
+/** The element of another kind (as Draft.retype): heavy and thin lines only change weight; an oval
+ * becomes the line along its longer side, a line the oval round it. */
+export function retyped(e, kind) {
+  if (kind === e.kind || !KINDS.includes(kind)) return e;
+  if (isOval(e) === (kind === "oval")) return { ...e, kind };
+  const cx = (e.a[0] + e.b[0]) / 2;
+  const cy = (e.a[1] + e.b[1]) / 2;
+  const [x0, x1] = [Math.min(e.a[0], e.b[0]), Math.max(e.a[0], e.b[0])];
+  const [y0, y1] = [Math.min(e.a[1], e.b[1]), Math.max(e.a[1], e.b[1])];
+  if (isOval(e)) {
+    const [a, b] = x1 - x0 >= y1 - y0 ? [[x0, cy], [x1, cy]] : [[cx, y0], [cx, y1]];
+    return { ...e, kind, a, b, source: "" };
+  }
+  const thick = (0.3 * Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1])) / 2;
+  const hw = Math.max((x1 - x0) / 2, thick, MIN_SIZE / 2);
+  const hh = Math.max((y1 - y0) / 2, thick, MIN_SIZE / 2);
+  return { ...e, kind, a: [round1(cx - hw), round1(cy - hh)], b: [round1(cx + hw), round1(cy + hh)], source: "" };
+}
+
+/** A new element of kind in the middle of the diagram (as Draft.add): an oval over the middle, or a
+ * line across the screen. */
+export function added(view, bbox, kind, uid) {
+  const [x0, y0, x1, y1] = bbox;
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  if (kind === "oval") {
+    const hw = Math.max(MIN_SIZE, NEW_SHARE * (x1 - x0)) / 2;
+    const hh = Math.max(MIN_SIZE, NEW_SHARE * (y1 - y0)) / 2;
+    return { uid, kind, a: [round1(cx - hw), round1(cy - hh)], b: [round1(cx + hw), round1(cy + hh)], source: "" };
+  }
+  const [ux, uy] = fileDirection(view, 1, 0);
+  const half = Math.max(MIN_SIZE, NEW_SHARE * (Math.abs(ux) * (x1 - x0) + Math.abs(uy) * (y1 - y0))) / 2;
+  return { uid, kind, a: [round1(cx - ux * half), round1(cy - uy * half)], b: [round1(cx + ux * half), round1(cy + uy * half)], source: "" };
+}
+
+/** The element a hand-drawn stroke stands for (picture points): an oval fills the box round the
+ * stroke, a line goes from where the stroke starts to where it ends. Null for a slip of the mouse. */
+export function fromStroke(view, points, kind, uid, bounds, minLength = 8) {
+  if (points.length < 2) return null;
+  if (kind === "oval") {
+    const xs = points.map((p) => p[0]);
+    const ys = points.map((p) => p[1]);
+    const box = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+    if (box.x1 - box.x0 < minLength && box.y1 - box.y0 < minLength) return null;
+    return fromPicture(view, { uid, kind, a: [0, 0], b: [0, 0], source: "" }, box, bounds);
+  }
+  const a = points[0];
+  const b = points[points.length - 1];
+  if (Math.hypot(b[0] - a[0], b[1] - a[1]) < minLength) return null;
+  return fromPicture(view, { uid, kind, a: [0, 0], b: [0, 0], source: "" }, { a, b }, bounds);
+}
+
+/** Whether two lists of elements are the same (places, kinds and order). */
+export function sameElements(x, y) {
+  return JSON.stringify(x) === JSON.stringify(y);
+}
