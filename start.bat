@@ -68,9 +68,10 @@ if not defined ANTHROPIC_API_KEY if not defined OPENAI_API_KEY if not defined GE
   echo [optional] No cloud API key set: put ANTHROPIC_API_KEY=... in .env to use Claude.
 )
 echo.
-echo Starting the UI on http://127.0.0.1:7860  - close this window to stop it.
+echo Starting the UI on http://127.0.0.1:7860  - press Ctrl+C, or close this window, to stop it.
 "%VPY%" -m drawing_identifier.cli ui --open
-pause
+rem keep the window open only when the app failed, so its error can be read
+if errorlevel 1 pause
 exit /b 0
 
 :cuda_torch

@@ -86,6 +86,8 @@ No setup knowledge needed: the launcher creates a private Python environment in 
 
    The first run installs about 1–2 GB of packages (mostly PyTorch for EasyOCR) and takes a few minutes. Later runs start in seconds.
 
+   To stop the app press **Ctrl+C** in its terminal (or close the window). It ends at once, even in the middle of an analysis with a model on the GPU: nothing is left to save at that point. On Windows, cmd may then ask *Terminate batch job (Y/N)?*: answer Y. The window stays open only when the app failed, so its error can be read.
+
 | Command | What it does |
 |---|---|
 | `start.bat` / `./start.sh` | UI, local OCR (Tesseract, EasyOCR, TrOCR) and the Claude / GPT / Gemini clients |
