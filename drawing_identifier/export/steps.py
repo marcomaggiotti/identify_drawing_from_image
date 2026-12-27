@@ -166,7 +166,13 @@ def snapshot(agent_name: str, ctx) -> np.ndarray | None:
 
 
 # ----------------------------------------------------------------------------- notebook HTML
-def _jpeg_uri(img: np.ndarray) -> str:
+PictureSource = Callable[[np.ndarray], str]  # a picture -> the ``src`` of its <img>
+
+
+def jpeg_uri(img: np.ndarray) -> str:
+    """The picture inside the page itself, as a JPEG ``data:`` URI: a saved notebook needs no other file.
+    The web UI links to files instead (:mod:`drawing_identifier.ui_pictures`), so a notebook sent again
+    and again while an analysis runs does not carry every picture each time."""
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 82])
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode() if ok else ""
 
@@ -222,24 +228,24 @@ CELL_LIST = "margin:4px 0 0 0;padding-left:20px;font-size:0.93em;line-height:1.4
 CARD_LIST = "margin:2px 0 0 0;padding-left:18px;line-height:1.4"
 
 
-def _cards(cell: dict) -> str:
+def _cards(cell: dict, pictures: PictureSource) -> str:
     """The cell's gallery: one card per diagram, its own picture (click to zoom) and bullet points."""
     cards = cell.get("cards") or []
     if not cards:
         return ""
     return (
         '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;margin-top:8px">'
-        f'{"".join(_card(card) for card in cards)}</div>'
+        f'{"".join(_card(card, pictures) for card in cards)}</div>'
     )
 
 
-def _card(card: dict) -> str:
+def _card(card: dict, pictures: PictureSource) -> str:
     """One diagram's card: its title, its picture and its sections of bullet points."""
     body = "".join(_card_section(sec) for sec in card.get("sections", []))
     return (
         '<div style="border:1px solid #ddd;border-radius:6px;padding:8px;background:rgba(127,127,127,0.04);font-size:0.9em">'
         f'<div style="font-family:monospace;font-weight:700;margin-bottom:4px">{html.escape(card.get("title", ""))}</div>'
-        f'{_zoomable(card.get("image"), CARD_PICTURE)}{body}</div>'
+        f'{_zoomable(card.get("image"), CARD_PICTURE, pictures)}{body}</div>'
     )
 
 
@@ -249,11 +255,11 @@ def _card_section(sec: dict) -> str:
     return title + _bullets(sec.get("points", []), CARD_LIST)
 
 
-def _zoomable(img: np.ndarray | None, style: str) -> str:
+def _zoomable(img: np.ndarray | None, style: str, pictures: PictureSource) -> str:
     """A picture that opens full screen when clicked (see :data:`ZOOM_JS`); nothing without one."""
     if img is None:
         return ""
-    return f'<img class="dz-zoom" src="{_jpeg_uri(img)}" title="Click to zoom" style="{style}">'
+    return f'<img class="dz-zoom" src="{html.escape(pictures(img))}" title="Click to zoom" style="{style}">'
 
 
 def _bullets(points: list[str], style: str) -> str:
@@ -270,17 +276,18 @@ def _points(cell: dict) -> str:
 
 def steps_html(
     snapshots: list[dict], title: str | None = None, *, running: str | bool | None = None, detail: str | None = None,
-    note: str | None = None,
+    note: str | None = None, pictures: PictureSource = jpeg_uri,
 ) -> str:
     """Notebook-style HTML: one cell per step, its summary and the page after it.
 
     While an analysis runs (the UI's live notebook) ``running`` adds an ``In [*]`` cell for the step
     in progress (the agent's name, or True before the first agent starts) with ``detail``, what it is
-    on; ``note`` adds a closing line, e.g. that the analysis was stopped.
+    on; ``note`` adds a closing line, e.g. that the analysis was stopped. ``pictures`` gives each
+    picture's ``src``: by default the picture itself, inside the page.
     """
     if not snapshots and not running and not note:
         return "<p>Run an analysis to see the page after every step.</p>"
-    cells = [_step_cell(i, c) for i, c in enumerate(snapshots, 1)]
+    cells = [_step_cell(i, c, pictures) for i, c in enumerate(snapshots, 1)]
     if running:
         cells.append(_running_cell(running if isinstance(running, str) else None, detail))
     if note:
@@ -291,7 +298,7 @@ def steps_html(
     return f'<div style="width:100%;font-size:15px">{head}{"".join(cells)}</div>'
 
 
-def _step_cell(i: int, c: dict) -> str:
+def _step_cell(i: int, c: dict, pictures: PictureSource) -> str:
     """Finished step ``i`` as a notebook cell: ``In [i]:``, the agent and its time, its summary and
     bullet points, then the page after it and its cards (a skipped step greyed out)."""
     skipped = c.get("skipped")
@@ -302,7 +309,7 @@ def _step_cell(i: int, c: dict) -> str:
         f'<div style="font-family:monospace"><b>{html.escape(c["agent"])}</b>'
         f' <span style="color:#888">· {c.get("seconds", 0):.2f}s</span></div>'
         f'<div style="margin-top:2px">{html.escape(c.get("summary", ""))}</div>{_points(c)}{_detail(c)}'
-        f'{_zoomable(c.get("image"), CELL_PICTURE)}{_cards(c)}</div></div>'
+        f'{_zoomable(c.get("image"), CELL_PICTURE, pictures)}{_cards(c, pictures)}</div></div>'
     )
 
 
