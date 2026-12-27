@@ -268,7 +268,8 @@ class DrawingDB:
 
         old_diagrams = [d for d in self.diagrams(file.id)]
         old_zones = [z for z in self.zones(file.id)]
-        diagram_docs = self._save_diagrams(file, g, page_img, old_diagrams)
+        pictures = {p.id: p.image for p in ctx.parts}  # each diagram's own picture, cut out by `separate`
+        diagram_docs = self._save_diagrams(file, g, page_img, old_diagrams, pictures)
         self._save_text_zones(file, g, page_img, diagram_docs, old_zones)
         for d in diagram_docs:
             self._link_zones(file.id, d)
@@ -281,9 +282,12 @@ class DrawingDB:
         return PageRef(blob=self.blobs.put_image(page_img), width=pw, height=ph, rotation=int(info.rotation or 0), crop=crop,
                        scale=float(info.scale or 1.0))
 
-    def _save_diagrams(self, file: FileDoc, g: DiagramGraph, page_img: np.ndarray, old: list[DiagramDoc]) -> list[DiagramDoc]:
+    def _save_diagrams(self, file: FileDoc, g: DiagramGraph, page_img: np.ndarray, old: list[DiagramDoc],
+                       pictures: dict[str, np.ndarray] | None = None) -> list[DiagramDoc]:
         """One diagram document per diagram of the analysis, re-using the old document it overlaps.
 
+        The stored crop is the diagram's own picture when the analysis cut one out (``pictures``, by
+        diagram id: only its own ink, as the Diagrams tab shows it), else its box on the page.
         Interpretations made by the analysis are replaced; those added later (VLM on the crop, a
         person) are kept. Old analysis diagrams that no longer exist are deleted unless a person
         interpreted them.
@@ -297,7 +301,8 @@ class DrawingDB:
             doc = _reused_or_new(file, box, old, used)
             doc.label, doc.bbox, doc.origin = d["id"], box, "analysis"
             doc.bboxOriginal = page_to_original(box, file.page)
-            doc.crop = self._image_ref(crop_diagram(page_img, d))
+            own = (pictures or {}).get(d["id"])
+            doc.crop = self._image_ref(own if own is not None else crop_diagram(page_img, d))
             doc.interpretations += self._analysis_interpretations(g, d)
             doc.consensus = diagram_consensus(doc.interpretations, self.consensus_params)
             out.append(self._save(doc))

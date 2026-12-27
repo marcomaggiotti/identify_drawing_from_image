@@ -1,7 +1,8 @@
 """One card per diagram: the diagram's own picture and what is known about it, in bullet points.
 
-Used by the Steps notebook (the ``diagrams``, ``vlm_analyst`` and ``diagram_check`` cells show a
-gallery of cards instead of one page with boxes) and by the Analyse tab's Diagrams view.
+Used by the Steps notebook (the ``separate``, ``diagrams``, ``vlm_analyst`` and ``diagram_check``
+cells show a gallery of cards instead of one page with boxes) and by the Analyse tab's Diagrams view.
+Every card shows the diagram's own picture, the one the ``separate`` step cut out for it.
 
 A card is a plain dict: ``{"title": str, "image": BGR array, "sections": [{"title": str,
 "points": [str, ...]}, ...]}``. The bullet points come from:
@@ -28,11 +29,8 @@ VERDICT_TEXT = {"correct": "✅ says the pipeline's reading is correct", "partly
                 "wrong": "❌ says the pipeline's reading is wrong"}
 
 
-def crop_image(image: np.ndarray, d: dict, max_side: int = CARD_SIDE) -> np.ndarray:
-    """The diagram cut out of the page (BGR), shrunk to ``max_side`` when larger."""
-    h, w = image.shape[:2]
-    x0, y0, x1, y1 = (int(round(v)) for v in d["bbox"])
-    crop = image[max(0, y0):min(h, y1), max(0, x0):min(w, x1)]
+def card_picture(crop: np.ndarray, max_side: int = CARD_SIDE) -> np.ndarray:
+    """A diagram's picture for a card (BGR), shrunk to ``max_side`` when larger."""
     if crop.ndim == 2:
         crop = cv2.cvtColor(crop, cv2.COLOR_GRAY2BGR)
     s = max_side / max(1, max(crop.shape[:2]))
@@ -119,6 +117,27 @@ def _size(d: dict) -> str:
 
 
 # --------------------------------------------------------------------------- the cards of each step
+def separate_cards(ctx) -> list[dict]:
+    """The ``separate`` step: each diagram cut out as its own picture, the one the next steps look at."""
+    return [
+        {"title": f"{p.id} · {p.size[0]}×{p.size[1]} px", "image": card_picture(p.image), "sections": [_part_section(p)]}
+        for p in ctx.parts
+    ]
+
+
+def _part_section(part) -> dict:
+    """Where a diagram's picture comes from and what it holds."""
+    x0, y0, x1, y1 = part.box
+    found = {"triage": "a region triage found", "loop": "a closed loop in the ink", "shape": "a shape"}
+    seeds = sorted({found.get(s.split(":")[0], s) for s in part.seeds})
+    return {"title": "Its own picture", "points": [
+        f"cut out of the page at ({x0}, {y0})–({x1}, {y1})",
+        f"only this diagram's ink, on white: {int(part.ink.sum())} ink pixels (its lines are never cut)",
+        *([f"found from {', '.join(seeds)}"] if seeds else []),
+        "the shapes, lines and words are looked for in this picture on its own",
+    ]}
+
+
 def diagram_cards(ctx) -> list[dict]:
     """The ``diagrams`` step: each diagram on its own, with what the agents found in it."""
     return [_card(ctx, d, [_pipeline_section(ctx.graph, d, ctx.config)]) for d in ctx.graph.diagrams]
@@ -219,7 +238,7 @@ def _consensus_section(c: dict) -> dict:
 
 def _card(ctx, d: dict, sections: list[dict]) -> dict:
     """A diagram's card: its id and size, its own picture, and its sections."""
-    return {"title": f"{d['id']} · {_size(d)}", "image": crop_image(ctx.image, d), "sections": sections}
+    return {"title": f"{d['id']} · {_size(d)}", "image": card_picture(ctx.diagram_picture(d)), "sections": sections}
 
 
 def _no_answer(title: str, error: str) -> dict:
@@ -227,7 +246,7 @@ def _no_answer(title: str, error: str) -> dict:
     return {"title": title, "points": [f"⚠️ no usable answer: {error[:160]}"]}
 
 
-CARDS = {"diagrams": diagram_cards, "vlm_analyst": reading_cards, "diagram_check": check_cards}
+CARDS = {"separate": separate_cards, "diagrams": diagram_cards, "vlm_analyst": reading_cards, "diagram_check": check_cards}
 
 
 def cards_for(agent: str, ctx) -> list[dict]:

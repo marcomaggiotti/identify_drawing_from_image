@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
+from dataclasses import replace
 from typing import Any
 
 import cv2
@@ -20,6 +21,7 @@ from ..vision.shapes import ShapeDetectorParams, detect_shapes
 from ..vision.text_layout import estimate_text_height, group_text
 from ..vision.topology import update_topology
 from .base import Agent, AgentReport, AnalysisContext
+from .parts import DIAGRAM_KEY, DiagramPart, diagram_entries, per_part, placed, part_of
 
 log = logging.getLogger(__name__)
 
@@ -257,17 +259,20 @@ class SeparateAgent(Agent):
     name = "separate"
     description = (
         "Split the ink into two channels right after triage, diagrams first: the diagram channel (the ink in the "
-        "diagram regions) goes on to the shape, line and text-layout steps; the text not related to the diagrams "
-        "is set aside for the Text only view and the text-blocks step. Nothing is cut when no diagram was found."
+        "diagram regions) is cut into one picture per diagram, and the shape, line and text-layout steps look at "
+        "each picture on its own; the text not related to the diagrams is set aside for the Text only view and the "
+        "text-blocks step. Nothing is cut when no diagram was found."
     )
     requires = ("triaged",)
     provides = ("separated",)
     invalidates = ("shapes", "connections", "text_regions", "topology", "verified", "eg", "text_blocks", "diagrams")
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
-        """Keep only the diagram channel in ``prep.ink``; the whole page stays in ``prep.ink_full`` and
-        the text channel in the ``far_text_mask`` artifact (the names the later steps and views read)."""
+        """Keep only the diagram channel in ``prep.ink`` (the whole page stays in ``prep.ink_full`` and
+        the text channel in the ``far_text_mask`` artifact), then cut each diagram out as its own
+        picture (``ctx.parts``), listed at once in ``graph.diagrams`` so the Diagrams tab shows them."""
         prep = ctx.prep
+        ctx.parts = []
         regions = (ctx.graph.page or {}).get("diagram_regions") or []
         if not self.config.separate.enabled:
             return AgentReport(self.name, "skipped: separate.enabled is false (every step sees all the ink)", skipped=True)
@@ -280,11 +285,27 @@ class SeparateAgent(Agent):
         ctx.artifacts["far_text_mask"] = text
         share = text.sum() / max(1, int(ink.sum()))
         prep.notes.append(f"text not related to the diagrams set aside: {share:.0%} of the ink")
-        return AgentReport(
-            self.name,
-            f"diagram channel: {len(regions)} region(s), {1 - share:.0%} of the ink; text channel: {share:.0%}",
-            {"n_regions": len(regions), "text_share": round(float(share), 3)},
+        summary = f"diagram channel: {len(regions)} region(s), {1 - share:.0%} of the ink; text channel: {share:.0%}"
+        if self.config.separate.one_image_per_diagram:
+            ctx.parts = self._cut_out(ctx, regions, lh)
+            ctx.graph.diagrams = [p.entry() for p in ctx.parts]
+            sizes = ", ".join(f"{p.id} {p.size[0]}×{p.size[1]}" for p in ctx.parts)
+            summary += f"; {len(ctx.parts)} diagram picture(s), each looked at on its own: {sizes}"
+        return AgentReport(self.name, summary, {"n_regions": len(regions), "text_share": round(float(share), 3), "n_diagrams": len(ctx.parts)})
+
+    def _cut_out(self, ctx: AnalysisContext, regions: list, lh: float) -> list:
+        """Each diagram of the channel as its own picture (:func:`~drawing_identifier.agents.parts.find_parts`),
+        found with the ``diagrams`` settings; the growth round a seed stays within the channel's margin
+        (further out is the next diagram, never the same one)."""
+        from ..vision.diagrams import DiagramParams
+        from .parts import find_parts
+
+        cfg, prep = self.config.diagrams, ctx.prep
+        params = DiagramParams(
+            faint_gray=cfg.faint_gray, min_area_lines2=cfg.min_area_lines2, grow_lines=min(cfg.grow_lines, self.config.separate.margin_lines),
+            pad_lines=cfg.pad_lines, whole_drawing=cfg.whole_drawing, frame_lines=cfg.frame_lines, split_lines=cfg.split_lines,
         )
+        return find_parts(prep.ink, prep.page_image, prep.gray, prep.stroke_width, lh, params, regions)
 
 
 def _keep_only_diagrams(prep, ink: np.ndarray, diagram: np.ndarray) -> None:
@@ -459,6 +480,10 @@ class DiagramsAgent(Agent):
         if not cfg.enabled:
             g.diagrams = []
             return AgentReport(self.name, "skipped: diagrams.enabled is false", skipped=True)
+        if ctx.parts:  # cut out by `separate`: the same diagrams, now with what was found in each picture
+            g.diagrams = diagram_entries(g, ctx.parts)
+            sizes = ", ".join(f"{p.id} {p.size[0]}x{p.size[1]}" for p in ctx.parts)
+            return AgentReport(self.name, f"{len(ctx.parts)} diagram(s), as cut out by separate: {sizes}", {"n_diagrams": len(ctx.parts)})
         # the diagram channel when `separate` ran (the prose cannot be taken in), else the whole page;
         # the line height is always measured on the whole page (the channel has few words)
         ink = prep.ink if "separated" in ctx.facts else prep.page_ink
@@ -477,6 +502,29 @@ class DiagramsAgent(Agent):
         g.diagrams = [d.to_dict() for d in found]
         sizes = ", ".join(f"{d.id} {d.bbox[2] - d.bbox[0]}x{d.bbox[3] - d.bbox[1]}" for d in found)
         return AgentReport(self.name, f"{len(found)} diagram(s)" + (f": {sizes}" if sizes else ""), {"n_diagrams": len(found)})
+
+
+# --------------------------------------------------------------------------- one picture per diagram
+def _pictures(ctx: AnalysisContext) -> list[tuple[Any, DiagramPart | None]]:
+    """What a perception step looks at: each diagram's picture on its own, as a working page, with
+    its diagram (after ``separate`` cut them out); else the working page as a whole, with None."""
+    if not ctx.parts:
+        return [(ctx.prep, None)]
+    return [(part.prep(ctx.prep), part) for part in ctx.parts]
+
+
+def _in_pictures(ctx: AnalysisContext) -> str:
+    """The end of a step's summary saying it looked at each diagram's picture on its own."""
+    return f" (in {len(ctx.parts)} diagram picture(s), each on its own)" if ctx.parts else ""
+
+
+def _moved_shapes(shapes: list[Shape], part: DiagramPart) -> list[Shape]:
+    """Copies of page shapes in the coordinates of a diagram's picture."""
+    from ..schema import DiagramGraph
+
+    moved = DiagramGraph(shapes=[s.model_copy(deep=True) for s in shapes])
+    moved.shift(-part.offset[0], -part.offset[1])
+    return moved.shapes
 
 
 # --------------------------------------------------------------------------- shapes
@@ -585,6 +633,16 @@ class ShapeDetectionAgent(Agent):
                 shapes.append(_local_shape(d))
         return len(local)
 
+    def _find(self, prep, detectors: set[str], relax: bool, overrides: dict[str, Any]) -> tuple[list[Shape], int, int]:
+        """The shapes in one picture (a diagram's, or the whole channel) with the configured
+        detectors, and how many detections the trained detector and the oval ensemble made."""
+        shapes: list[Shape] = []
+        if "cv" in detectors or (self._local_detector() is None and "spiral" not in detectors):
+            shapes = self._detect_cv(prep, self._params(prep, relax, overrides))
+        n_local = self._fuse_local(prep, shapes)
+        n_spiral = self._fuse_spiral(prep, shapes) if "spiral" in detectors else 0
+        return shapes, n_local, n_spiral
+
     @staticmethod
     def _store(g, shapes: list[Shape], mode: str, relax: bool) -> str:
         """Put the new shapes in the graph: ``merge`` adds only new outlines, ``replace`` swaps detector output.
@@ -608,15 +666,14 @@ class ShapeDetectionAgent(Agent):
         ``relax`` loosens the thresholds for faint drawings; ``overrides`` are the planner's
         numeric settings (``min_shape_scale``, ``gap_close_scale``, ``fit_threshold``).
         """
-        prep = ctx.prep
         relax = _flag(relax)
         detectors = set(self.config.shapes.detector.split("+"))
-        shapes: list[Shape] = []
-        if "cv" in detectors or (self._local_detector() is None and "spiral" not in detectors):
-            shapes = self._detect_cv(prep, self._params(prep, relax, overrides))
-        n_local = self._fuse_local(prep, shapes)
-        n_spiral = self._fuse_spiral(prep, shapes) if "spiral" in detectors else 0
-        summary = self._store(ctx.graph, shapes, mode, relax)
+        shapes, n_local, n_spiral = [], 0, 0
+        for prep, part in _pictures(ctx):  # each diagram's picture on its own (or the whole channel)
+            found, local, spiral = self._find(prep, detectors, relax, overrides)
+            shapes += placed(part, shapes=found).shapes if part is not None else found
+            n_local, n_spiral = n_local + local, n_spiral + spiral
+        summary = self._store(ctx.graph, shapes, mode, relax) + _in_pictures(ctx)
         if mode != "merge":
             n_triage = _add_triage_ovals(ctx.graph)
             if n_triage:
@@ -779,35 +836,59 @@ class ConnectionAgent(Agent):
     invalidates = ("text_regions", "topology", "verified", "eg", "text_blocks", "diagrams")
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
-        """Trace the connectors once the shape outlines are erased, and replace the detected ones on the graph."""
-        lines = self._trace(ctx)
+        """Trace the connectors once the shape outlines are erased (in each diagram's picture on its
+        own), and replace the detected ones on the graph."""
+        found = self._trace(ctx)
         g = ctx.graph
         g.connections = [c for c in g.connections if "cv" not in c.source]
-        for ln in lines:
-            g.connections.append(_connection(g.next_id("C"), ln))
-        n_heavy = sum(1 for ln in lines if ln.heavy)
-        n_arrow = sum(1 for ln in lines if ln.heads)
-        return AgentReport(self.name, f"{len(lines)} connector(s): {n_heavy} heavy, {n_arrow} arrow(s)", {"n_connections": len(lines)})
+        for c in found:
+            c.id = g.next_id("C")
+            g.connections.append(c)
+        n_heavy = sum(1 for c in found if c.heavy)
+        n_arrow = sum(1 for c in found if c.type == ConnectionType.ARROW)
+        return AgentReport(self.name, f"{len(found)} connector(s): {n_heavy} heavy, {n_arrow} arrow(s)" + _in_pictures(ctx), {"n_connections": len(found)})
 
-    def _trace(self, ctx: AnalysisContext) -> list:
-        """The lines left once the shape outlines are erased; keeps the masks later steps use as artifacts."""
-        prep = ctx.prep
-        cfg = self.config.connections
+    def _trace(self, ctx: AnalysisContext) -> list[Connection]:
+        """The lines left once the shape outlines are erased, on the page; keeps the page-sized masks
+        later steps use as artifacts (the ring round the outlines, the text and connector ink).
+
+        The ring and the text height are measured on the whole channel; the lines are traced in each
+        diagram's picture with the ring of its own shapes only."""
+        prep, cfg = ctx.prep, self.config.connections
         contours = [np.asarray(s.polygon) for s in ctx.graph.shapes if len(s.polygon) >= 3]
         ring = shape_ring_mask(prep.ink.shape, contours, prep.stroke_width)
-        text_height = estimate_text_height(prep.ink & ~ring, prep.stroke_width)
         params = LineParams(
             stroke_width=prep.stroke_width,
             heavy_ratio=cfg.heavy_ratio,
             min_line_scale=cfg.min_line_scale,
-            min_length_px=MIN_LINE_TEXT_HEIGHTS * text_height,
+            min_length_px=MIN_LINE_TEXT_HEIGHTS * estimate_text_height(prep.ink & ~ring, prep.stroke_width),
             max_bulge=cfg.max_bulge,
             max_turn_deg=cfg.max_turn_deg,
         )
-        lines, text_mask, conn_mask = extract_lines(prep.ink, ring, params)
+        if not ctx.parts:
+            lines, text_mask, conn_mask = extract_lines(prep.ink, ring, params)
+            ctx.artifacts.update({"ring": ring, "text_mask": text_mask, "connector_mask": conn_mask})
+            band = _oval_band(ctx.graph.shapes, prep, cfg.oval_band)
+            return [_connection("", ln) for ln in lines if not _along_an_oval(ln, band)]
+        return self._trace_parts(ctx, params)
+
+    def _trace_parts(self, ctx: AnalysisContext, params: LineParams) -> list[Connection]:
+        """The lines of every diagram's picture, each traced with the ring of the diagram's own shapes."""
+        prep, cfg = ctx.prep, self.config.connections
+        ring, text_mask, conn_mask = (np.zeros(prep.ink.shape, bool) for _ in range(3))
+        found: list[Connection] = []
+        for part in ctx.parts:
+            local = part.prep(prep)
+            own = _moved_shapes([s for s in ctx.graph.shapes if part_of(s, ctx.parts) is part], part)
+            contours = [np.asarray(s.polygon) for s in own if len(s.polygon) >= 3]
+            part_ring = shape_ring_mask(local.ink.shape, contours, prep.stroke_width)
+            lines, part_text, part_conn = extract_lines(local.ink, part_ring, params)
+            for page_mask, part_mask in ((ring, part_ring), (text_mask, part_text), (conn_mask, part_conn)):
+                part.paste(page_mask, part_mask.astype(bool))
+            band = _oval_band(own, local, cfg.oval_band)
+            found += placed(part, connections=[_connection("", ln) for ln in lines if not _along_an_oval(ln, band)]).connections
         ctx.artifacts.update({"ring": ring, "text_mask": text_mask, "connector_mask": conn_mask})
-        band = _oval_band(ctx.graph.shapes, prep, cfg.oval_band)
-        return [ln for ln in lines if not _along_an_oval(ln, band)]
+        return found
 
 
 OVAL_TYPES = (ShapeType.ELLIPSE, ShapeType.CIRCLE, ShapeType.ROUNDED_RECTANGLE)
@@ -880,20 +961,43 @@ class TextLayoutAgent(Agent):
         text_mask = ctx.artifacts.get("text_mask")
         if text_mask is None:
             text_mask = ctx.prep.ink
-        blobs, th = group_text(text_mask, ctx.artifacts.get("ring"), ctx.prep.stroke_width)
+        if ctx.parts:
+            blobs, th, method = self._words_of_parts(ctx, text_mask)
+        else:
+            found, th, method = self._words(ctx.prep.image, text_mask, ctx.artifacts.get("ring"), ctx)
+            blobs = [(b, None) for b in _inside_diagrams(ctx, found)]
         ctx.text_height = th
-        method = "ink grouping"
-        if self.config.text.regions == "craft":
-            blobs, method = _craft_blobs(ctx, text_mask, blobs)
-        blobs = _inside_diagrams(ctx, blobs)
         prose = self._text_channel(ctx) if self.config.text.scope == "page" else []
-        _store_text_regions(ctx.graph, [(b, "diagram") for b in blobs] + [(b, "text") for b in prose])
+        _store_text_regions(ctx.graph, [(b, "diagram", part) for b, part in blobs] + [(b, "text", None) for b in prose])
         extra = f" + {len(prose)} in the text channel" if prose else ""
         return AgentReport(
             self.name,
-            f"{len(blobs)} text region(s) by {method}{extra}, text height ~{th:.0f}px",
+            f"{len(blobs)} text region(s) by {method}{extra}, text height ~{th:.0f}px" + _in_pictures(ctx),
             {"n_texts": len(blobs), "n_text_channel": len(prose), "text_height": th},
         )
+
+    def _words(self, image: np.ndarray, text_mask: np.ndarray, ring: np.ndarray | None, ctx: AnalysisContext,
+               th: float | None = None) -> tuple[list, float, str]:
+        """The words of one picture (its text ink, kept from crossing the outlines in ``ring``), the
+        text height used and how they were found (ink grouping, or CRAFT when configured)."""
+        blobs, th = group_text(text_mask, ring, ctx.prep.stroke_width, th)
+        if self.config.text.regions != "craft":
+            return blobs, th, "ink grouping"
+        blobs, method = _craft_blobs(image, text_mask, blobs, ctx.graph)
+        return blobs, th, method
+
+    def _words_of_parts(self, ctx: AnalysisContext, text_mask: np.ndarray) -> tuple[list, float, str]:
+        """The words of every diagram's picture, each grouped on its own (with one text height for
+        all, measured on the whole channel), moved to the page: (word, diagram) pairs."""
+        th = estimate_text_height(text_mask, ctx.prep.stroke_width)
+        ring = ctx.artifacts.get("ring")
+        blobs, method = [], "ink grouping"
+        for part in ctx.parts:
+            own = part.crop(text_mask) & part.ink
+            found, _, method = self._words(part.image, own, part.crop(ring) if ring is not None else None, ctx, th)
+            x0, y0 = part.offset
+            blobs += [(replace(b, bbox=(b.bbox[0] + x0, b.bbox[1] + y0, b.bbox[2] + x0, b.bbox[3] + y0)), part.id) for b in found]
+        return blobs, th, method
 
     @staticmethod
     def _text_channel(ctx: AnalysisContext) -> list:
@@ -927,34 +1031,40 @@ SAME_REGION_IOU = 0.6  # a region this close to one read before keeps that readi
 NEW_REGION_CONFIDENCE = 0.5
 
 
-def _craft_blobs(ctx: AnalysisContext, text_mask: np.ndarray, blobs: list) -> tuple[list, str]:
-    """Text regions from the CRAFT detector; falls back to the ink grouping when it is not installed."""
+def _craft_blobs(image: np.ndarray, text_mask: np.ndarray, blobs: list, g) -> tuple[list, str]:
+    """Text regions of a picture from the CRAFT detector; falls back to the ink grouping (``blobs``)
+    when it is not installed, with a note on the graph ``g``."""
     from ..vision.text_layout import TextBlob, craft_regions
 
     try:
-        boxes = craft_regions(ctx.prep.image)
+        boxes = craft_regions(image)
     except Exception as e:  # missing easyocr / weights: keep the morphological regions
-        ctx.graph.notes.append(f"CRAFT text regions unavailable ({e.__class__.__name__}); used ink grouping")
+        note = f"CRAFT text regions unavailable ({e.__class__.__name__}); used ink grouping"
+        if note not in g.notes:
+            g.notes.append(note)
         return blobs, "ink grouping"
     found = [TextBlob(b, int(text_mask[b[1] : b[3], b[0] : b[2]].sum()), 1) for b in boxes]
     return [b for b in found if b.ink_pixels > 0], "CRAFT"  # drop boxes over erased outlines / connectors only
 
 
 def _store_text_regions(g, blobs: list) -> None:
-    """Replace the detected text regions on the graph; ``blobs`` are (region, channel) pairs.
+    """Replace the detected text regions on the graph; ``blobs`` are (region, channel, diagram)
+    triples (the diagram whose picture the word was found in, or None).
 
     A region where a VLM already put a text is skipped (that text keeps its transcription);
     on a re-run, a region matching one read before keeps what was read. Text of the text
     channel carries ``attributes["channel"] = "text"``."""
     previous = [t for t in g.texts if "cv" in t.source]
     g.texts = [t for t in g.texts if "cv" not in t.source]
-    for b, channel in blobs:
+    for b, channel, diagram in blobs:
         box = BBox.from_xyxy(*b.bbox)
         if any(t.bbox.iou(box) > TEXT_DUPLICATE_IOU for t in g.texts):
             continue
         item = TextItem(id=g.next_id("T"), bbox=box, confidence=NEW_REGION_CONFIDENCE, source=["cv"])
         if channel == "text":
             item.attributes["channel"] = "text"
+        if diagram is not None:
+            item.attributes[DIAGRAM_KEY] = diagram
         old = max(previous, key=lambda t: t.bbox.iou(box), default=None)
         if old is not None and old.text and old.bbox.iou(box) > SAME_REGION_IOU:
             item.text, item.confidence, item.crossed_out, item.source = old.text, old.confidence, old.crossed_out, list(old.source)
@@ -970,14 +1080,18 @@ class TopologyAgent(Agent):
     invalidates = ("eg", "text_blocks", "diagrams")  # the existential-graph reading is built on the topology
 
     def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
-        """Recompute every relation between shapes, texts and line ends."""
-        update_topology(
-            ctx.graph,
-            ctx.sw,
-            ctx.th,
-            near_scale=self.config.text.near_scale,
-            attach_scale=self.config.connections.attach_scale,
-        )
+        """Recompute every relation between shapes, texts and line ends; after ``separate`` cut the
+        diagrams out, only between the elements of the same diagram (two diagrams whose boxes
+        overlap never nest in each other or share a line)."""
+
+        def relate(g) -> None:
+            """Every relation among the elements of ``g``."""
+            update_topology(g, ctx.sw, ctx.th, near_scale=self.config.text.near_scale, attach_scale=self.config.connections.attach_scale)
+
+        if ctx.parts:
+            per_part(ctx.graph, ctx.parts, relate)
+        else:
+            relate(ctx.graph)
         g = ctx.graph
         n_contains = sum(1 for r in g.relations if r.type.value == "contains")
         n_conn = sum(1 for r in g.relations if r.type.value == "connected")

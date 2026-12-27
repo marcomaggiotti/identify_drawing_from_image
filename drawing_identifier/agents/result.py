@@ -50,10 +50,9 @@ class AnalysisResult:
         return text_only_view(self.context.page_image, mask, self.graph.text_blocks, frame=frame)
 
     def diagram_crops(self) -> list[tuple[dict, np.ndarray]]:
-        """Each diagram found on the page with its crop of the (upright) working image."""
-        from ..vision.diagrams import crop
-
-        return [(d, crop(self.context.image, d)) for d in self.graph.diagrams]
+        """Each diagram found on the page with its own picture: the one ``separate`` cut out for it
+        (only its own ink), else its crop of the (upright) working image."""
+        return [(d, self.context.diagram_picture(d)) for d in self.graph.diagrams]
 
     def drawings_only(self) -> np.ndarray | None:
         """The page with only the diagrams on white paper, or None when nothing was cut out.

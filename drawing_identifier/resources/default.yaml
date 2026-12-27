@@ -108,6 +108,7 @@ triage:                   # the page survey finds the hand-drawn diagrams first 
 separate:                 # right after triage: split the ink into the diagram channel and the text channel
   enabled: true           # false (--keep-all-ink): every step sees all the ink, prose included
   margin_lines: 0.5       # ink this far round a diagram region (in text lines) stays with the diagram
+  one_image_per_diagram: true  # cut each diagram out as its own picture: shapes, lines and text are found in each one on its own
 
 shapes:
   detector: cv            # "+" combination of cv, yolo, spiral (oval ensemble), e.g. cv+spiral
