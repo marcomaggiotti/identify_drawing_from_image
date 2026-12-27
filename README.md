@@ -500,13 +500,16 @@ Mark the diagrams of a page yourself, and the app checks whether its analysis fi
 diagram to a test case**. The form starts with what the app found in that diagram: its words, its
 EGIF, and the same element editor: the diagram enlarged and turned upright as the analysis turned
 the page, the app's lines and ovals drawn over it, and the list of them beside it with the app's
-names (`🟢 O1 · oval · the app's S1 ellipse`). Correct it to what is really drawn, in the list or by
-hand, pick a case or type a new name (a new case is made from the analysed page), and press
-**Add to the test case**. Go from diagram to diagram in the gallery: each one keeps your changes
-(and its words and EGIF) until you add it, and the message names the diagrams changed but not
-added yet. A turn chosen for one diagram is used for the others and saved with the case. Adding
-the same diagram again replaces it instead of marking it twice. A case of another page (another
-image size) is refused.
+names (`🟢 O1 · oval · the app's S1 ellipse`). The list holds the lines and shapes of the segments
+shown above it; the texts among the segments (T1, T2…) are the **Expected words**. Correct it to what
+is really drawn, in the list or by hand, pick a case or type a new name (a new case is made from the
+analysed page), and press **Add to the test case**. Go from diagram to diagram in the gallery: each
+one keeps your changes (and its words and EGIF) until you add it, and the message names the diagrams
+changed but not added yet. The form can be opened while the analysis still runs, or between two
+steps: what you did not change follows what the app reads next, what you changed stays. A new
+analysis of the page starts afresh. A turn chosen for one diagram is used for the others and saved
+with the case. Adding the same diagram again replaces it instead of marking it twice. A case of
+another page (another image size) is refused.
 
 Each of your diagrams is paired with one of the app's by box overlap (IoU):
 
@@ -776,8 +779,10 @@ drawing_identifier/
   cli/           drawid commands, one module per group: analysis, evaluation, data, database, testcases, training
   testcases/     test cases marked by a person: model, store, found (the app's diagrams), compare, report, view, drawing
                  strokes.py, drawing_pad.py, editor.py (+ ui_element_editor.py): the test case editor: drawing pad (strokes read back), element list (kind, move, size, delete, add), turn
+                 pad_version.py: an unseen mark on the pad, so a pad the browser sends late is never read as another diagram's drawing
   eg.py          existential-graph interpreter (EGIF + first-order logic)   workflow.py  editable agent workflow
   ui.py (Analyse tab), ui_bench.py (Benchmark), ui_database.py (Database), ui_testcases.py (Test cases), ui_agents.py (Agents), ui_workflow.py + resources/workflow_editor.* (Workflow),
+  ui_diagram_view.py (a picked diagram and its segments), ui_diagram_case.py (its "Add to a test case" form), ui_uploads.py (Windows: a file being sent is never overwritten),
   ui_vlm.py (VLM readings panel), ui_progress.py (progress bar), ui_components.py (shared component bag)
   progress.py    progress events   step_tools.py  the tools and settings shown for each workflow step
 configs/example.yaml   examples/images   testcases/ (your marked pages)   scripts/download_fonts.py   tests/

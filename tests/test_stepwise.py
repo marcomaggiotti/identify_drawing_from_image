@@ -52,6 +52,7 @@ def test_steps_run_one_by_one_in_the_order_clicked(tmp_path, simple_drawing):
     assert buttons["connections"]["value"].startswith("▶")  # ready now
     assert "`preprocess` → `shapes`" in out[1 + len(STEPS)]
     assert getattr(out[1 + len(STEPS) + 1], "shape", None) is not None  # the detections picture
+    assert out[1 + len(STEPS) + 1 + _ResultViews.OUTPUTS.index("shown")].run == session.id  # every step belongs to one analysis
 
     _click(gr, "preprocess", session, values)  # done once: skipped, the shapes stay
     assert session.context.graph.shapes and session.context.snapshots[-1]["skipped"]

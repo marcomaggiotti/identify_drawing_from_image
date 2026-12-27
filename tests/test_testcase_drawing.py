@@ -49,8 +49,8 @@ def test_freehand_strokes_on_the_pad():
     lines, ovals = read_strokes(value, view)
     assert len(lines) == 1 and lines[0].heavy and len(ovals) == 1
     a, b = sorted([lines[0].a, lines[0].b])
-    assert _near(a, [view.x + 40 / view.k, view.y + 200 / view.k], 4)
-    assert b[0] == pytest.approx(view.x + 274 / view.k, abs=4)
+    assert _near(a, view.to_file(40, 200), 4)
+    assert b[0] == pytest.approx(view.to_file(274, 200)[0], abs=4)
 
 
 def test_an_empty_or_missing_pad_reads_as_nothing():
@@ -112,12 +112,15 @@ def test_pad_writes_each_picture_it_sends_once(tmp_path, monkeypatch):
     pad.GRADIO_CACHE = str(tmp_path)
     sent = pad.postprocess(value)
     files = drawing_pad.picture_files(value, tmp_path)
-    assert sent.background.path == files["background"] and sent.composite.path == files["composite"]
-    for key in ("background", "composite"):
-        assert np.array_equal(np.array(Image.open(files[key])), value[key])  # PNG: the brushes' colours exact
-        assert hash_file(files[key]) == Path(files[key]).parent.name  # the folder Gradio looks in...
-        assert pad.move_resource_to_block_cache(files[key]) == files[key]  # ... so it copies nothing
-    assert len(sent.layers) == len(value["layers"])
+    assert sent.background.path == files["background"] and [x.path for x in sent.layers] == files["layers"]
+    assert sent.composite is None  # Gradio would show it under the strokes: an erased one would still be seen
+    for file, picture in ((files["background"], value["background"]), (files["layers"][0], value["layers"][0])):
+        assert np.array_equal(np.array(Image.open(file)), picture)  # PNG: the brushes' colours exact
+        assert hash_file(file) == Path(file).parent.name  # the folder Gradio looks in...
+        assert pad.move_resource_to_block_cache(file) == file  # ... so it copies nothing
+        # the browser uploads the pad's pictures again as background.png and layer_0.png, also with the same
+        # content: never onto the file it may still be fetching
+        assert Path(file).name.startswith("pad_")
 
     monkeypatch.setattr(drawing_pad.os, "replace", lambda *a: pytest.fail("a picture already there was written again"))
     assert drawing_pad.picture_files(value, tmp_path) == files

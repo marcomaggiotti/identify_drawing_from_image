@@ -152,6 +152,8 @@ class _TestCaseActions:
         """Wire every event of the tab to its handler."""
         ui, ed = self.ui, self.editor
         turns = ed.connect()
+        in_turn, on_page = ed.in_turn(), ed.in_turn(ui.page)  # where it shows that the app is working
+        last_pick = {"trigger_mode": "always_last"}  # picked again before the first pick was shown: the last counts
         drawing = [*ed.outputs(), ui.drafts]  # the editor, then the diagrams kept with their changes
         keep = [ed.draft, ed.pad, ui.drafts]  # what a handler needs to keep the open diagram's changes
         shown = [ui.case, ui.points, ui.box, ui.page, ui.marked, ui.sel, ui.result, *drawing]
@@ -159,16 +161,16 @@ class _TestCaseActions:
         assert (len(form), len(drawing), len(shown)) == (FORM, DRAWING, SHOWN), "the output counts at the top of this module are out of date"
         tab.select(self.on_refresh, ui.case, ui.cases)
         ui.refresh.click(self.on_refresh, ui.case, ui.cases)
-        ui.cases.input(self.on_case, [ui.cases, ui.results, *keep], shown)
-        ui.create.click(self.on_create, [ui.new_name, ui.new_image, ui.results, *keep], [ui.cases, *shown, ui.new_name, ui.new_image])
-        ui.delete.click(self.on_delete, [ui.case, ui.drafts], [ui.cases, *shown])
+        ui.cases.input(self.on_case, [ui.cases, ui.results, *keep], shown, **on_page, **last_pick)
+        ui.create.click(self.on_create, [ui.new_name, ui.new_image, ui.results, *keep], [ui.cases, *shown, ui.new_name, ui.new_image], **on_page)
+        ui.delete.click(self.on_delete, [ui.case, ui.drafts], [ui.cases, *shown], **on_page)
         ui.page.select(self._click_handler(), [ui.case, ui.points, ui.results], [ui.points, ui.box, ui.page, ui.sel])
-        ui.mark.click(self.on_mark, [ui.case, ui.box, *form, ui.results, *keep], [ui.points, ui.box, ui.page, ui.marked, ui.sel, *form, *drawing])
-        ui.marked.input(self.on_pick_marked, [ui.case, ui.marked, *keep], [*form, *drawing])
+        ui.mark.click(self.on_mark, [ui.case, ui.box, *form, ui.results, *keep], [ui.points, ui.box, ui.page, ui.marked, ui.sel, *form, *drawing], **on_page)
+        ui.marked.input(self.on_pick_marked, [ui.case, ui.marked, *keep], [*form, *drawing], **in_turn, **last_pick)
         ui.save.click(self.on_save, [ui.case, ui.marked, ui.egif, ui.text, ui.results], [ui.page, ui.sel])
-        ui.save_drawing.click(self.on_save_drawing, [ui.case, ed.draft, ed.pad, ui.drafts, ui.results], [ui.page, ui.sel, *drawing])
-        ui.reset_drawing.click(self.on_reset_drawing, [ui.case, ui.marked, ui.drafts], drawing)
-        ui.unmark.click(self.on_unmark, [ui.case, ui.marked, ui.results, ui.drafts], [ui.page, ui.marked, ui.sel, *drawing])
+        ui.save_drawing.click(self.on_save_drawing, [ui.case, ed.draft, ed.pad, ui.drafts, ui.results], [ui.page, ui.sel, *drawing], **in_turn)
+        ui.reset_drawing.click(self.on_reset_drawing, [ui.case, ui.marked, ui.drafts], drawing, **in_turn)
+        ui.unmark.click(self.on_unmark, [ui.case, ui.marked, ui.results, ui.drafts], [ui.page, ui.marked, ui.sel, *drawing], **on_page)
         for turn in turns:  # a turn is the whole case's: saved, and the page shown with it
             turn.then(self.on_turned, [ui.case, ed.draft, ui.results], ui.page)
         settings = [ui.workflow, ui.no_vlm]

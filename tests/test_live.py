@@ -122,6 +122,7 @@ def test_the_diagrams_tab_fills_in_as_soon_as_the_diagrams_are_found(tmp_path):
     before the end, and only again when the diagrams change."""
     gr = pytest.importorskip("gradio")
     from drawing_identifier.ui import _ResultViews, _analysis_handler
+    from drawing_identifier.ui_diagram_view import DiagramSegments
 
     outs = list(_analysis_handler(gr, None)(None, *_handler_values("examples/images/two_diagrams_rotated.png"), progress=lambda *a, **k: None))
     gal, steps = _ResultViews.OUTPUTS.index("diagrams_gal"), _ResultViews.OUTPUTS.index("steps")
@@ -131,6 +132,10 @@ def test_the_diagrams_tab_fills_in_as_soon_as_the_diagrams_are_found(tmp_path):
     first = live[filled[0]]
     assert len(first[gal]) >= 1 and "diagrams</b>" in first[steps]  # right after the diagrams step's cell
     assert "In&nbsp;[*]:" in first[steps]  # the analysis is still running
-    assert first[_ResultViews.OUTPUTS.index("shown")] is not None  # the diagram view can be used at once
-    assert "near the end of the analysis" in first[_ResultViews.OUTPUTS.index("check_md")]  # not "no VLM"
     assert len(filled) < len(live)  # unchanged diagrams are not sent again at every step
+    shown = [o[_ResultViews.OUTPUTS.index("shown")] for o in [*(live[i] for i in filled), outs[-1]]]
+    assert all(s.running for s in shown[:-1]) and not shown[-1].running
+    assert len({s.run for s in shown}) == 1  # one analysis: the diagram the person has open stays open
+    view = DiagramSegments(gr)
+    check = view.open(shown[0], 0)[view.OPEN.index("check_md")]  # the diagram view can be used at once
+    assert "near the end of the analysis" in check  # not "no VLM"
