@@ -268,6 +268,9 @@ def _result_views(gr, config_path: str | None = None) -> _ResultViews:
                 interactive=False,
             )
         with gr.Tab("Steps (notebook)", id="steps"):  # fills in step by step while the analysis runs
+            from .ui_regions import build_region_editor
+
+            v.regions = build_region_editor(gr)  # the triage rectangles on the page, corrected by hand, beside their table
             v.steps = gr.HTML(steps_html([]), js_on_load=STEPS_ZOOM_JS)  # click a picture to zoom
     v.shown = gr.State(None)  # the last analysis (page and graph), for the diagram view
     v.picked = gr.State(None)  # the diagram (and segment) picked in the Diagrams tab
@@ -424,12 +427,12 @@ def _diagram_views(gr, found, page_path: str | None, run: str) -> tuple:
     from .ui_diagram_view import Shown
     from .ui_vlm import diagram_caption, diagrams_markdown
 
-    image, graph, pictures = found
+    image, graph, pictures, page = found
     path = page_path if isinstance(page_path, str) else None
     shown = Shown(image, graph, pictures=pictures)
     gallery = [(shown.picture(d)[:, :, ::-1], diagram_caption(d)) for d in graph.diagrams]
     return (gallery, diagrams_markdown(graph, True),
-            *DiagramSegments(gr).after_analysis(image, graph, path, pictures, run=run, running=True))
+            *DiagramSegments(gr).after_analysis(image, graph, path, pictures, run=run, running=True, page=page))
 
 
 def _stopped_views(gr, live) -> tuple:
@@ -517,7 +520,7 @@ def _views_of(gr, res, md: str, crop_diagrams: bool, page_path: str | None, run:
         [(img[:, :, ::-1], diagram_caption(d)) for d, img in res.diagram_crops()],
         diagrams_markdown(res.graph, crop_diagrams),
         *DiagramSegments(gr).after_analysis(res.context.image, res.graph, page_path if isinstance(page_path, str) else None,
-                                            res.context.diagram_pictures(), run=run),
+                                            res.context.diagram_pictures(), run=run, page=res.context.page_image),
     )
 
 

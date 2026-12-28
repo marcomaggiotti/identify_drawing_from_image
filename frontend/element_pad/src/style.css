@@ -41,3 +41,5 @@
 .ep-placeholder { padding: 24px; text-align: center; color: var(--body-text-color-subdued, #6b7280);
   border: 1px dashed var(--border-color-primary, #ccc); border-radius: 8px; }
 @media (max-width: 760px) { .ep { flex-direction: column; } .ep-side { width: 100%; } }
+.ep.rp { display: block; }
+.rp-name { paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
