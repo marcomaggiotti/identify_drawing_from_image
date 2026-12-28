@@ -373,6 +373,12 @@ In the web UI the notebook links to its pictures: each one is saved once, as a J
 - The buttons show where you are: **✓** done, **▶** ready (highlighted), **·** needs another step first. Clicking a step that is not ready says which step it needs (e.g. *shapes needs preprocessed first: run preprocess*). A done step can be run again, except preprocess, which is done once.
 - Under the buttons: the steps run so far, in order (e.g. `preprocess → triage → shapes`), and what is available for the next ones.
 - **✔ Finish** does what the full analysis does at the end (final nesting, tidy ids, the readings built on them) and saves to the database when that box is ticked. **↺ Start over** begins again; uploading another image or changing a setting does it too, at the next click.
+- **Diagram rectangles:** after any analysis, full or step by step, the table under the buttons lists the rectangles triage found: D1, D2… with x and y (top-left corner) and width and height, in pixels of the working page that the Steps notebook shows. The triage cell of the notebook lists them too. Change a value, add a row for a diagram triage missed, or delete a wrong one, then press **↻ Re-run triage with these rectangles**:
+  - triage uses your rectangles as they are, instead of looking for the diagrams. It does not ask the VLM again; the VLM's earlier description of the page is kept.
+  - the earlier cut-out is undone first, and every step built on the old rectangles is marked to be run again.
+  - with **then re-run the steps after triage** ticked, the steps after triage run again on the new rectangles: the ones this session had run, or the whole analysis after triage if there was no step session yet (for example after a full Analyse). Steps that cannot run (a VLM step without a VLM) are passed over.
+  - separate takes a rectangle you give as it is: no margin around it, and no figure outside it is brought in. A piece of ink that is mostly inside is still kept whole, so a line leaving the diagram is not cut.
+- The same is available to code and to the planner: `toolkit.call("triage", {"regions": [[x0, y0, x1, y1], ...]})`.
 
 ## The Agents tab and the VLM's own reading
 

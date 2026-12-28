@@ -47,6 +47,9 @@ TOOL_ARGS: dict[str, dict[str, tuple[Any, Any]]] = {
         "fit_threshold": (float | None, Field(None, gt=0, le=1, description="how well an outline must fit a regular shape (0-1)")),
         "gap_close_scale": (float | None, Field(None, ge=0, description="pen gaps to close, in stroke widths")),
     },
+    "triage": {
+        "regions": (list[list[float]] | None, Field(None, description="diagram rectangles [x0, y0, x1, y1] in page pixels, used instead of finding them")),
+    },
     "text_reader": {
         "force": (bool | None, Field(None, description="re-read texts that already have a reading")),
         "ids": (list[str] | None, Field(None, description="read only these text ids, e.g. ['T3', 'T7']")),

@@ -195,20 +195,39 @@ class TriageAgent(Agent):
     requires = ("preprocessed",)
     provides = ("triaged",)
     uses_vlm = True
+    # run again (e.g. with rectangles a person corrected), everything built on the old regions is stale
+    invalidates = ("separated", "shapes", "connections", "text_regions", "text_read", "topology", "verified", "eg",
+                   "text_blocks", "diagrams", "vlm_analysis", "diagram_check")
 
-    def run(self, ctx: AnalysisContext, **_: Any) -> AgentReport:
-        """Measure the page's mix of writing and diagrams; a VLM, when available, refines the shares."""
-        survey = self._classical(ctx.prep)
-        survey.update(self._ask_vlm(ctx.prep.page_image))
+    def run(self, ctx: AnalysisContext, regions: list | None = None, **_: Any) -> AgentReport:
+        """Find the diagram regions and measure the page's mix of writing and diagrams; a VLM, when
+        available, refines the shares.
+
+        ``regions``, when given, are the diagram rectangles ``[x0, y0, x1, y1]`` (working-page
+        pixels) a person drew or corrected: they are used as they are instead of being found, and
+        the VLM is not asked again (its earlier description of the page is kept). Run a second
+        time, triage first puts back the whole page the ``separate`` step had cut down, so the
+        next steps start again from the new regions.
+        """
+        restore_before_separate(ctx)
+        given = _given_regions(regions, ctx.prep.size)
+        survey = self._classical(ctx.prep, given)
+        if given is None:
+            survey.update(self._ask_vlm(ctx.prep.page_image))
+        else:
+            earlier = ctx.graph.page or {}
+            survey.update({k: earlier[k] for k in ("diagram_kinds", "description") if k in earlier})
         g = ctx.graph
         g.page = survey
         if survey.get("description") and not g.summary:
             g.summary = survey["description"]
         mix = ", ".join(f"{k} {v:.0%}" for k, v in survey["contents"].items() if v >= 0.01) or "no ink"
+        boxes = region_table(survey["diagram_regions"])
+        where = "; ".join(f"{r['id']} at ({r['x']}, {r['y']}) {r['width']}×{r['height']}" for r in boxes)
         return AgentReport(
             self.name,
-            f"page: {mix}; {len(survey['diagram_regions'])} diagram region(s) ({survey['method']})",
-            {"contents": survey["contents"], "n_diagram_regions": len(survey["diagram_regions"]), "ink_fraction": survey["ink_fraction"]},
+            f"page: {mix}; {len(boxes)} diagram region(s) ({survey['method']})" + (f": {where}" if where else ""),
+            {"contents": survey["contents"], "n_diagram_regions": len(boxes), "ink_fraction": survey["ink_fraction"], "regions": boxes},
         )
 
     def _ask_vlm(self, image: np.ndarray) -> dict[str, Any]:
@@ -222,11 +241,13 @@ class TriageAgent(Agent):
             return {}
         return _vlm_survey(ans)
 
-    def _classical(self, prep) -> dict[str, Any]:
+    def _classical(self, prep, given: list[list[int]] | None = None) -> dict[str, Any]:
         """The diagram regions found first (vision.diagram_first), and the share of the ink inside them.
 
         Done before any shape or text step, on the whole page: the regions decide what the
         ``separate`` step keeps for the diagram channel, so the later steps never see the prose.
+        With ``given`` regions (a person's rectangles) those are the regions, and only the ovals
+        inside them are kept as cuts for the shape step.
         """
         from ..vision.diagram_first import DiagramFirstParams, find_diagram_regions
         from ..vision.text_blocks import line_height
@@ -237,13 +258,18 @@ class TriageAgent(Agent):
         params = DiagramFirstParams(**self.config.triage.diagram_first)
         ovals: list = []
         regions = find_diagram_regions(ink, prep.stroke_width, lh, params, gray=prep.page_gray, ovals=ovals)
+        if given is not None:
+            from ..vision.diagram_first import Region
+
+            regions = [Region(tuple(b), [GIVEN_REASON]) for b in given]
+            ovals = [o for o in ovals if any(_centre_in(o[0], b) for b in given)]
         inside = np.zeros(ink.shape, bool)
         for r in regions:
             x0, y0, x1, y1 = r.box
             inside[y0:y1, x0:x1] = True
         diagram = float((inside & ink).sum()) / total if total else 0.0
         return {
-            "method": "classical",
+            "method": "classical" if given is None else "given",
             "contents": {"prose": round(1.0 - diagram, 3), "diagram": round(diagram, 3), "formula": 0.0, "drawing": 0.0},
             "diagram_regions": [r.to_list() for r in regions],
             # every oval, open or broken ones included, with its outline: the shape step adds them as cuts
@@ -252,6 +278,72 @@ class TriageAgent(Agent):
             "line_height": round(float(lh), 1),
             "ink_fraction": round(total / ink.size, 4) if ink.size else 0.0,
         }
+
+
+GIVEN_REASON = "given by you"  # why a region counts when a person drew or corrected its rectangle
+
+
+def _given_regions(regions: list | None, size: tuple[int, int]) -> list[list[int]] | None:
+    """A person's rectangles ``[x0, y0, x1, y1]`` clipped to the page, the empty or malformed ones
+    dropped, top to bottom (then left to right) as triage lists its own; None when none was given
+    (triage then finds them itself). An empty list is kept: no diagram on the page."""
+    if regions is None:
+        return None
+    w, h = size
+    out = []
+    for r in regions:
+        try:
+            x0, y0, x1, y1 = (int(round(float(v))) for v in r)
+        except (TypeError, ValueError):
+            continue
+        x0, x1 = sorted((min(max(x0, 0), w), min(max(x1, 0), w)))
+        y0, y1 = sorted((min(max(y0, 0), h), min(max(y1, 0), h)))
+        if x1 - x0 >= 2 and y1 - y0 >= 2:
+            out.append([x0, y0, x1, y1])
+    return sorted(out, key=lambda b: (b[1], b[0]))
+
+
+def _centre_in(box, region) -> bool:
+    """Whether the centre of ``box`` lies inside ``region`` (both ``[x0, y0, x1, y1]``)."""
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return region[0] <= cx <= region[2] and region[1] <= cy <= region[3]
+
+
+def region_table(regions: list) -> list[dict[str, Any]]:
+    """The diagram regions as the rectangles people read and edit: D1, D2… with the top-left
+    corner (x, y), width and height in working-page pixels."""
+    return [{"id": f"D{i}", "x": int(x0), "y": int(y0), "width": int(x1 - x0), "height": int(y1 - y0)}
+            for i, (x0, y0, x1, y1) in enumerate(regions, 1)]
+
+
+BEFORE_SEPARATE = "before_separate"  # the artifact holding the page as it was before the separate step cut it
+
+
+def remember_before_separate(ctx: AnalysisContext) -> None:
+    """Keep the page as it is before the separate step cuts it down (once), so triage or separate,
+    run again, can start from the whole page."""
+    prep = ctx.prep
+    if BEFORE_SEPARATE not in ctx.artifacts:
+        ctx.artifacts[BEFORE_SEPARATE] = {
+            "image": prep.image, "gray": prep.gray, "ink": prep.ink, "image_full": prep.image_full,
+            "gray_full": prep.gray_full, "ink_full": prep.ink_full, "far_text_mask": ctx.artifacts.get("far_text_mask"),
+        }
+
+
+def restore_before_separate(ctx: AnalysisContext) -> None:
+    """Put back the page as it was before the separate step (nothing to do when it has not run),
+    and forget the diagram pictures it cut."""
+    kept = ctx.artifacts.pop(BEFORE_SEPARATE, None)
+    if kept is None or ctx.prep is None:
+        return
+    prep = ctx.prep
+    prep.image, prep.gray, prep.ink = kept["image"], kept["gray"], kept["ink"]
+    prep.image_full, prep.gray_full, prep.ink_full = kept["image_full"], kept["gray_full"], kept["ink_full"]
+    if kept["far_text_mask"] is None:
+        ctx.artifacts.pop("far_text_mask", None)
+    else:
+        ctx.artifacts["far_text_mask"] = kept["far_text_mask"]
+    ctx.parts = []
 
 
 # --------------------------------------------------------------------------- separate (two channels)
@@ -271,6 +363,7 @@ class SeparateAgent(Agent):
         """Keep only the diagram channel in ``prep.ink`` (the whole page stays in ``prep.ink_full`` and
         the text channel in the ``far_text_mask`` artifact), then cut each diagram out as its own
         picture (``ctx.parts``), listed at once in ``graph.diagrams`` so the Diagrams tab shows them."""
+        restore_before_separate(ctx)  # run again, it starts from the whole page
         prep = ctx.prep
         ctx.parts = []
         regions = (ctx.graph.page or {}).get("diagram_regions") or []
@@ -280,7 +373,9 @@ class SeparateAgent(Agent):
             return AgentReport(self.name, "no diagram found by triage: nothing cut, every step sees all the ink", skipped=True)
         ink = prep.page_ink.astype(bool)
         lh = (ctx.graph.page or {}).get("line_height") or 20.0
-        diagram, text = _split_channels(ink, regions, self.config.separate.margin_lines * lh, lh)
+        given = (ctx.graph.page or {}).get("method") == "given"
+        diagram, text = _split_channels(ink, regions, self.config.separate.margin_lines * lh, lh, given)
+        remember_before_separate(ctx)
         _keep_only_diagrams(prep, ink, diagram)
         ctx.artifacts["far_text_mask"] = text
         share = text.sum() / max(1, int(ink.sum()))
@@ -338,19 +433,24 @@ def diagram_channel(ctx: AnalysisContext) -> np.ndarray | None:
     if ctx.prep is None or not regions:
         return None
     lh = (ctx.graph.page or {}).get("line_height") or 20.0
-    return _split_channels(ctx.prep.page_ink.astype(bool), regions, ctx.config.separate.margin_lines * lh, lh)[0]
+    given = (ctx.graph.page or {}).get("method") == "given"
+    return _split_channels(ctx.prep.page_ink.astype(bool), regions, ctx.config.separate.margin_lines * lh, lh, given)[0]
 
 
-def _split_channels(ink: np.ndarray, regions: list[list[int]], margin: float, lh: float) -> tuple[np.ndarray, np.ndarray]:
+def _split_channels(ink: np.ndarray, regions: list[list[int]], margin: float, lh: float, given: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """(diagram ink, text ink). The ink inside the regions is diagram ink; a piece of ink reaching
     out of them is kept whole when at least half of it lies inside them grown by ``margin`` (a line
     leaving a diagram is never cut in two), else only its part inside is kept (a long stray stroke
     or a prose line touching an oval does not drag the rest of the page into the diagram). A piece
     that is a figure by itself (it encloses paper bigger than a few letters) is always diagram ink,
-    whether triage framed it or not: only writing is ever set aside."""
+    whether triage framed it or not: only writing is ever set aside.
+
+    ``given``: the regions are rectangles a person drew. They are taken as they are: no margin, and
+    no figure outside them is brought in (a piece is still kept whole when most of it is inside).
+    """
     H, W = ink.shape
     near, strict = np.zeros(ink.shape, bool), np.zeros(ink.shape, bool)
-    m = int(round(margin))
+    m = 0 if given else int(round(margin))
     for x0, y0, x1, y1 in regions:
         near[max(0, y0 - m) : min(H, y1 + m), max(0, x0 - m) : min(W, x1 + m)] = True
         strict[max(0, y0) : min(H, y1), max(0, x0) : min(W, x1)] = True
@@ -358,7 +458,8 @@ def _split_channels(ink: np.ndarray, regions: list[list[int]], margin: float, lh
     total = np.bincount(labels[ink], minlength=n)
     inside = np.bincount(labels[ink & near], minlength=n)
     whole = inside * 2 >= np.maximum(total, 1)
-    whole |= _figures(labels, stats, lh)
+    if not given:
+        whole |= _figures(labels, stats, lh)
     whole[0] = False
     # a piece mostly inside (the margin helps a word end or a line leaving the diagram) is kept
     # whole; of the others only the part inside the region itself is kept, so the margin never
