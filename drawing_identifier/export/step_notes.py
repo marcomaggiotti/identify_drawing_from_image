@@ -19,7 +19,8 @@ HOW_TURNED = {
     "vlm": "the VLM saw the page upside down and turned it 180° more",
 }
 # what triage found, by the reason it gives (vision.diagram_first.Region.reasons)
-REASONS = {"line of identity": "heavy bar with its words", "oval": "oval drawn open or broken", "closed outline": "closed outline"}
+REASONS = {"line of identity": "heavy bar with its words", "oval": "oval drawn open or broken", "closed outline": "closed outline",
+           "given by you": "rectangle given by you"}
 
 
 def step_points(agent: str, ctx: Any, rep: Any) -> list[str]:
@@ -99,13 +100,20 @@ def _triage(ctx, rep) -> list[str]:
 def _region_points(page: dict) -> list[str]:
     """The size of the handwriting, the parts of diagrams found first (by kind), and the regions
     they were grouped into."""
+    from ..agents.perception import region_table
+
     regions, reasons = page.get("diagram_regions") or [], page.get("diagram_reasons") or []
+    where = [f"{r['id']}: x {r['x']}, y {r['y']}, {r['width']} × {r['height']} px" for r in region_table(regions)]
+    measured = f"Measured the handwriting: a line of text is about {page.get('line_height', 0):.0f} px high."
+    if page.get("method") == "given":
+        return [measured, f"Used the {len(regions)} rectangle(s) you gave instead of looking for the diagrams.", *where]
     kinds = Counter(r for rs in reasons for r in rs)
     found = ", ".join(f"{n} × {REASONS.get(k, k)}" for k, n in kinds.items())
     return [
-        f"Measured the handwriting: a line of text is about {page.get('line_height', 0):.0f} px high.",
+        measured,
         f"Looked for the parts of hand-drawn diagrams before anything else: {found or 'none found'}.",
-        f"Grouped them into {len(regions)} diagram region(s), each grown to take in its words.",
+        f"Grouped them into {len(regions)} diagram region(s), each grown to take in its words:",
+        *where,
     ]
 
 
