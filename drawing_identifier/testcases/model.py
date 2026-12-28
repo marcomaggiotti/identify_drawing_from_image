@@ -23,12 +23,15 @@ class ExpectedLine(BaseModel):
     """One line of a diagram as the person drew it, roughly: its two ends in the image file's pixels.
 
     ``heavy`` says whether it is a heavy line (a line of identity) or a thin one; ``None`` when the
-    person did not say, and then either kind counts.
+    person did not say, and then either kind counts. ``path``: the line as the person drew it
+    freehand, point by point from ``a`` to ``b`` (empty for a straight line). The comparison with
+    the app's lines goes by the ends; the path keeps the line's shape for the pictures and the pad.
     """
 
     a: list[float]
     b: list[float]
     heavy: bool | None = None
+    path: list[list[float]] = Field(default_factory=list)
 
 
 class ExpectedOval(BaseModel):

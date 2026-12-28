@@ -61,8 +61,68 @@ export function fileDirection(view, sx, sy) {
 export const round1 = (v) => Math.round(v * 10) / 10;
 
 // ----------------------------------------------------------------------------- elements
-// An element: {uid, kind, a: [x, y], b: [x, y], source}. A line goes from a to b; an oval fills the
-// box with a as its upper left corner and b as its lower right one (file pixels).
+// An element: {uid, kind, a: [x, y], b: [x, y], path, source}. A line goes from a to b; an oval fills
+// the box with a as its upper left corner and b as its lower right one (file pixels). A line drawn by
+// hand also keeps its path: the points of the stroke, from a to b (first and last point), simplified;
+// a straight line has none (or an empty one).
+
+/** Whether the element is a line drawn freehand (it has a path of more than its two ends). */
+export const hasPath = (e) => !isOval(e) && Array.isArray(e.path) && e.path.length > 2;
+
+/** The points of a line, from a to b: its path, or just its two ends. */
+export const linePoints = (e) => (hasPath(e) ? e.path : [e.a, e.b]);
+
+/** The line with new ends; a freehand path follows them, turned, stretched and moved as a whole
+ * (the same similarity that takes the old ends to the new ones), so it keeps its shape. */
+export function withEnds(e, a, b) {
+  if (!hasPath(e)) return { ...e, a, b };
+  const [ux, uy] = [e.b[0] - e.a[0], e.b[1] - e.a[1]];
+  const [vx, vy] = [b[0] - a[0], b[1] - a[1]];
+  const lu = Math.hypot(ux, uy);
+  let map;
+  if (lu < 1e-6) {
+    map = ([x, y]) => [x + a[0] - e.a[0], y + a[1] - e.a[1]];
+  } else {
+    const s = Math.hypot(vx, vy) / lu;
+    const t = Math.atan2(vy, vx) - Math.atan2(uy, ux);
+    const [c, n] = [s * Math.cos(t), s * Math.sin(t)];
+    map = ([x, y]) => {
+      const [dx, dy] = [x - e.a[0], y - e.a[1]];
+      return [a[0] + c * dx - n * dy, a[1] + n * dx + c * dy];
+    };
+  }
+  const path = e.path.map((p) => map(p).map(round1));
+  path[0] = [...a];
+  path[path.length - 1] = [...b];
+  return { ...e, a, b, path };
+}
+
+/** The points kept of a hand-drawn stroke (Ramer-Douglas-Peucker): every point that moves the line
+ * by more than eps from the straight way between those kept around it. */
+export function simplified(points, eps) {
+  if (points.length <= 2) return points.slice();
+  const [a, b] = [points[0], points[points.length - 1]];
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  let far = -1;
+  let at = 0;
+  for (let i = 1; i < points.length - 1; i++) {
+    const [x, y] = points[i];
+    const d = len < 1e-9 ? Math.hypot(x - a[0], y - a[1])
+      : Math.abs((b[0] - a[0]) * (a[1] - y) - (a[0] - x) * (b[1] - a[1])) / len;
+    if (d > far) { far = d; at = i; }
+  }
+  if (far <= eps) return [a, b];
+  const left = simplified(points.slice(0, at + 1), eps);
+  return [...left.slice(0, -1), ...simplified(points.slice(at), eps)];
+}
+
+/** A line's length along its path (or between its ends). */
+export function lineLength(e) {
+  const pts = linePoints(e);
+  let sum = 0;
+  for (let i = 1; i < pts.length; i++) sum += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  return sum;
+}
 
 /** O1, O2… for the ovals and L1, L2… for the lines, each kind counted in the elements' order. */
 export function names(elements) {
@@ -93,18 +153,18 @@ export function ordered(e) {
   return { ...e, a: [Math.min(e.a[0], e.b[0]), Math.min(e.a[1], e.b[1])], b: [Math.max(e.a[0], e.b[0]), Math.max(e.a[1], e.b[1])] };
 }
 
-/** The element on the picture: an oval's box {x0, y0, x1, y1}, or a line's two ends. */
+/** The element on the picture: an oval's box {x0, y0, x1, y1}, or a line's two ends and its points. */
 export function onPicture(view, e) {
   const p = toPicture(view, e.a);
   const q = toPicture(view, e.b);
-  if (!isOval(e)) return { a: p, b: q };
+  if (!isOval(e)) return { a: p, b: q, path: linePoints(e).map((pt) => toPicture(view, pt)) };
   return { x0: Math.min(p[0], q[0]), y0: Math.min(p[1], q[1]), x1: Math.max(p[0], q[0]), y1: Math.max(p[1], q[1]) };
 }
 
 /** An element placed from where it is on the picture (the inverse of onPicture), kept inside bounds. */
 export function fromPicture(view, e, shape, bounds) {
   const keep = (pt) => clampPoint(toFile(view, pt), bounds);
-  if (!isOval(e)) return { ...e, a: keep(shape.a), b: keep(shape.b) };
+  if (!isOval(e)) return withEnds(e, keep(shape.a), keep(shape.b));
   return ordered({ ...e, a: keep([shape.x0, shape.y0]), b: keep([shape.x1, shape.y1]) });
 }
 
@@ -123,13 +183,17 @@ export function moved(view, e, dx, dy, bounds) {
 
 /** The element moved by (dx, dy) file pixels (the arrow keys move along the screen: see fileDirection). */
 export function shifted(e, dx, dy, bounds) {
-  const xs = [e.a[0], e.b[0]];
-  const ys = [e.a[1], e.b[1]];
+  const pts = isOval(e) ? [e.a, e.b] : linePoints(e);
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
   if (bounds) {
     dx = Math.min(Math.max(dx, bounds[0] - Math.min(...xs)), bounds[2] - Math.max(...xs));
     dy = Math.min(Math.max(dy, bounds[1] - Math.min(...ys)), bounds[3] - Math.max(...ys));
   }
-  return { ...e, a: [round1(e.a[0] + dx), round1(e.a[1] + dy)], b: [round1(e.b[0] + dx), round1(e.b[1] + dy)] };
+  const move = (p) => [round1(p[0] + dx), round1(p[1] + dy)];
+  const out = { ...e, a: move(e.a), b: move(e.b) };
+  if (hasPath(e)) out.path = e.path.map(move);
+  return out;
 }
 
 /** An oval's box on the picture with one handle dragged to (px, py): n, s, e, w or a corner. */
@@ -147,7 +211,7 @@ export function fields(e) {
   if (isOval(e)) {
     return { cx: round1((e.a[0] + e.b[0]) / 2), cy: round1((e.a[1] + e.b[1]) / 2), w: round1(e.b[0] - e.a[0]), h: round1(e.b[1] - e.a[1]) };
   }
-  return { x1: e.a[0], y1: e.a[1], x2: e.b[0], y2: e.b[1], length: round1(Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1])) };
+  return { x1: e.a[0], y1: e.a[1], x2: e.b[0], y2: e.b[1], length: round1(lineLength(e)), points: linePoints(e).length };
 }
 
 /** The element with one field typed in (an oval keeps its centre when its size changes). */
@@ -161,28 +225,29 @@ export function withField(e, name, value) {
   }
   const at = { x1: ["a", 0], y1: ["a", 1], x2: ["b", 0], y2: ["b", 1] }[name];
   if (!at) return e;
-  const point = [...e[at[0]]];
-  point[at[1]] = round1(value);
-  return { ...e, [at[0]]: point };
+  const ends = { a: [...e.a], b: [...e.b] };
+  ends[at[0]][at[1]] = round1(value);
+  return withEnds(e, ends.a, ends.b);
 }
 
 /** The element of another kind (as Draft.retype): heavy and thin lines only change weight; an oval
  * becomes the line along its longer side, a line the oval round it. */
 export function retyped(e, kind) {
   if (kind === e.kind || !KINDS.includes(kind)) return e;
-  if (isOval(e) === (kind === "oval")) return { ...e, kind };
-  const cx = (e.a[0] + e.b[0]) / 2;
-  const cy = (e.a[1] + e.b[1]) / 2;
-  const [x0, x1] = [Math.min(e.a[0], e.b[0]), Math.max(e.a[0], e.b[0])];
-  const [y0, y1] = [Math.min(e.a[1], e.b[1]), Math.max(e.a[1], e.b[1])];
+  if (isOval(e) === (kind === "oval")) return { ...e, kind }; // heavy <-> thin: the same stroke
+  const pts = isOval(e) ? [e.a, e.b] : linePoints(e);
+  const [x0, x1] = [Math.min(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[0]))];
+  const [y0, y1] = [Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[1]))];
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
   if (isOval(e)) {
     const [a, b] = x1 - x0 >= y1 - y0 ? [[x0, cy], [x1, cy]] : [[cx, y0], [cx, y1]];
-    return { ...e, kind, a, b, source: "" };
+    return { ...e, kind, a, b, path: [], source: "" };
   }
   const thick = (0.3 * Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1])) / 2;
   const hw = Math.max((x1 - x0) / 2, thick, MIN_SIZE / 2);
   const hh = Math.max((y1 - y0) / 2, thick, MIN_SIZE / 2);
-  return { ...e, kind, a: [round1(cx - hw), round1(cy - hh)], b: [round1(cx + hw), round1(cy + hh)], source: "" };
+  return { ...e, kind, a: [round1(cx - hw), round1(cy - hh)], b: [round1(cx + hw), round1(cy + hh)], path: [], source: "" };
 }
 
 /** A new element of kind in the middle of the diagram (as Draft.add): an oval over the middle, or a
@@ -202,8 +267,10 @@ export function added(view, bbox, kind, uid) {
 }
 
 /** The element a hand-drawn stroke stands for (picture points): an oval fills the box round the
- * stroke, a line goes from where the stroke starts to where it ends. Null for a slip of the mouse. */
-export function fromStroke(view, points, kind, uid, bounds, minLength = 8) {
+ * stroke; a line follows the stroke freehand, from where it starts to where it ends (its path keeps
+ * the points that matter, those more than eps picture pixels off the straight way). Null for a slip
+ * of the mouse. */
+export function fromStroke(view, points, kind, uid, bounds, minLength = 8, eps = 1.5) {
   if (points.length < 2) return null;
   if (kind === "oval") {
     const xs = points.map((p) => p[0]);
@@ -212,10 +279,12 @@ export function fromStroke(view, points, kind, uid, bounds, minLength = 8) {
     if (box.x1 - box.x0 < minLength && box.y1 - box.y0 < minLength) return null;
     return fromPicture(view, { uid, kind, a: [0, 0], b: [0, 0], source: "" }, box, bounds);
   }
-  const a = points[0];
-  const b = points[points.length - 1];
-  if (Math.hypot(b[0] - a[0], b[1] - a[1]) < minLength) return null;
-  return fromPicture(view, { uid, kind, a: [0, 0], b: [0, 0], source: "" }, { a, b }, bounds);
+  const kept = simplified(points, eps);
+  const span = Math.max(...kept.map((p) => Math.hypot(p[0] - kept[0][0], p[1] - kept[0][1])));
+  if (span < minLength) return null;
+  const path = kept.map((p) => clampPoint(toFile(view, p), bounds));
+  const line = { uid, kind, a: path[0], b: path[path.length - 1], path: path.length > 2 ? path : [], source: "" };
+  return line;
 }
 
 /** Whether two lists of elements are the same (places, kinds and order). */

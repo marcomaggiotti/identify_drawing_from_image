@@ -505,8 +505,12 @@ Mark the diagrams of a page yourself, and the app checks whether its analysis fi
      one of its **handles** (the small squares) to resize it, or to move one end of a line. The
      arrow keys move the picked element a little (Shift: ten times more).
    - **Draw new ones by hand:** choose ◯ *Draw oval*, ━ *Draw heavy line* or ─ *Draw thin line*
-     and draw on the picture: an oval round what you drew, a line from where you started to where you
-     stopped. Roughly is enough. Or use **Add** beside the pad: a new one in the middle of the diagram.
+     and draw on the picture: an oval round what you drew; a heavy or thin line **freehand**, keeping
+     the path you drew, curves included (simplified to the points that matter). Dragging a line moves
+     the whole curve; dragging one of its ends, or typing an end's value, bends the whole curve along.
+     The curve is saved with the case (`path` in the case file, with `a` and `b` its ends) and drawn
+     on the Test cases tab's pictures; the comparison with the app's lines still goes by the two ends.
+     Roughly is enough. Or use **Add** beside the pad: a new one in the middle of the diagram.
    - **Delete** (the button, or the Delete key) removes the picked element; **Ctrl+Z** / **Ctrl+Y**
      undo and redo; **Zoom** enlarges the picture for small details.
    - **⟲ / ⟳** under the pad turn a page scanned on its side. The turn is saved with the case, and
