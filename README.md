@@ -35,6 +35,8 @@ The system learns in two loops: synthetic pages with exact ground truth train th
 
 **The whole workflow, step by step**, from polishing the scan to consensus and search: [`docs/PROJECT_AND_WORKFLOW.md`](docs/PROJECT_AND_WORKFLOW.md), and as a PDF with what each step does and uses: [`docs/workflow.pdf`](docs/workflow.pdf).
 
+**Project proposal for the client** (scope, workflow, optional microservices, multi-agent framework, VLM consensus, delivery plan and the decisions to validate): [`docs/project_proposal.pdf`](docs/project_proposal.pdf), regenerated with `python docs/proposal/build.py docs/project_proposal.pdf`.
+
 ---
 
 ## Architecture
