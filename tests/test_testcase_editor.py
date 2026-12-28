@@ -252,3 +252,19 @@ def test_testcases_tab_turns_the_case_and_maps_clicks_on_the_turned_page(tmp_pat
     assert len(back[3].ovals()) == 1 and back[3].changed and back[3].rotation == 90
     undone = act.on_reset_drawing("two", "D1", back[-1])
     assert len(undone[0].ovals()) == 0 and undone[-1].unsaved() == []
+
+
+def test_a_line_drawn_freehand_keeps_its_path_into_the_case_and_its_picture(page):
+    d = _draft(page[0])
+    path = [[300, 200], [330, 180], [360, 185], [390, 210]]
+    drawn = d.absorb(_on_pad(d, lambda els: els + [{**_new("heavy", path[0], path[-1], 9), "path": path}], selected=9, next_uid=10))
+    line = drawn.lines()[-1]
+    assert line.heavy and line.path == path and line.a == path[0] and line.b == path[-1]
+    assert drawn.picked().extent() == (300, 180, 390, 210)  # the box holds the whole curve
+    from drawing_identifier.testcases.editor import elements_of
+
+    again = elements_of(drawn.lines(), drawn.ovals())  # saved and read back
+    assert again[-1].path == path
+    from drawing_identifier.testcases.model import ExpectedLine
+
+    assert ExpectedLine(a=[0, 0], b=[1, 1]).path == []  # straight lines (and old cases) have none

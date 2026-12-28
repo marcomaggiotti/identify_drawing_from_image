@@ -45,11 +45,13 @@ class Element(BaseModel):
     fills the box with ``a`` as its upper left corner and ``b`` as its lower right one. ``source`` is
     what the app called it when it came from the app's reading (e.g. ``S1 ellipse``). ``uid`` names
     it in the list for as long as the draft lives (its name, L1 or O1, changes when an element
-    before it is deleted; its uid never does)."""
+    before it is deleted; its uid never does). ``path``: a line drawn freehand, point by point from
+    ``a`` to ``b`` (empty for a straight line or an oval)."""
 
     kind: Kind
     a: list[float]
     b: list[float]
+    path: list[list[float]] = Field(default_factory=list)
     source: str = ""
     uid: int = 0
 
@@ -63,8 +65,9 @@ class Element(BaseModel):
         return (self.a[0] + self.b[0]) / 2, (self.a[1] + self.b[1]) / 2
 
     def extent(self) -> tuple[float, float, float, float]:
-        """The box round the element: ``x0, y0, x1, y1``."""
-        xs, ys = (self.a[0], self.b[0]), (self.a[1], self.b[1])
+        """The box round the element (a freehand line's whole path included): ``x0, y0, x1, y1``."""
+        points = [self.a, self.b, *([] if self.is_oval else self.path)]
+        xs, ys = [p[0] for p in points], [p[1] for p in points]
         return min(xs), min(ys), max(xs), max(ys)
 
     def same_place(self, other: "Element") -> bool:
@@ -82,7 +85,7 @@ def oval_element(o: ExpectedOval, source: str = "") -> Element:
 def line_element(ln: ExpectedLine, source: str = "") -> Element:
     """An expected line as an element: heavy, thin, or ``line`` when its weight was not given."""
     kind = "line" if ln.heavy is None else ("heavy" if ln.heavy else "thin")
-    return Element(kind=kind, a=list(ln.a), b=list(ln.b), source=source)
+    return Element(kind=kind, a=list(ln.a), b=list(ln.b), path=[list(p) for p in ln.path], source=source)
 
 
 def elements_of(lines: Iterable[ExpectedLine] = (), ovals: Iterable[ExpectedOval] = ()) -> list[Element]:
@@ -163,7 +166,7 @@ class Draft(BaseModel):
     def lines(self) -> list[ExpectedLine]:
         """The expected lines, in order (L1, L2…)."""
         return [
-            ExpectedLine(a=e.a, b=e.b, heavy=None if e.kind == "line" else e.kind == "heavy")
+            ExpectedLine(a=e.a, b=e.b, heavy=None if e.kind == "line" else e.kind == "heavy", path=e.path)
             for e in self.elements if not e.is_oval
         ]
 
@@ -283,7 +286,7 @@ def _in_order(e: Element) -> Element:
     if not e.is_oval:
         return e
     x0, y0, x1, y1 = e.extent()
-    return e.model_copy(update={"a": [x0, y0], "b": [x1, y1]})
+    return e.model_copy(update={"a": [x0, y0], "b": [x1, y1], "path": []})
 
 
 class Drafts(BaseModel):

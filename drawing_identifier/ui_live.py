@@ -82,16 +82,16 @@ class LiveRun:
             for d in g.diagrams
         )
         if self.diagrams is None or self.diagrams[2] != sig:
-            self.diagrams = (ctx.image, g.model_copy(deep=True), sig, ctx.diagram_pictures())
+            self.diagrams = (ctx.image, g.model_copy(deep=True), sig, ctx.diagram_pictures(), ctx.page_image)
 
-    def diagrams_to_show(self) -> tuple[Any, Any, dict] | None:
-        """The diagrams found so far (working image, graph, each diagram's own picture by its id)
+    def diagrams_to_show(self) -> tuple[Any, Any, dict, Any] | None:
+        """The diagrams found so far (working image, graph, each diagram's own picture by its id, the whole page)
         when they changed since last asked, else None, so the Diagrams tab is only redrawn on a change."""
         with self._lock:
             if self.diagrams is None or self.diagrams[2] == self.diagrams_shown:
                 return None
             self.diagrams_shown = self.diagrams[2]
-            return self.diagrams[0], self.diagrams[1], self.diagrams[3]
+            return self.diagrams[0], self.diagrams[1], self.diagrams[3], self.diagrams[4]
 
     def start(self, analysis: Callable[[], Any]) -> "LiveRun":
         """Run ``analysis()`` on a daemon thread. The thread gets a copy of the caller's context variables

@@ -103,13 +103,16 @@ class _Canvas:
             cv2.circle(self.img, self.view.pixel(pending[0], pending[1]), 3 * self.pen, SELECTION, -1)
 
     def line(self, ln: ExpectedLine, colour: tuple, name: str) -> None:
-        """One expected line, thicker when heavy, with a dot at each end and its name by its middle."""
-        a, b = self.view.pixel(*ln.a), self.view.pixel(*ln.b)
+        """One expected line (along its freehand path when it has one), thicker when heavy, with a dot
+        at each end and its name by its middle."""
+        points = [self.view.pixel(*p) for p in (ln.path if len(ln.path) > 2 else [ln.a, ln.b])]
+        a, b = points[0], points[-1]
         pen = self.pen
-        cv2.line(self.img, a, b, colour, pen * (2 if ln.heavy else 1), cv2.LINE_AA)
+        cv2.polylines(self.img, [np.array(points, np.int32)], False, colour, pen * (2 if ln.heavy else 1), cv2.LINE_AA)
         for p in (a, b):
             cv2.circle(self.img, p, 2 * pen, colour, -1)
-        middle = ((a[0] + b[0]) // 2 + pen, (a[1] + b[1]) // 2 - 2 * pen)
+        mx, my = points[len(points) // 2] if len(points) > 2 else ((a[0] + b[0]) // 2, (a[1] + b[1]) // 2)
+        middle = (mx + pen, my - 2 * pen)
         cv2.putText(self.img, name, middle, cv2.FONT_HERSHEY_SIMPLEX, max(0.4, pen / 4), colour, max(1, pen // 2), cv2.LINE_AA)
 
     def oval(self, bbox: list[float], colour: tuple, name: str) -> None:

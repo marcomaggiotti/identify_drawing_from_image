@@ -3,7 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  added, describe, fields, fromStroke, moved, names, onPicture, retyped, shownSize, toFile, toPicture, withField,
+  added, describe, fields, fromPicture, fromStroke, moved, names, onPicture, retyped, shifted, shownSize, simplified, toFile,
+  toPicture, withEnds, withField,
 } from "../src/geometry.js";
 
 const VIEWS = JSON.parse(readFileSync(new URL("./views.json", import.meta.url)));
@@ -69,4 +70,41 @@ test("kinds, names and the summary follow the server's", () => {
   const n = added(VIEWS[1].view, [200, 150, 500, 300], "thin", 9);
   assert.ok(Math.abs(n.a[0] - n.b[0]) < 1e-9, "turned 90°: a line across the screen runs along the file's y"); 
   assert.deepEqual(shownSize(VIEWS[1].view), [VIEWS[1].view.size[1], VIEWS[1].view.size[0]]);
+});
+
+test("a line drawn by hand keeps its curve, simplified, from its first point to its last", () => {
+  const view = VIEWS[0].view;
+  const arc = Array.from({ length: 41 }, (_, i) => [100 + 5 * i, 200 - 60 * Math.sin((Math.PI * i) / 40)]);
+  const l = fromStroke(view, arc, "heavy", 3, null);
+  assert.ok(l.path.length > 4 && l.path.length < 41, `${l.path.length} points kept`);
+  assert.deepEqual(l.a, l.path[0]);
+  assert.deepEqual(l.b, l.path[l.path.length - 1]);
+  const shown = onPicture(view, l);
+  assert.ok(close(shown.path[0], arc[0], 0.5) && close(shown.path.at(-1), arc.at(-1), 0.5));
+  assert.ok(Math.min(...shown.path.map((p) => p[1])) < 145); // the top of the arc is still there
+  // a straight stroke stays a plain line
+  assert.deepEqual(fromStroke(view, [[10, 10], [60, 10.5], [120, 10]], "thin", 4, null).path, []);
+  assert.equal(fields(l).points, l.path.length);
+  assert.ok(fields(l).length > Math.hypot(l.b[0] - l.a[0], l.b[1] - l.a[1])); // measured along the curve
+});
+
+test("simplified keeps the corners of a stroke and drops the points on a straight way", () => {
+  assert.deepEqual(simplified([[0, 0], [5, 0.2], [10, 0], [10, 5], [10, 10]], 1), [[0, 0], [10, 0], [10, 10]]);
+});
+
+test("a freehand line moves as a whole, and bends along when an end moves", () => {
+  const l = { uid: 1, kind: "heavy", a: [0, 0], b: [10, 0], path: [[0, 0], [5, 5], [10, 0]], source: "" };
+  assert.deepEqual(shifted(l, 3, 4, null).path, [[3, 4], [8, 9], [13, 4]]);
+  const longer = withEnds(l, [0, 0], [20, 0]); // stretched twice as long
+  assert.deepEqual(longer.path, [[0, 0], [10, 10], [20, 0]]);
+  const turned = withEnds(l, [0, 0], [0, 10]); // turned a quarter
+  assert.ok(close(turned.path[1], [-5, 5], 0.051));
+  assert.deepEqual(withField(l, "x2", 20).path, longer.path);
+  const dragged = fromPicture(VIEWS[0].view, l, { a: onPicture(VIEWS[0].view, l).a, b: onPicture(VIEWS[0].view, longer).b }, null);
+  assert.ok(close(dragged.path[1], [10, 10], 0.2));
+  // the bounds hold the whole curve, not only its ends
+  assert.deepEqual(shifted(l, 0, 100, [0, -10, 50, 8]).path[1], [5, 8]);
+  // heavy <-> thin keeps the stroke; an oval drops it
+  assert.deepEqual(retyped(l, "thin").path, l.path);
+  assert.deepEqual(retyped(l, "oval").path, []);
 });

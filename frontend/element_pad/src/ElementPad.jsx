@@ -4,7 +4,9 @@
 // * Click an element (on the picture or in the list) to pick it: its values (centre and size of an
 //   oval, ends of a line, in the image file's pixels) appear beside the picture and can be typed in.
 // * Drag a picked element to move it; drag its handles to resize an oval or move a line's end.
-// * Choose a pen (oval, heavy line, thin line) and draw by hand: the stroke becomes an element.
+// * Choose a pen (oval, heavy line, thin line) and draw by hand: the stroke becomes an element. A
+//   line keeps the stroke freehand (its path, simplified); moving it moves the whole stroke, and
+//   moving one of its ends bends the whole stroke along.
 // * Arrow keys move the picked element (Shift: ten times more), Delete removes it, Ctrl+Z / Ctrl+Y
 //   undo and redo, Esc goes back to picking.
 //
@@ -21,8 +23,8 @@ import {
 const PENS = [
   ["select", "☝ Pick & move", "Pick an element, drag it to move it, drag its handles to resize it"],
   ["oval", "◯ Draw oval", "Draw an oval (a cut) by hand: its box is where you draw"],
-  ["heavy", "━ Draw heavy line", "Draw a heavy line (line of identity) by hand: from where you start to where you stop"],
-  ["thin", "─ Draw thin line", "Draw a thin line by hand: from where you start to where you stop"],
+  ["heavy", "━ Draw heavy line", "Draw a heavy line (line of identity) freehand: it follows your stroke, curves included"],
+  ["thin", "─ Draw thin line", "Draw a thin line freehand: it follows your stroke, curves included"],
 ];
 const ZOOMS = [1, 1.5, 2, 3];
 const FIT_HEIGHT = 620; // "fit": the whole picture shows in this height (the canvas is 640 px high at most)
@@ -296,7 +298,9 @@ export default function ElementPad({ value, onCommit }) {
         <div className="ep-hint">
           {pen === "select"
             ? "Click an element to see and change its values · drag it to move it · drag a handle to resize · arrows move it (Shift ×10) · Delete removes it"
-            : `Draw the ${KIND_NAMES[pen]} by hand on the picture · Esc goes back to picking`}
+            : pen === "oval"
+              ? "Draw the oval by hand on the picture · Esc goes back to picking"
+              : `Draw the ${KIND_NAMES[pen]} freehand on the picture: it keeps the path you draw · Esc goes back to picking`}
         </div>
       </div>
 
@@ -351,12 +355,13 @@ function Shape({ e, view, name, picked, width, scale, onDown }) {
       </g>
     );
   }
-  const [mx, my] = [(s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2];
+  const pts = s.path.map((p) => p.join(",")).join(" ");
+  const [mx, my] = s.path[Math.floor(s.path.length / 2)]; // the name by the middle of the stroke
   return (
     <g className="ep-el" onPointerDown={onDown}>
-      <line x1={s.a[0]} y1={s.a[1]} x2={s.b[0]} y2={s.b[1]} className="ep-hit" vectorEffect="non-scaling-stroke" />
-      {picked && <line x1={s.a[0]} y1={s.a[1]} x2={s.b[0]} y2={s.b[1]} className="ep-glow" vectorEffect="non-scaling-stroke" />}
-      <line x1={s.a[0]} y1={s.a[1]} x2={s.b[0]} y2={s.b[1]} stroke={COLORS[e.kind]} strokeWidth={width} strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+      <polyline points={pts} fill="none" className="ep-hit" vectorEffect="non-scaling-stroke" />
+      {picked && <polyline points={pts} fill="none" className="ep-glow" vectorEffect="non-scaling-stroke" />}
+      <polyline points={pts} fill="none" stroke={COLORS[e.kind]} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
       <text x={mx + 4 * scale} y={my - 4 * scale} fontSize={font} className="ep-name">{name}</text>
     </g>
   );
@@ -381,7 +386,7 @@ function Properties({ e, name, onChange, onDelete }) {
           <NumberField key={key} label={label} value={f[key]} onValue={(v) => onChange(withField(e, key, v), `field:${e.uid}:${key}`)} />
         ))}
       </div>
-      {!isOval(e) && <div className="ep-note">Length {f.length} px</div>}
+      {!isOval(e) && <div className="ep-note">Length {f.length} px{f.points > 2 ? ` · drawn freehand, ${f.points} points (moving an end bends the whole line)` : " · straight"}</div>}
       {e.source && <div className="ep-note">Found by the app as {e.source}</div>}
       <button type="button" className="ep-delete" onClick={onDelete}>🗑 Delete {name}</button>
     </div>

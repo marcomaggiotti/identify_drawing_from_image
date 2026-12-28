@@ -20,10 +20,10 @@ How it works:
 - **Finish** does what the full analysis does at the end (final nesting, tidy ids, the readings
   built on them). **Start over** forgets the session; so does uploading another image or
   changing a setting that rebuilds the agents (the next click then starts a new session).
-- **The diagram rectangles**: after any analysis (full or step by step) the table lists the
-  rectangles triage found, D1, D2… with their top-left corner, width and height in pixels of the
-  working page (the page the Steps notebook shows). Change a value, add a row or delete one, then
-  **Re-run triage with these rectangles**: triage takes them as they are instead of looking for
+- **The diagram rectangles** (Steps tab, :mod:`drawing_identifier.ui_regions`): after any analysis
+  the page is shown with the rectangles triage found, D1, D2…, to correct by hand, and beside it the
+  same rectangles as a table (top-left corner, width and height in pixels of the working page).
+  Then **Re-run triage with these rectangles**: triage takes them as they are instead of looking for
   the diagrams, and (when ticked) the steps after it run again on the new rectangles: the ones
   this session had run, or the whole analysis after triage when there was no session yet.
 """
@@ -42,8 +42,7 @@ STEPS = tuple(dict.fromkeys(
 ))
 PER_ROW = 3
 
-REGION_HEADERS = ["diagram", "x", "y", "width", "height"]
-REGIONS_HELP = (
+HELP = (
     "**Diagram rectangles found by triage** (pixels of the working page, top-left corner, then size). Edit a "
     "value, add a row for a diagram triage missed or delete a wrong one, then re-run triage with them."
 )
@@ -87,16 +86,9 @@ def build_stepwise(gr) -> Any:
             finish = gr.Button("✔ Finish", size="sm", variant="primary")
             reset = gr.Button("↺ Start over", size="sm", variant="stop")
         status = gr.Markdown("*No step run yet.*")
-        gr.Markdown(REGIONS_HELP)
-        regions = gr.Dataframe(
-            headers=REGION_HEADERS, datatype=["str", "number", "number", "number", "number"], type="array",
-            row_count=(1, "dynamic"), col_count=(len(REGION_HEADERS), "fixed"), interactive=True, label="Diagram rectangles",
-        )
-        with gr.Row():
-            rerun = gr.Button("↻ Re-run triage with these rectangles", size="sm", variant="primary")
-            rerun_next = gr.Checkbox(True, label="then re-run the steps after triage")
-    return Components(buttons=buttons, finish=finish, reset=reset, status=status, session=gr.State(None),
-                      regions=regions, rerun=rerun, rerun_next=rerun_next)
+        gr.Markdown("The **diagram rectangles** triage found can be corrected by hand in the **Steps** tab, "
+                    "beside the page, and triage run again with them.")
+    return Components(buttons=buttons, finish=finish, reset=reset, status=status, session=gr.State(None))
 
 
 def connect_stepwise(gr, config_path: str | None, panel, controls, views, workflow) -> None:
@@ -114,12 +106,15 @@ def connect_stepwise(gr, config_path: str | None, panel, controls, views, workfl
         button.click(buttons(True), None, busy, queue=False).then(
             _step_handler(gr, config_path, name), inputs, outputs, show_progress_on=[views.overlay, views.text_img]
         ).then(buttons(False), None, busy, queue=False)
-    rerun_inputs = [panel.session, panel.regions, panel.rerun_next, *controls.settings(), workflow, *controls.agent_dd]
-    panel.rerun.click(buttons(True), None, busy, queue=False).then(
+    # the triage rectangles beside the page (Steps tab): corrected by hand, then triage run again with them
+    from .ui_regions import connect_region_editor
+
+    editor = views.regions
+    connect_region_editor(gr, editor, views.shown)
+    rerun_inputs = [panel.session, editor.pad, editor.rerun_next, *controls.settings(), workflow, *controls.agent_dd]
+    editor.rerun.click(buttons(True), None, busy, queue=False).then(
         _rerun_handler(gr, config_path), rerun_inputs, outputs, show_progress_on=[views.overlay, views.text_img]
     ).then(buttons(False), None, busy, queue=False)
-    # every analysis on screen (full or step by step) fills the table with its triage rectangles
-    views.shown.change(lambda shown: region_rows(None if shown is None else shown.graph), views.shown, panel.regions, queue=False)
     panel.finish.click(_finish_handler(gr, config_path), inputs, outputs)
     panel.reset.click(lambda: (None, *[gr.update(value=_label(n, None)) for n in STEPS], "*Started over: no step run yet.*"),
                       None, [panel.session, *panel.buttons, panel.status], queue=False)
@@ -191,7 +186,7 @@ def _rerun_handler(gr, config_path: str | None):
     """The handler of **Re-run triage with these rectangles**: triage with the table's rectangles,
     then (when asked) the steps after it, all in one run the Stop button can end."""
 
-    def rerun(request, session, rows, then_next, *values, progress=gr.Progress()):
+    def rerun(request, session, pad, then_next, *values, progress=gr.Progress()):
         """A generator, as a step button's handler: the notebook while it runs, every view after."""
         from .ui import _AnalyseChoices, _InvalidWorkflow, _registered
         from .ui_live import LiveRun
@@ -202,9 +197,9 @@ def _rerun_handler(gr, config_path: str | None):
             gr.Warning("Upload an image first.")
             yield _unchanged(gr, session)
             return
-        rects, bad = regions_from_rows(rows)
-        if bad:
-            gr.Warning(f"Row(s) {', '.join(map(str, bad))} left out: x, y, width and height must be numbers, the size above 0.")
+        from .ui_regions import rects_of_pad
+
+        rects = rects_of_pad(pad)  # the pad and the table hold the same rectangles
         try:
             session, fresh = _session_for(config_path, session, choices)
         except _InvalidWorkflow as e:
@@ -255,35 +250,6 @@ def _run_plan(session: StepSession, plan: list[str], rects: list[list[int]]) -> 
             continue
         session.toolkit.call(name, {"regions": rects} if name == "triage" else None)
         session.order.append(name)
-
-
-def region_rows(graph) -> list[list]:
-    """The table's rows for a graph: one per triage rectangle (diagram, x, y, width, height)."""
-    from .agents.perception import region_table
-
-    regions = ((graph.page or {}).get("diagram_regions") or []) if graph is not None else []
-    return [[r["id"], r["x"], r["y"], r["width"], r["height"]] for r in region_table(regions)] or [["", None, None, None, None]]
-
-
-def regions_from_rows(rows) -> tuple[list[list[int]], list[int]]:
-    """The rectangles ``[x0, y0, x1, y1]`` of the table's rows, and the numbers (from 1) of the
-    rows left out because a value is missing or not a number, or the size is not positive. Empty
-    rows are ignored without a word."""
-    rects, bad = [], []
-    for i, row in enumerate(rows or [], 1):
-        cells = list(row)[1:5] if row is not None else []
-        if all(c in (None, "") for c in cells):
-            continue
-        try:
-            x, y, w, h = (float(c) for c in cells)
-        except (TypeError, ValueError):
-            bad.append(i)
-            continue
-        if w <= 0 or h <= 0:
-            bad.append(i)
-            continue
-        rects.append([int(round(x)), int(round(y)), int(round(x + w)), int(round(y + h))])
-    return rects, bad
 
 
 # ---------------------------------------------------------------------------- the session

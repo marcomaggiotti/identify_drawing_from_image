@@ -9,6 +9,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import ElementPad from "./ElementPad.jsx";
+import RegionPad from "./RegionPad.jsx";
 import CSS from "./style.css";
 
 function parse(text) {
@@ -48,3 +49,43 @@ function mount(element, props, watch) {
 }
 
 window.ElementPad = { mount };
+
+// The region pad (the triage rectangles on the whole page): window.RegionPad.mount(element, props,
+// watch, trigger). Its value is {picture, size: [W, H], rects: [[x0, y0, x1, y1], ...]} as JSON; each
+// finished change sets it and triggers "input", so the server updates the table beside it at once.
+function parseRegions(text) {
+  try {
+    const v = JSON.parse(text || "null");
+    return v && v.picture && Array.isArray(v.size) ? v : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function mountRegions(element, props, watch, trigger) {
+  addStyle();
+  const host = element.querySelector(".ep-root") || element;
+  const root = createRoot(host);
+  let value = parseRegions(props.value);
+  const commit = (rects) => {
+    if (!value) return;
+    value = { ...value, rects, edited: true };
+    props.value = JSON.stringify(value);
+    if (trigger) trigger("input");
+  };
+  const render = () => root.render(
+    value
+      ? <RegionPad value={value} onCommit={commit} />
+      : <div className="ep-placeholder">Run an analysis (or the triage step): the page opens here with the diagram rectangles triage found, to correct by hand.</div>,
+  );
+  render();
+  watch("value", () => {
+    const next = parseRegions(props.value);
+    if (next && value && next.edited && JSON.stringify(next.rects) === JSON.stringify(value.rects) && next.picture === value.picture) return; // our own change coming back
+    value = next;
+    render();
+  });
+  return root;
+}
+
+window.RegionPad = { mount: mountRegions };

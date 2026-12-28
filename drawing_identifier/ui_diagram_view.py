@@ -49,6 +49,12 @@ class Shown:
     run: str = field(default_factory=lambda: uuid4().hex)
     running: bool = False
     pictures: dict[str, np.ndarray] = field(default_factory=dict)
+    page: np.ndarray | None = None  # the whole working page, prose included (``image`` may be the diagrams only)
+
+    @property
+    def whole_page(self) -> np.ndarray:
+        """The whole working page (prose included), the page the triage rectangles are drawn on."""
+        return self.page if self.page is not None else self.image
 
     def picture(self, d: dict) -> np.ndarray:
         """The diagram's own picture when it has one of its box's size, else its box on the page."""
