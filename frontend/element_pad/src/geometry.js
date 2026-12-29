@@ -5,13 +5,16 @@
 // It mirrors drawing_identifier/testcases/view.py (View.to_picture / View.to_file) and the element
 // changes of testcases/editor.py, so the pad and the server always agree on where an element is.
 
-export const KINDS = ["oval", "heavy", "thin", "line"];
-export const KIND_NAMES = { oval: "oval", heavy: "heavy line", thin: "thin line", line: "line (either weight)" };
-export const COLORS = { oval: "#14a028", heavy: "#dc1e1e", thin: "#1e5ae6", line: "#1e5ae6" };
+export const KINDS = ["oval", "heavy", "thin", "line", "text"];
+export const KIND_NAMES = { oval: "oval", heavy: "heavy line", thin: "thin line", line: "line (either weight)", text: "text" };
+export const COLORS = { oval: "#14a028", heavy: "#dc1e1e", thin: "#1e5ae6", line: "#1e5ae6", text: "#8a2be2" };
 export const NEW_SHARE = 0.4; // a new element spans this share of the diagram (as the server's Draft.add)
 export const MIN_SIZE = 4; // an element is never smaller than this (file pixels)
 
 export const isOval = (e) => e.kind === "oval";
+export const isText = (e) => e.kind === "text";
+/** Whether the element is kept as a box (an oval or a text: a upper left, b lower right); else a line. */
+export const isBox = (e) => isOval(e) || isText(e);
 
 // ----------------------------------------------------------------------------- file <-> picture
 // view: {x, y, w, h, k, rot, size: [W, H]}: the box x, y, w, h of the file, enlarged k times into a
@@ -61,13 +64,14 @@ export function fileDirection(view, sx, sy) {
 export const round1 = (v) => Math.round(v * 10) / 10;
 
 // ----------------------------------------------------------------------------- elements
-// An element: {uid, kind, a: [x, y], b: [x, y], path, source}. A line goes from a to b; an oval fills
-// the box with a as its upper left corner and b as its lower right one (file pixels). A line drawn by
+// An element: {uid, kind, a: [x, y], b: [x, y], path, text, source}. A line goes from a to b; an oval
+// and a text fill the box with a as its upper left corner and b as its lower right one (file pixels);
+// a text also has its words (text). A line drawn by
 // hand also keeps its path: the points of the stroke, from a to b (first and last point), simplified;
 // a straight line has none (or an empty one).
 
 /** Whether the element is a line drawn freehand (it has a path of more than its two ends). */
-export const hasPath = (e) => !isOval(e) && Array.isArray(e.path) && e.path.length > 2;
+export const hasPath = (e) => !isBox(e) && Array.isArray(e.path) && e.path.length > 2;
 
 /** The points of a line, from a to b: its path, or just its two ends. */
 export const linePoints = (e) => (hasPath(e) ? e.path : [e.a, e.b]);
@@ -124,32 +128,38 @@ export function lineLength(e) {
   return sum;
 }
 
-/** O1, O2… for the ovals and L1, L2… for the lines, each kind counted in the elements' order. */
+/** O1, O2… for the ovals, L1, L2… for the lines and T1, T2… for the texts, each kind counted in the
+ * elements' order. */
 export function names(elements) {
-  let ovals = 0;
-  let lines = 0;
+  const n = { O: 0, L: 0, T: 0 };
   const out = {};
-  for (const e of elements) out[e.uid] = isOval(e) ? `O${++ovals}` : `L${++lines}`;
+  for (const e of elements) {
+    const k = isOval(e) ? "O" : isText(e) ? "T" : "L";
+    out[e.uid] = `${k}${++n[k]}`;
+  }
   return out;
 }
 
-/** The elements as the list shows them: ovals first, each kind in its order. */
+/** The elements as the list shows them: ovals first, then lines, then texts, each kind in its order. */
 export function listed(elements) {
-  return [...elements.filter(isOval), ...elements.filter((e) => !isOval(e))];
+  const lines = (e) => !isBox(e);
+  return [...elements.filter(isOval), ...elements.filter(lines), ...elements.filter(isText)];
 }
 
-/** "2 line(s) (1 heavy, 1 thin), 1 oval(s)", as the server's describe(). */
+/** "2 line(s) (1 heavy, 1 thin), 1 oval(s), 2 text(s)", as the server's describe(). */
 export function describe(elements) {
-  const lines = elements.filter((e) => !isOval(e));
+  const lines = elements.filter((e) => !isBox(e));
   const heavy = lines.filter((e) => e.kind === "heavy").length;
   const thin = lines.filter((e) => e.kind === "thin").length;
   const weights = [heavy && `${heavy} heavy`, thin && `${thin} thin`].filter(Boolean).join(", ");
-  return `${lines.length} line(s)${weights ? ` (${weights})` : ""}, ${elements.length - lines.length} oval(s)`;
+  const ovals = elements.filter(isOval).length;
+  const texts = elements.filter(isText).length;
+  return `${lines.length} line(s)${weights ? ` (${weights})` : ""}, ${ovals} oval(s), ${texts} text(s)`;
 }
 
-/** An oval with its corners in order (a upper left, b lower right). */
+/** A box (an oval or a text) with its corners in order (a upper left, b lower right). */
 export function ordered(e) {
-  if (!isOval(e)) return e;
+  if (!isBox(e)) return e;
   return { ...e, a: [Math.min(e.a[0], e.b[0]), Math.min(e.a[1], e.b[1])], b: [Math.max(e.a[0], e.b[0]), Math.max(e.a[1], e.b[1])] };
 }
 
@@ -157,14 +167,14 @@ export function ordered(e) {
 export function onPicture(view, e) {
   const p = toPicture(view, e.a);
   const q = toPicture(view, e.b);
-  if (!isOval(e)) return { a: p, b: q, path: linePoints(e).map((pt) => toPicture(view, pt)) };
+  if (!isBox(e)) return { a: p, b: q, path: linePoints(e).map((pt) => toPicture(view, pt)) };
   return { x0: Math.min(p[0], q[0]), y0: Math.min(p[1], q[1]), x1: Math.max(p[0], q[0]), y1: Math.max(p[1], q[1]) };
 }
 
 /** An element placed from where it is on the picture (the inverse of onPicture), kept inside bounds. */
 export function fromPicture(view, e, shape, bounds) {
   const keep = (pt) => clampPoint(toFile(view, pt), bounds);
-  if (!isOval(e)) return withEnds(e, keep(shape.a), keep(shape.b));
+  if (!isBox(e)) return withEnds(e, keep(shape.a), keep(shape.b));
   return ordered({ ...e, a: keep([shape.x0, shape.y0]), b: keep([shape.x1, shape.y1]) });
 }
 
@@ -183,7 +193,7 @@ export function moved(view, e, dx, dy, bounds) {
 
 /** The element moved by (dx, dy) file pixels (the arrow keys move along the screen: see fileDirection). */
 export function shifted(e, dx, dy, bounds) {
-  const pts = isOval(e) ? [e.a, e.b] : linePoints(e);
+  const pts = isBox(e) ? [e.a, e.b] : linePoints(e);
   const xs = pts.map((p) => p[0]);
   const ys = pts.map((p) => p[1]);
   if (bounds) {
@@ -206,18 +216,18 @@ export function resizedBox(box, handle, px, py, minSide) {
   return { x0, y0, x1, y1 };
 }
 
-/** The oval's centre and size, or the line's ends, as the fields show them (file pixels). */
+/** A box's (an oval's or a text's) centre and size, or the line's ends, as the fields show them (file pixels). */
 export function fields(e) {
-  if (isOval(e)) {
+  if (isBox(e)) {
     return { cx: round1((e.a[0] + e.b[0]) / 2), cy: round1((e.a[1] + e.b[1]) / 2), w: round1(e.b[0] - e.a[0]), h: round1(e.b[1] - e.a[1]) };
   }
   return { x1: e.a[0], y1: e.a[1], x2: e.b[0], y2: e.b[1], length: round1(lineLength(e)), points: linePoints(e).length };
 }
 
-/** The element with one field typed in (an oval keeps its centre when its size changes). */
+/** The element with one field typed in (a box keeps its centre when its size changes). */
 export function withField(e, name, value) {
   if (!Number.isFinite(value)) return e;
-  if (isOval(e)) {
+  if (isBox(e)) {
     const f = { ...fields(e), [name]: value };
     const w = Math.max(MIN_SIZE, f.w) / 2;
     const h = Math.max(MIN_SIZE, f.h) / 2;
@@ -230,17 +240,18 @@ export function withField(e, name, value) {
   return withEnds(e, ends.a, ends.b);
 }
 
-/** The element of another kind (as Draft.retype): heavy and thin lines only change weight; an oval
- * becomes the line along its longer side, a line the oval round it. */
+/** The element of another kind (as Draft.retype): heavy and thin lines only change weight, an oval and
+ * a text keep their box; a box becomes the line along its longer side, a line the box round it. */
 export function retyped(e, kind) {
   if (kind === e.kind || !KINDS.includes(kind)) return e;
-  if (isOval(e) === (kind === "oval")) return { ...e, kind }; // heavy <-> thin: the same stroke
-  const pts = isOval(e) ? [e.a, e.b] : linePoints(e);
+  const toBox = kind === "oval" || kind === "text";
+  if (isBox(e) === toBox) return { ...e, kind }; // heavy <-> thin, oval <-> text: the same place
+  const pts = isBox(e) ? [e.a, e.b] : linePoints(e);
   const [x0, x1] = [Math.min(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[0]))];
   const [y0, y1] = [Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[1]))];
   const cx = (x0 + x1) / 2;
   const cy = (y0 + y1) / 2;
-  if (isOval(e)) {
+  if (isBox(e)) {
     const [a, b] = x1 - x0 >= y1 - y0 ? [[x0, cy], [x1, cy]] : [[cx, y0], [cx, y1]];
     return { ...e, kind, a, b, path: [], source: "" };
   }
@@ -250,34 +261,37 @@ export function retyped(e, kind) {
   return { ...e, kind, a: [round1(cx - hw), round1(cy - hh)], b: [round1(cx + hw), round1(cy + hh)], path: [], source: "" };
 }
 
-/** A new element of kind in the middle of the diagram (as Draft.add): an oval over the middle, or a
- * line across the screen. */
+/** A new element of kind in the middle of the diagram (as Draft.add): an oval over the middle, a
+ * small text box there, or a line across the screen. */
 export function added(view, bbox, kind, uid) {
   const [x0, y0, x1, y1] = bbox;
   const cx = (x0 + x1) / 2;
   const cy = (y0 + y1) / 2;
-  if (kind === "oval") {
-    const hw = Math.max(MIN_SIZE, NEW_SHARE * (x1 - x0)) / 2;
-    const hh = Math.max(MIN_SIZE, NEW_SHARE * (y1 - y0)) / 2;
-    return { uid, kind, a: [round1(cx - hw), round1(cy - hh)], b: [round1(cx + hw), round1(cy + hh)], source: "" };
+  if (kind === "oval" || kind === "text") {
+    const share = kind === "text" ? NEW_SHARE / 2 : NEW_SHARE;
+    const hw = Math.max(MIN_SIZE, share * (x1 - x0)) / 2;
+    const hh = Math.max(MIN_SIZE, share * (y1 - y0)) / 2;
+    const e = { uid, kind, a: [round1(cx - hw), round1(cy - hh)], b: [round1(cx + hw), round1(cy + hh)], source: "" };
+    return kind === "text" ? { ...e, text: "" } : e;
   }
   const [ux, uy] = fileDirection(view, 1, 0);
   const half = Math.max(MIN_SIZE, NEW_SHARE * (Math.abs(ux) * (x1 - x0) + Math.abs(uy) * (y1 - y0))) / 2;
   return { uid, kind, a: [round1(cx - ux * half), round1(cy - uy * half)], b: [round1(cx + ux * half), round1(cy + uy * half)], source: "" };
 }
 
-/** The element a hand-drawn stroke stands for (picture points): an oval fills the box round the
- * stroke; a line follows the stroke freehand, from where it starts to where it ends (its path keeps
+/** The element a hand-drawn stroke stands for (picture points): an oval or a text box fills the box
+ * round the stroke; a line follows the stroke freehand, from where it starts to where it ends (its path keeps
  * the points that matter, those more than eps picture pixels off the straight way). Null for a slip
  * of the mouse. */
 export function fromStroke(view, points, kind, uid, bounds, minLength = 8, eps = 1.5) {
   if (points.length < 2) return null;
-  if (kind === "oval") {
+  if (kind === "oval" || kind === "text") {
     const xs = points.map((p) => p[0]);
     const ys = points.map((p) => p[1]);
     const box = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
     if (box.x1 - box.x0 < minLength && box.y1 - box.y0 < minLength) return null;
-    return fromPicture(view, { uid, kind, a: [0, 0], b: [0, 0], source: "" }, box, bounds);
+    const e = { uid, kind, a: [0, 0], b: [0, 0], source: "", ...(kind === "text" ? { text: "" } : {}) };
+    return fromPicture(view, e, box, bounds);
   }
   const kept = simplified(points, eps);
   const span = Math.max(...kept.map((p) => Math.hypot(p[0] - kept[0][0], p[1] - kept[0][1])));

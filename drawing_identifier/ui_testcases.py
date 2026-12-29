@@ -241,7 +241,7 @@ class _TestCaseActions:
         kept = drafts.items.get(_key(name, label))
         if kept is not None:
             return kept.model_copy(update={"rotation": case.rotation})
-        return Draft.start(_key(name, label), str(store.image_path(case)), d.bbox, elements_of(d.lines, d.ovals),
+        return Draft.start(_key(name, label), str(store.image_path(case)), d.bbox, elements_of(d.lines, d.ovals, d.texts),
                            rotation=case.rotation, title=label, case=name)
 
     def _kept(self, drafts: Drafts, draft: Draft | None, value) -> Drafts:
@@ -356,13 +356,13 @@ class _TestCaseActions:
         if not name or draft is None or draft.case != name:
             return self._hint("Choose a marked diagram in the list first: it opens in the drawing pad.", OUT_SAVE_DRAWING)
         draft = draft.absorb(value)
-        lines, ovals = draft.expected()
+        lines, ovals, texts = draft.expected()
         try:
-            self._store().update_diagram(name, draft.title, lines=lines, ovals=ovals)
+            self._store().update_diagram(name, draft.title, lines=lines, ovals=ovals, texts=texts)
         except (KeyError, ValueError) as e:
             return self._hint(f"Could not save {draft.title}: {e}", OUT_SAVE_DRAWING)
         drafts = as_drafts(drafts).drop(draft.key)
-        msg = f"Saved the drawing of **{draft.title}**: {describe(lines, ovals)}." + self._unsaved(drafts)
+        msg = f"Saved the drawing of **{draft.title}**: {describe(lines, ovals, texts)}." + self._unsaved(drafts)
         return (self._page(name, results), msg, *self.editor.show(draft.saved()), drafts)
 
     def on_reset_drawing(self, name, label, drafts):

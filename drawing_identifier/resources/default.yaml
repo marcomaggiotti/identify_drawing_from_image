@@ -227,3 +227,5 @@ testcases:
   min_text_similarity: 0.7 # where you wrote the words of a diagram
   oval_iou: 0.5            # an app shape counts as your oval when their boxes overlap this much
   min_oval_score: 0.75     # where you drew the ovals of a diagram
+  text_iou: 0.3            # an app text counts as your text when their boxes overlap this much
+  min_text_score: 0.75     # where you marked the texts of a diagram

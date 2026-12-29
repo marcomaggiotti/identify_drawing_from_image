@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  added, describe, fields, fromPicture, fromStroke, moved, names, onPicture, retyped, shifted, shownSize, simplified, toFile,
+  added, describe, fields, fromPicture, fromStroke, listed, moved, names, onPicture, retyped, shifted, shownSize, simplified, toFile,
   toPicture, withEnds, withField,
 } from "../src/geometry.js";
 
@@ -63,7 +63,7 @@ test("kinds, names and the summary follow the server's", () => {
     { uid: 2, kind: "thin", a: [0, 5], b: [9, 5], source: "" },
   ];
   assert.deepEqual(names(els), { 3: "L1", 1: "O1", 2: "L2" });
-  assert.equal(describe(els), "2 line(s) (1 heavy, 1 thin), 1 oval(s)");
+  assert.equal(describe(els), "2 line(s) (1 heavy, 1 thin), 1 oval(s), 0 text(s)");
   const line = retyped(els[1], "heavy");
   assert.deepEqual([line.kind, line.a, line.b, line.source], ["heavy", [0, 5], [10, 5], ""]);
   assert.equal(retyped(els[0], "thin").kind, "thin");
@@ -107,4 +107,21 @@ test("a freehand line moves as a whole, and bends along when an end moves", () =
   // heavy <-> thin keeps the stroke; an oval drops it
   assert.deepEqual(retyped(l, "thin").path, l.path);
   assert.deepEqual(retyped(l, "oval").path, []);
+});
+
+test("a text is a box with its words: named T1, listed last, moved, resized and retyped as a box", () => {
+  const view = { x: 0, y: 0, w: 200, h: 100, k: 2, rot: 0, size: [400, 200] };
+  const t = fromStroke(view, [[20, 20], [60, 30], [100, 50]], "text", 3, [0, 0, 200, 100]);
+  assert.deepEqual([t.kind, t.a, t.b, t.text], ["text", [10, 10], [50, 25], ""]);
+  const els = [{ uid: 1, kind: "heavy", a: [0, 0], b: [10, 0] }, { ...t, text: "man" }, { uid: 2, kind: "oval", a: [0, 0], b: [5, 5] }];
+  assert.deepEqual(names(els), { 1: "L1", 3: "T1", 2: "O1" });
+  assert.deepEqual(listed(els).map((e) => e.uid), [2, 1, 3]);
+  assert.equal(describe(els), "1 line(s) (1 heavy), 1 oval(s), 1 text(s)");
+  assert.deepEqual(fields(t), { cx: 30, cy: 17.5, w: 40, h: 15 });
+  const wider = withField({ ...t, text: "man" }, "w", 60);
+  assert.deepEqual([wider.a, wider.b, wider.text], [[0, 10], [60, 25], "man"]);
+  const asOval = retyped({ ...t, text: "man" }, "oval");
+  assert.deepEqual([asOval.kind, asOval.a, asOval.b], ["oval", t.a, t.b]); // the same box
+  assert.equal(retyped(t, "heavy").a[1], 17.5); // a line along its longer side
+  assert.equal(added(view, [0, 0, 100, 100], "text", 9).text, "");
 });

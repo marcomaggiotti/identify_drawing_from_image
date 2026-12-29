@@ -27,16 +27,16 @@ def result_markdown(r: CaseResult) -> str:
         lines.append("\n**Why it failed:** " + "; ".join(r.reasons) + ".")
     lines += [
         "",
-        "| marked | result | app's diagram | IoU | EGIF | words | lines | ovals |",
-        "|---|---|---|---|---|---|---|---|",
+        "| marked | result | app's diagram | IoU | EGIF | words | lines | ovals | texts |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for d in r.diagrams:
         lines.append(
             f"| {d.label} | {STATUS_ICON[d.status]} {d.status} | {d.found_id or '—'} | {d.iou:.2f} | {_egif_cell(d)} | "
-            f"{_text_cell(d)} | {_lines_cell(d)} | {_ovals_cell(d)} |"
+            f"{_text_cell(d)} | {_lines_cell(d)} | {_ovals_cell(d)} | {_texts_cell(d)} |"
         )
     for f in r.extra:
-        lines.append(f"| — | ➕ extra | {f.id} | — | — | — | — | — |")
+        lines.append(f"| — | ➕ extra | {f.id} | — | — | — | — | — | — |")
     return "\n".join(lines)
 
 
@@ -75,6 +75,19 @@ def _ovals_cell(d: DiagramResult) -> str:
     out = f"{d.ovals_matched}/{d.ovals_expected} found ({d.oval_score:.2f}); the app has {d.ovals_found}"
     if d.ovals_missing:
         out += "; missing oval " + ", ".join(str(i) for i in d.ovals_missing)
+    return out
+
+
+def _texts_cell(d: DiagramResult) -> str:
+    """The text comparison of one diagram: how many expected texts were found by their boxes, which
+    were not, how many texts the app has there, and how alike the words are."""
+    if d.text_score is None:
+        return "—"
+    out = f"{d.texts_matched}/{d.texts_expected} found ({d.text_score:.2f}); the app has {d.texts_found}"
+    if d.texts_missing:
+        out += "; missing text " + ", ".join(str(i) for i in d.texts_missing)
+    if d.text_words is not None:
+        out += f"; words {d.text_words:.2f} alike"
     return out
 
 

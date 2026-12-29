@@ -1,5 +1,5 @@
 """The documents of a test case: the page and the diagrams a person marked on it, each with what it is
-expected to hold (its words, its EGIF, its lines and ovals).
+expected to hold (its words, its EGIF, its lines, ovals and texts).
 
 Every box and point is in the pixels of the image file itself (after its EXIF turn). The lines and
 ovals can also be written as text, one per row, for the command line; the boxes are compared by
@@ -42,6 +42,15 @@ class ExpectedOval(BaseModel):
     bbox: list[float]
 
 
+class ExpectedText(BaseModel):
+    """One piece of writing in a diagram as the person marked it: the box round it, in the image
+    file's pixels, and the words it says (empty when the person did not write them). The app's text
+    there counts when their boxes overlap enough; its words are then compared with these."""
+
+    bbox: list[float]
+    text: str = ""
+
+
 class ExpectedDiagram(BaseModel):
     """One diagram as the person marked it: a box on the image file, and optionally what it says."""
 
@@ -51,6 +60,7 @@ class ExpectedDiagram(BaseModel):
     text: str = ""  # the words of the diagram, when the person wrote them
     lines: list[ExpectedLine] = Field(default_factory=list)  # its lines, roughly, when the person drew them
     ovals: list[ExpectedOval] = Field(default_factory=list)  # its ovals (cuts), roughly, when the person drew them
+    texts: list[ExpectedText] = Field(default_factory=list)  # its pieces of writing (box and words), when the person marked them
 
 
 class TestCase(BaseModel):

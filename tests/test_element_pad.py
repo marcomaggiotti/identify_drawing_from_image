@@ -29,8 +29,8 @@ def draft(tmp_path, monkeypatch):
 
 def test_the_elements_in_words():
     lines = [ExpectedLine(a=[0, 0], b=[1, 1], heavy=True), ExpectedLine(a=[0, 0], b=[1, 1], heavy=False)]
-    assert describe(lines, [ExpectedOval(bbox=[0, 0, 1, 1])]) == "2 line(s) (1 heavy, 1 thin), 1 oval(s)"
-    assert describe([], []) == "0 line(s), 0 oval(s)"
+    assert describe(lines, [ExpectedOval(bbox=[0, 0, 1, 1])]) == "2 line(s) (1 heavy, 1 thin), 1 oval(s), 0 text(s)"
+    assert describe([], []) == "0 line(s), 0 oval(s), 0 text(s)"
 
 
 def test_the_pad_is_given_the_draft_and_a_link_to_its_picture(draft):
