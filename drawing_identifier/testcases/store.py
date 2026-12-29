@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Iterable
 
 from ..config import AppConfig
-from .model import ExpectedDiagram, ExpectedLine, ExpectedOval, TestCase, box_iou, clip_box, safe_name
+from .model import ExpectedDiagram, ExpectedLine, ExpectedOval, ExpectedText, TestCase, box_iou, clip_box, safe_name
 from .view import quarter_turn
 
 
@@ -103,6 +103,7 @@ class TestCaseStore:
     def update_diagram(
         self, name: str, label: str, *, egif: str | None = None, text: str | None = None,
         lines: Iterable[ExpectedLine] | None = None, ovals: Iterable[ExpectedOval] | None = None,
+        texts: Iterable[ExpectedText] | None = None,
     ) -> TestCase:
         """Change what a marked diagram is expected to say; a value left ``None`` stays as it is."""
         case = self.load(name)
@@ -115,6 +116,8 @@ class TestCaseStore:
             d.lines = list(lines)
         if ovals is not None:
             d.ovals = list(ovals)
+        if texts is not None:
+            d.texts = list(texts)
         return self.save(case)
 
     def add_oval(self, name: str, label: str, a: Iterable[float], b: Iterable[float]) -> TestCase:

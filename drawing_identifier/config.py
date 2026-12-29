@@ -234,6 +234,8 @@ class TestCasesConfig(BaseModel):
     min_text_similarity: float = 0.7  # where the person wrote the words: 1 - character error rate must be at least this
     oval_iou: float = 0.5  # a closed shape of the app is the expected oval when their boxes overlap this much
     min_oval_score: float = 0.75  # where the person drew the ovals: their F1 must be at least this
+    text_iou: float = 0.3  # a text of the app is the expected text when their boxes overlap this much (word boxes are small)
+    min_text_score: float = 0.75  # where the person marked the texts: their F1 must be at least this
 
 
 class AppConfig(BaseModel):

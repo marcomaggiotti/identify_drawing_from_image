@@ -42,10 +42,10 @@ and :mod:`~.legend` (their colours and names in words). The pad itself is in
 
 from .compare import MERGED_INSIDE, CaseResult, DiagramResult, compare, compare_lines, compare_ovals, line_distance, run_case, run_cases, save_results  # noqa: F401
 from .drawing import draw_case  # noqa: F401
-from .found import FoundDiagram, FoundLine, FoundShape, found_diagrams  # noqa: F401
-from .model import LINE_RE, NAME_RE, ExpectedDiagram, ExpectedLine, ExpectedOval, TestCase, box_iou, clip_box, inside_share, lines_text, ovals_text, parse_lines, parse_ovals, safe_name  # noqa: F401
+from .found import FoundDiagram, FoundLine, FoundShape, FoundText, found_diagrams  # noqa: F401
+from .model import LINE_RE, NAME_RE, ExpectedDiagram, ExpectedLine, ExpectedOval, ExpectedText, TestCase, box_iou, clip_box, inside_share, lines_text, ovals_text, parse_lines, parse_ovals, safe_name  # noqa: F401
 from .report import STATUS_ICON, result_markdown, summary_markdown  # noqa: F401
 from .store import CASE_FILE, TestCaseStore, store_for  # noqa: F401
 from .view import FOCUS_MARGIN, FOCUS_MAX_ZOOM, FOCUS_SIDE, View, focus_view, page_view, quarter_turn  # noqa: F401
 
-__all__ = ["CASE_FILE", "CaseResult", "DiagramResult", "ExpectedDiagram", "ExpectedLine", "ExpectedOval", "FOCUS_MARGIN", "FOCUS_MAX_ZOOM", "FOCUS_SIDE", "FoundDiagram", "FoundLine", "FoundShape", "LINE_RE", "MERGED_INSIDE", "NAME_RE", "STATUS_ICON", "TestCase", "TestCaseStore", "View", "box_iou", "clip_box", "compare", "compare_lines", "compare_ovals", "draw_case", "focus_view", "found_diagrams", "inside_share", "line_distance", "lines_text", "ovals_text", "page_view", "parse_lines", "parse_ovals", "quarter_turn", "result_markdown", "run_case", "run_cases", "safe_name", "save_results", "store_for", "summary_markdown"]
+__all__ = ["CASE_FILE", "CaseResult", "DiagramResult", "ExpectedDiagram", "ExpectedLine", "ExpectedOval", "ExpectedText", "FOCUS_MARGIN", "FOCUS_MAX_ZOOM", "FOCUS_SIDE", "FoundDiagram", "FoundLine", "FoundShape", "FoundText", "LINE_RE", "MERGED_INSIDE", "NAME_RE", "STATUS_ICON", "TestCase", "TestCaseStore", "View", "box_iou", "clip_box", "compare", "compare_lines", "compare_ovals", "draw_case", "focus_view", "found_diagrams", "inside_share", "line_distance", "lines_text", "ovals_text", "page_view", "parse_lines", "parse_ovals", "quarter_turn", "result_markdown", "run_case", "run_cases", "safe_name", "save_results", "store_for", "summary_markdown"]

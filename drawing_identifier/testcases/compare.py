@@ -2,7 +2,7 @@
 
 The diagrams are paired one to one by box overlap (IoU) and each marked diagram ends ``found``,
 ``similar``, ``merged`` or ``missed`` (see :mod:`drawing_identifier.testcases`); its words, EGIF,
-lines and ovals are compared where the person gave them.
+lines, ovals and texts are compared where the person gave them.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from ..config import AppConfig, TestCasesConfig
-from .found import FoundDiagram, FoundLine, FoundShape, found_diagrams
+from .found import FoundDiagram, FoundLine, FoundShape, FoundText, found_diagrams
 from .model import ExpectedDiagram, ExpectedLine, TestCase, box_iou, inside_share
 from .store import TestCaseStore
 
@@ -52,6 +52,12 @@ class DiagramResult(BaseModel):
     ovals_found: int = 0  # the app's closed shapes in the paired diagram
     ovals_missing: list[int] = Field(default_factory=list)  # 1-based numbers of the expected ovals not found
     oval_score: float | None = None  # F1 of the ovals, None when the person drew none
+    texts_expected: int = 0
+    texts_matched: int = 0  # expected texts with a text of the app overlapping by text_iou or more
+    texts_found: int = 0  # the app's texts in the paired diagram
+    texts_missing: list[int] = Field(default_factory=list)  # 1-based numbers of the expected texts not found
+    text_score: float | None = None  # F1 of the texts' boxes, None when the person marked none
+    text_words: float | None = None  # how alike the words of the matched texts are (mean 1 - CER), None when no words were given
 
 
 class CaseResult(BaseModel):
@@ -148,6 +154,8 @@ def _compare_contents(r: DiagramResult, e: ExpectedDiagram, host: FoundDiagram |
         compare_lines(r, e, host.lines if host else [], p.line_tolerance)
     if e.ovals:
         compare_ovals(r, e, host.shapes if host else [], p.oval_iou)
+    if e.texts:
+        compare_texts(r, e, host.texts if host else [], p.text_iou)
 
 
 def _compare_reading(r: DiagramResult, e: ExpectedDiagram) -> None:
@@ -213,6 +221,30 @@ def compare_ovals(r: DiagramResult, e: ExpectedDiagram, found: list[FoundShape],
     r.oval_score = round(_f1(len(matched) / len(found) if found else 0.0, len(matched) / len(e.ovals)), 3)
 
 
+def compare_texts(r: DiagramResult, e: ExpectedDiagram, found: list[FoundText], min_iou: float) -> None:
+    """Pair the expected texts of a diagram with the app's texts, one to one (Hungarian on the box
+    overlap), and fill the text counts, the score and how alike the words of the pairs are.
+
+    A pair counts when the boxes overlap by ``min_iou`` or more (a word's box is small, and drawn
+    roughly, so less than an oval's). The words are compared only where the person wrote them.
+    """
+    from ..evaluation import cer
+
+    r.texts_expected, r.texts_found = len(e.texts), len(found)
+    matched: dict[int, int] = {}
+    if found:
+        iou = np.array([[box_iou(t.bbox, f.bbox) for f in found] for t in e.texts])
+        matched = {i: j for i, j in _one_to_one(-iou) if iou[i, j] >= min_iou}
+    r.texts_matched = len(matched)
+    r.texts_missing = [i + 1 for i in range(len(e.texts)) if i not in matched]
+    r.text_score = round(_f1(len(matched) / len(found) if found else 0.0, len(matched) / len(e.texts)), 3)
+    words = [
+        max(0.0, 1.0 - cer(t.text.lower(), found[matched[i]].text.lower()) if i in matched else 0.0)
+        for i, t in enumerate(e.texts) if t.text
+    ]
+    r.text_words = round(float(np.mean(words)), 3) if words else None
+
+
 def _f1(precision: float, recall: float) -> float:
     """The harmonic mean of precision and recall (0 when both are 0)."""
     return 2 * precision * recall / (precision + recall) if precision + recall else 0.0
@@ -249,8 +281,8 @@ def _reasons(results: list[DiagramResult], score: float, p: TestCasesConfig) -> 
 
 
 def _diagram_reasons(r: DiagramResult, p: TestCasesConfig) -> list[str]:
-    """Why one diagram the person described fails: its words read too differently, its lines or
-    its ovals not found (the parts of a missed diagram are not counted again)."""
+    """Why one diagram the person described fails: its words read too differently, its lines, ovals
+    or texts not found, or its texts' words read too differently (the parts of a missed diagram are not counted again)."""
     out = []
     if r.text_similarity is not None and r.text_similarity < p.min_text_similarity:
         out.append(f"{r.label}: words read {r.text_similarity:.2f} alike, below {p.min_text_similarity:.2f}")
@@ -260,6 +292,10 @@ def _diagram_reasons(r: DiagramResult, p: TestCasesConfig) -> list[str]:
         out.append(f"{r.label}: lines {r.lines_matched}/{r.lines_expected} found (score {r.line_score:.2f}, below {p.min_line_score:.2f})")
     if r.oval_score is not None and r.oval_score < p.min_oval_score:
         out.append(f"{r.label}: ovals {r.ovals_matched}/{r.ovals_expected} found (score {r.oval_score:.2f}, below {p.min_oval_score:.2f})")
+    if r.text_score is not None and r.text_score < p.min_text_score:
+        out.append(f"{r.label}: texts {r.texts_matched}/{r.texts_expected} found (score {r.text_score:.2f}, below {p.min_text_score:.2f})")
+    if r.text_words is not None and r.text_words < p.min_text_similarity:
+        out.append(f"{r.label}: the texts' words read {r.text_words:.2f} alike, below {p.min_text_similarity:.2f}")
     return out
 
 

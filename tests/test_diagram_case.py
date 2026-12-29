@@ -147,15 +147,21 @@ class _Tab:
 
     def shows(self, index):
         """Everything on screen is diagram ``index``: the picture's segments and the form, which lists
-        those of them that are shapes and lines."""
+        every one of them (shapes, lines and texts): the test case holds as many elements as the diagram."""
         d = self.shown.graph.diagrams[index]
-        refs = [ref for _, ref in self.on["segments"]["choices"] if not ref.startswith("T")]
+        refs = [ref for _, ref in self.on["segments"]["choices"]]
         listed = [e["source"].split()[0] for e in _elements(self.on["pad"]) if e["source"]]
         return (
             self.on["diagrams_gal"]["selected_index"] == self.on["picked"]["diagram"] == index
             and d["id"] in self.on["segments"]["label"] and f"**{d['id']}**" in self.on["info"]
-            and refs == [*d["shape_ids"], *d["connection_ids"]] and listed == refs
+            and sorted(refs) == sorted([*d["shape_ids"], *d["connection_ids"], *d["text_ids"]]) and sorted(listed) == sorted(refs)
         )
+
+
+def _n_segments(tab, index):
+    """How many segments (shapes, lines and texts) the app found in diagram ``index``."""
+    d = tab.shown.graph.diagrams[index]
+    return len(d["shape_ids"]) + len(d["connection_ids"]) + len(d["text_ids"])
 
 
 @pytest.fixture
@@ -192,7 +198,7 @@ def test_each_diagram_keeps_what_was_changed_in_it(tab):
     tab.click(D2)
     assert tab.shows(D2) and tab.on["words"] != "man wounded" and "not added yet: D1" in tab.on["msg"]
     tab.click(D1)
-    assert len(_elements(tab.on["pad"])) == 3 and tab.on["words"] == "man wounded" and "with your changes" in tab.on["msg"]
+    assert len(_elements(tab.on["pad"])) == _n_segments(tab, D1) + 1 and tab.on["words"] == "man wounded" and "with your changes" in tab.on["msg"]
 
 
 def test_the_diagram_open_stays_open_while_the_page_is_read_on(tab):
@@ -203,7 +209,7 @@ def test_the_diagram_open_stays_open_while_the_page_is_read_on(tab):
     tab.read(_read_again(tab.shown, order=(D3, D1, D2), words="read", running=True))
     assert tab.on["picked"]["diagram"] == 2 and tab.shows(2)  # the same diagram, now D3, its elements by their new names
     assert tab.on["words"] == "typed by hand" and tab.on["label"] == "D3" and "read" in tab.on["egif"]
-    assert len(tab.on["draft"].elements) == 4 and "The analysis goes on" in tab.on["msg"]
+    assert len(tab.on["draft"].elements) == _n_segments(tab, 2) + 1 and "The analysis goes on" in tab.on["msg"]
     tab.click(1)
     assert tab.shows(1) and set(tab.on["words"].split()) == {"read"}  # D1, now D2: nothing was changed there
 

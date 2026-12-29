@@ -28,6 +28,15 @@ class FoundShape(BaseModel):
     type: str = ""
 
 
+class FoundText(BaseModel):
+    """One text of the analysis: its box in the image file's pixels and the words read there (empty
+    when the app could not read it)."""
+
+    id: str
+    bbox: list[float]
+    text: str = ""
+
+
 class FoundDiagram(BaseModel):
     """One diagram of the analysis, in the image file's pixels, with its reading."""
 
@@ -37,6 +46,7 @@ class FoundDiagram(BaseModel):
     text: str = ""
     lines: list[FoundLine] = Field(default_factory=list)
     shapes: list[FoundShape] = Field(default_factory=list)
+    texts: list[FoundText] = Field(default_factory=list)
 
 
 def found_diagrams(g: DiagramGraph, config: AppConfig | None = None) -> list[FoundDiagram]:
@@ -69,8 +79,13 @@ class _AnalysedPage:
         box = self.to_file.box(BBox.from_xyxy(*[float(v) for v in d["bbox"]]))
         return FoundDiagram(
             id=str(d["id"]), bbox=[round(v, 1) for v in box.xyxy],
-            egif=self._egif(d), text=self._words(d), lines=self._lines(d), shapes=self._cuts(d),
+            egif=self._egif(d), text=self._words(d), lines=self._lines(d), shapes=self._cuts(d), texts=self._texts(d),
         )
+
+    def _texts(self, d: dict) -> list[FoundText]:
+        """The diagram's texts by their boxes, mapped onto the file, with the words read there."""
+        texts = (self.texts[i] for i in d.get("text_ids", []) if i in self.texts)
+        return [FoundText(id=t.id, bbox=[round(v, 1) for v in self.to_file.box(t.bbox).xyxy], text=t.text or "") for t in texts]
 
     def _egif(self, d: dict) -> str:
         """The diagram read as an existential graph on its own (its shapes, texts and lines only);

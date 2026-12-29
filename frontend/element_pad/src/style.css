@@ -43,3 +43,5 @@
 @media (max-width: 760px) { .ep { flex-direction: column; } .ep-side { width: 100%; } }
 .ep.rp { display: block; }
 .rp-name { paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
+.ep-words { color: #8a2be2; }
+.ep-field input[type=text] { width: 100%; box-sizing: border-box; }

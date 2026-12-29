@@ -1,10 +1,10 @@
-// The element pad: the diagram's picture with its expected elements (ovals, heavy and thin lines)
-// drawn over it, the list of the elements, and the values of the one picked.
+// The element pad: the diagram's picture with its expected elements (ovals, heavy and thin lines, and
+// texts: a box with its words) drawn over it, the list of the elements, and the values of the one picked.
 //
 // * Click an element (on the picture or in the list) to pick it: its values (centre and size of an
 //   oval, ends of a line, in the image file's pixels) appear beside the picture and can be typed in.
 // * Drag a picked element to move it; drag its handles to resize an oval or move a line's end.
-// * Choose a pen (oval, heavy line, thin line) and draw by hand: the stroke becomes an element. A
+// * Choose a pen (oval, heavy line, thin line, text box) and draw by hand: the stroke becomes an element. A
 //   line keeps the stroke freehand (its path, simplified); moving it moves the whole stroke, and
 //   moving one of its ends bends the whole stroke along.
 // * Arrow keys move the picked element (Shift: ten times more), Delete removes it, Ctrl+Z / Ctrl+Y
@@ -16,7 +16,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  COLORS, KIND_NAMES, added, describe, fields, fileDirection, fromPicture, fromStroke, isOval, listed, moved,
+  COLORS, KIND_NAMES, added, describe, fields, fileDirection, fromPicture, fromStroke, isBox, isOval, isText, listed, moved,
   names, onPicture, ordered, resizedBox, retyped, sameElements, shifted, shownSize, withField,
 } from "./geometry.js";
 
@@ -25,6 +25,7 @@ const PENS = [
   ["oval", "◯ Draw oval", "Draw an oval (a cut) by hand: its box is where you draw"],
   ["heavy", "━ Draw heavy line", "Draw a heavy line (line of identity) freehand: it follows your stroke, curves included"],
   ["thin", "─ Draw thin line", "Draw a thin line freehand: it follows your stroke, curves included"],
+  ["text", "▭ Draw text box", "Draw the box round a word or a group of words; then type what it says beside the pad"],
 ];
 const ZOOMS = [1, 1.5, 2, 3];
 const FIT_HEIGHT = 620; // "fit": the whole picture shows in this height (the canvas is 640 px high at most)
@@ -198,7 +199,7 @@ export default function ElementPad({ value, onCommit }) {
     let e;
     if (d.type === "move") {
       e = moved(view, d.orig, p[0] - d.from[0], p[1] - d.from[1], value.bounds);
-    } else if (isOval(d.orig)) {
+    } else if (isBox(d.orig)) {
       const box = resizedBox(onPicture(view, d.orig), d.handle, p[0], p[1], 6 * scale);
       e = fromPicture(view, d.orig, box, value.bounds);
     } else {
@@ -300,6 +301,8 @@ export default function ElementPad({ value, onCommit }) {
             ? "Click an element to see and change its values · drag it to move it · drag a handle to resize · arrows move it (Shift ×10) · Delete removes it"
             : pen === "oval"
               ? "Draw the oval by hand on the picture · Esc goes back to picking"
+              : pen === "text"
+                ? "Drag round a word or a group of words: its box · then type the words beside the pad · Esc goes back to picking"
               : `Draw the ${KIND_NAMES[pen]} freehand on the picture: it keeps the path you draw · Esc goes back to picking`}
         </div>
       </div>
@@ -314,7 +317,7 @@ export default function ElementPad({ value, onCommit }) {
             <button key={e.uid} type="button" role="option" aria-selected={e.uid === state.selected}
               className={e.uid === state.selected ? "ep-item ep-on" : "ep-item"} onClick={() => { pick(e.uid); canvasRef.current?.focus({ preventScroll: true }); }}>
               <span className="ep-dot" style={{ background: COLORS[e.kind] }} />
-              <b>{nameOf[e.uid]}</b> · {KIND_NAMES[e.kind]}{e.source ? <span className="ep-source"> · the app's {e.source}</span> : null}
+              <b>{nameOf[e.uid]}</b> · {KIND_NAMES[e.kind]}{isText(e) ? <span className="ep-words"> “{e.text || "…"}”</span> : null}{e.source ? <span className="ep-source"> · the app's {e.source}</span> : null}
             </button>
           ))}
         </div>
@@ -328,7 +331,7 @@ export default function ElementPad({ value, onCommit }) {
         <div className="ep-add">
           <div className="ep-label">Add an element in the middle of the diagram</div>
           <div className="ep-row">
-            {["oval", "heavy", "thin"].map((k) => (
+            {["oval", "heavy", "thin", "text"].map((k) => (
               <button key={k} type="button" onClick={() => add(k)}><span className="ep-dot" style={{ background: COLORS[k] }} />{KIND_NAMES[k]}</button>
             ))}
           </div>
@@ -342,6 +345,16 @@ export default function ElementPad({ value, onCommit }) {
 function Shape({ e, view, name, picked, width, scale, onDown }) {
   const s = onPicture(view, e);
   const font = 14 * scale;
+  if (isText(e)) {
+    return (
+      <g className="ep-el" onPointerDown={onDown}>
+        {picked && <rect x={s.x0} y={s.y0} width={s.x1 - s.x0} height={s.y1 - s.y0} className="ep-glow" vectorEffect="non-scaling-stroke" />}
+        <rect x={s.x0} y={s.y0} width={Math.max(0.5, s.x1 - s.x0)} height={Math.max(0.5, s.y1 - s.y0)} fill="rgba(138,43,226,0.06)"
+          stroke={COLORS.text} strokeWidth={2} strokeDasharray="6 3" vectorEffect="non-scaling-stroke" />
+        <text x={s.x0} y={Math.max(font, s.y0 - 3 * scale)} fontSize={font} className="ep-name">{name}{e.text ? ` “${e.text}”` : ""}</text>
+      </g>
+    );
+  }
   if (isOval(e)) {
     const cx = (s.x0 + s.x1) / 2;
     const cy = (s.y0 + s.y1) / 2;
@@ -370,7 +383,7 @@ function Shape({ e, view, name, picked, width, scale, onDown }) {
 /** The values of the picked element, in the image file's pixels: typed values apply at once. */
 function Properties({ e, name, onChange, onDelete }) {
   const f = fields(e);
-  const rows = isOval(e)
+  const rows = isBox(e)
     ? [["cx", "Centre x"], ["cy", "Centre y"], ["w", "Width"], ["h", "Height"]]
     : [["x1", "Start x"], ["y1", "Start y"], ["x2", "End x"], ["y2", "End y"]];
   return (
@@ -378,15 +391,22 @@ function Properties({ e, name, onChange, onDelete }) {
       <div className="ep-label"><b>{name}</b>: its values (pixels of the scanned image)</div>
       <label className="ep-field">Kind
         <select value={e.kind} onChange={(ev) => onChange(retyped(e, ev.target.value))}>
-          {["oval", "heavy", "thin", ...(e.kind === "line" ? ["line"] : [])].map((k) => <option key={k} value={k}>{KIND_NAMES[k]}</option>)}
+          {["oval", "heavy", "thin", "text", ...(e.kind === "line" ? ["line"] : [])].map((k) => <option key={k} value={k}>{KIND_NAMES[k]}</option>)}
         </select>
       </label>
+      {isText(e) && (
+        <label className="ep-field">Words (what is written there)
+          <input type="text" value={e.text || ""} placeholder="type what it says"
+            onChange={(ev) => onChange({ ...e, text: ev.target.value }, `text:${e.uid}`)}
+            onKeyDown={(ev) => { ev.stopPropagation(); if (ev.key === "Enter") ev.currentTarget.blur(); }} />
+        </label>
+      )}
       <div className="ep-grid">
         {rows.map(([key, label]) => (
           <NumberField key={key} label={label} value={f[key]} onValue={(v) => onChange(withField(e, key, v), `field:${e.uid}:${key}`)} />
         ))}
       </div>
-      {!isOval(e) && <div className="ep-note">Length {f.length} px{f.points > 2 ? ` · drawn freehand, ${f.points} points (moving an end bends the whole line)` : " · straight"}</div>}
+      {!isBox(e) && <div className="ep-note">Length {f.length} px{f.points > 2 ? ` · drawn freehand, ${f.points} points (moving an end bends the whole line)` : " · straight"}</div>}
       {e.source && <div className="ep-note">Found by the app as {e.source}</div>}
       <button type="button" className="ep-delete" onClick={onDelete}>🗑 Delete {name}</button>
     </div>
@@ -415,10 +435,10 @@ function NumberField({ label, value, onValue }) {
   );
 }
 
-/** Where the picked element's handles are on the picture: an oval's corners and sides, a line's ends. */
+/** Where the picked element's handles are on the picture: a box's corners and sides, a line's ends. */
 function handlesOf(view, e) {
   const s = onPicture(view, e);
-  if (!isOval(e)) {
+  if (!isBox(e)) {
     return [{ id: "a", x: s.a[0], y: s.a[1], cursor: "crosshair" }, { id: "b", x: s.b[0], y: s.b[1], cursor: "crosshair" }];
   }
   const cx = (s.x0 + s.x1) / 2;
@@ -431,9 +451,9 @@ function handlesOf(view, e) {
   ];
 }
 
-/** Drawing order: the area of an oval (big ones first, so small ones inside stay clickable); lines last. */
+/** Drawing order: the area of a box (big ones first, so small ones inside stay clickable); lines last. */
 function order(view, e) {
-  if (!isOval(e)) return -1;
+  if (!isBox(e)) return -1;
   const s = onPicture(view, e);
   return (s.x1 - s.x0) * (s.y1 - s.y0);
 }

@@ -52,6 +52,7 @@ class _Outcome:
         self.status = {d.label: d.status for d in diagrams}
         self.lost_lines = {d.label: set(d.lines_missing) for d in diagrams}
         self.lost_ovals = {d.label: set(d.ovals_missing) for d in diagrams}
+        self.lost_texts = {d.label: set(d.texts_missing) for d in diagrams}
 
     def missed(self, label: str) -> bool:
         """Whether the diagram ``label`` was missed."""
@@ -64,6 +65,10 @@ class _Outcome:
     def oval_lost(self, label: str, number: int) -> bool:
         """Whether the expected oval ``number`` of the diagram ``label`` was not found."""
         return self.missed(label) or number in self.lost_ovals.get(label, ())
+
+    def text_lost(self, label: str, number: int) -> bool:
+        """Whether the expected text ``number`` of the diagram ``label`` was not found."""
+        return self.missed(label) or number in self.lost_texts.get(label, ())
 
 
 class _Canvas:
@@ -78,13 +83,15 @@ class _Canvas:
         self.pen = max(2, round(max(self.img.shape[:2]) / 500))
 
     def marked_diagram(self, d: ExpectedDiagram, outcome: _Outcome) -> None:
-        """A diagram the person marked: its box, its expected lines and ovals, each green, or red
-        when the last run did not find it."""
+        """A diagram the person marked: its box, its expected lines, ovals and texts, each green, or
+        red when the last run did not find it."""
         self.labelled_box(d.bbox, MISSED if outcome.missed(d.label) else MARKED, d.label, above=True)
         for k, ln in enumerate(d.lines, 1):
             self.line(ln, MISSED if outcome.line_lost(d.label, k) else MARKED, f"L{k}")
         for k, o in enumerate(d.ovals, 1):
             self.oval(o.bbox, MISSED if outcome.oval_lost(d.label, k) else MARKED, f"O{k}")
+        for k, t in enumerate(d.texts, 1):
+            self.text_box(t.bbox, MISSED if outcome.text_lost(d.label, k) else MARKED, f"T{k}")
 
     def app_diagrams(self, result: CaseResult) -> None:
         """The app's diagrams of the last run: those paired with a marked diagram, then the extra ones."""
@@ -123,6 +130,13 @@ class _Canvas:
         cv2.ellipse(self.img, centre, axes, 0, 0, 360, colour, pen, cv2.LINE_AA)
         at = (centre[0] - 3 * pen, y0 + 5 * pen)
         cv2.putText(self.img, name, at, cv2.FONT_HERSHEY_SIMPLEX, max(0.4, pen / 4), colour, max(1, pen // 2), cv2.LINE_AA)
+
+    def text_box(self, bbox: list[float], colour: tuple, name: str) -> None:
+        """One expected text: a thin rectangle round it, named at its upper left corner."""
+        x0, y0, x1, y1 = self.view.pixel_box(bbox)
+        pen = self.pen
+        cv2.rectangle(self.img, (x0, y0), (x1, y1), colour, max(1, pen // 2), cv2.LINE_AA)
+        cv2.putText(self.img, name, (x0, max(10, y0 - pen)), cv2.FONT_HERSHEY_SIMPLEX, max(0.35, pen / 5), colour, max(1, pen // 2), cv2.LINE_AA)
 
     def labelled_box(self, bbox: list[float], colour: tuple, label: str, above: bool) -> None:
         """One labelled rectangle: the label above the box (a marked diagram) or inside its bottom

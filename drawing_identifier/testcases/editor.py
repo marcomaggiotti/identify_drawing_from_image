@@ -3,7 +3,7 @@
 A :class:`Draft` is one diagram being edited in a test case editor (the Analyse tab's *Add this
 diagram to a test case* and the Test cases tab): where the diagram is in its image file, how it
 is turned to show upright, and its expected elements (an oval, that is a cut; a heavy line, that
-is a line of identity; or a thin line), in the image file's pixels.
+is a line of identity; a thin line; or a text, its box and its words), in the image file's pixels.
 
 The person changes them on the drawing pad (:mod:`drawing_identifier.ui_element_pad`, a React
 component): pick an element to see and type its values, drag it, resize it, draw new ones by hand,
@@ -31,11 +31,12 @@ import numpy as np
 from pydantic import BaseModel, Field, ValidationError
 
 from .legend import describe
-from .model import ExpectedLine, ExpectedOval, box_iou
+from .model import ExpectedLine, ExpectedOval, ExpectedText, box_iou
 from .view import View, quarter_turn
 
 
-Kind = Literal["oval", "heavy", "thin", "line"]  # "line": a line whose weight was not given (typed on the command line)
+Kind = Literal["oval", "heavy", "thin", "line", "text"]  # "line": a line whose weight was not given (typed on the command line)
+BOXES = ("oval", "text")  # the kinds kept as a box (a upper left, b lower right); the others are lines
 SAME_DIAGRAM = 0.5  # two readings' boxes that overlap by this (IoU) are the same diagram of the page
 SAME_ELEMENT = 1.0  # two readings' elements whose ends are this close (file pixels) are the same element
 
@@ -44,21 +45,33 @@ class Element(BaseModel):
     """One expected element, in the image file's pixels. A line goes from ``a`` to ``b``; an oval
     fills the box with ``a`` as its upper left corner and ``b`` as its lower right one. ``source`` is
     what the app called it when it came from the app's reading (e.g. ``S1 ellipse``). ``uid`` names
-    it in the list for as long as the draft lives (its name, L1 or O1, changes when an element
+    it in the list for as long as the draft lives (its name, L1, O1 or T1, changes when an element
     before it is deleted; its uid never does). ``path``: a line drawn freehand, point by point from
-    ``a`` to ``b`` (empty for a straight line or an oval)."""
+    ``a`` to ``b`` (empty for a straight line or a box). ``text``: a text's words (a text is a box,
+    like an oval)."""
 
     kind: Kind
     a: list[float]
     b: list[float]
     path: list[list[float]] = Field(default_factory=list)
+    text: str = ""
     source: str = ""
     uid: int = 0
 
     @property
     def is_oval(self) -> bool:
-        """Whether the element is an oval (otherwise it is a line)."""
+        """Whether the element is an oval."""
         return self.kind == "oval"
+
+    @property
+    def is_text(self) -> bool:
+        """Whether the element is a text (its box and its words)."""
+        return self.kind == "text"
+
+    @property
+    def is_box(self) -> bool:
+        """Whether the element is kept as a box (an oval or a text); otherwise it is a line."""
+        return self.kind in BOXES
 
     def centre(self) -> tuple[float, float]:
         """The middle of a line, or the centre of an oval's box."""
@@ -66,14 +79,15 @@ class Element(BaseModel):
 
     def extent(self) -> tuple[float, float, float, float]:
         """The box round the element (a freehand line's whole path included): ``x0, y0, x1, y1``."""
-        points = [self.a, self.b, *([] if self.is_oval else self.path)]
+        points = [self.a, self.b, *([] if self.is_box else self.path)]
         xs, ys = [p[0] for p in points], [p[1] for p in points]
         return min(xs), min(ys), max(xs), max(ys)
 
     def same_place(self, other: "Element") -> bool:
-        """Whether both are ovals, or both lines, with their corners or ends at the same place."""
+        """Whether both are ovals, both texts or both lines, with their corners or ends at the same place."""
         ends = zip([*self.a, *self.b], [*other.a, *other.b])
-        return self.is_oval == other.is_oval and all(abs(p - q) <= SAME_ELEMENT for p, q in ends)
+        same_sort = (self.is_oval, self.is_text) == (other.is_oval, other.is_text)
+        return same_sort and all(abs(p - q) <= SAME_ELEMENT for p, q in ends)
 
 
 def oval_element(o: ExpectedOval, source: str = "") -> Element:
@@ -88,9 +102,17 @@ def line_element(ln: ExpectedLine, source: str = "") -> Element:
     return Element(kind=kind, a=list(ln.a), b=list(ln.b), path=[list(p) for p in ln.path], source=source)
 
 
-def elements_of(lines: Iterable[ExpectedLine] = (), ovals: Iterable[ExpectedOval] = ()) -> list[Element]:
-    """The elements of a saved diagram: its ovals, then its lines, in their saved order."""
-    return [oval_element(o) for o in ovals] + [line_element(ln) for ln in lines]
+def text_element(t: ExpectedText, source: str = "") -> Element:
+    """An expected text as an element: its box (corners in order) and its words."""
+    x0, y0, x1, y1 = t.bbox
+    return Element(kind="text", a=[min(x0, x1), min(y0, y1)], b=[max(x0, x1), max(y0, y1)], text=t.text, source=source)
+
+
+def elements_of(
+    lines: Iterable[ExpectedLine] = (), ovals: Iterable[ExpectedOval] = (), texts: Iterable[ExpectedText] = (),
+) -> list[Element]:
+    """The elements of a saved diagram: its ovals, then its lines, then its texts, in their saved order."""
+    return [oval_element(o) for o in ovals] + [line_element(ln) for ln in lines] + [text_element(t) for t in texts]
 
 
 @lru_cache(maxsize=4)
@@ -167,16 +189,20 @@ class Draft(BaseModel):
         """The expected lines, in order (L1, L2…)."""
         return [
             ExpectedLine(a=e.a, b=e.b, heavy=None if e.kind == "line" else e.kind == "heavy", path=e.path)
-            for e in self.elements if not e.is_oval
+            for e in self.elements if not e.is_box
         ]
 
     def ovals(self) -> list[ExpectedOval]:
         """The expected ovals, in order (O1, O2…)."""
         return [ExpectedOval(bbox=[*e.a, *e.b]) for e in self.elements if e.is_oval]
 
-    def expected(self) -> tuple[list[ExpectedLine], list[ExpectedOval]]:
-        """What the test case will expect of the diagram: its lines and its ovals."""
-        return self.lines(), self.ovals()
+    def texts(self) -> list[ExpectedText]:
+        """The expected texts, in order (T1, T2…): each box with its words."""
+        return [ExpectedText(bbox=[*e.a, *e.b], text=e.text.strip()) for e in self.elements if e.is_text]
+
+    def expected(self) -> tuple[list[ExpectedLine], list[ExpectedOval], list[ExpectedText]]:
+        """What the test case will expect of the diagram: its lines, its ovals and its texts."""
+        return self.lines(), self.ovals(), self.texts()
 
     def picked(self) -> Element | None:
         """The element picked on the pad, if any."""
@@ -282,8 +308,9 @@ def _pad_value(value: str | dict | None) -> dict | None:
 
 
 def _in_order(e: Element) -> Element:
-    """An oval with its corners in order (``a`` upper left, ``b`` lower right); a line as it is."""
-    if not e.is_oval:
+    """A box (an oval or a text) with its corners in order (``a`` upper left, ``b`` lower right); a
+    line as it is."""
+    if not e.is_box:
         return e
     x0, y0, x1, y1 = e.extent()
     return e.model_copy(update={"a": [x0, y0], "b": [x1, y1], "path": []})

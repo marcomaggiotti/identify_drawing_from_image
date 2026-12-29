@@ -374,3 +374,19 @@ def test_kept_case_passes(name, cv_config):
     store = TestCaseStore("testcases")
     result, _ = run_case(store, store.load(name), cv_config)
     assert result.passed, result_markdown(result)
+
+
+def test_texts_are_found_by_their_boxes_and_their_words_compared():
+    from drawing_identifier.testcases import ExpectedText, FoundText
+    from drawing_identifier.testcases.compare import compare_texts
+    from drawing_identifier.testcases.compare import DiagramResult
+
+    e = ExpectedDiagram(label="D1", bbox=[0, 0, 200, 100], texts=[
+        ExpectedText(bbox=[10, 10, 60, 30], text="man"), ExpectedText(bbox=[100, 10, 180, 30], text="wounded"),
+        ExpectedText(bbox=[10, 70, 50, 90]),  # marked, no words given
+    ])
+    found = [FoundText(id="T1", bbox=[12, 11, 58, 31], text="man"), FoundText(id="T2", bbox=[102, 12, 178, 30], text="wounbed")]
+    r = DiagramResult(label="D1", status="found", expected_bbox=e.bbox)
+    compare_texts(r, e, found, 0.3)
+    assert (r.texts_expected, r.texts_matched, r.texts_found, r.texts_missing) == (3, 2, 2, [3])
+    assert r.text_score == 0.8 and 0.9 < r.text_words < 1.0  # 2 of 3 found, 2 of 2 right; "wounbed" one letter off

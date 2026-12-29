@@ -496,19 +496,26 @@ Mark the diagrams of a page yourself, and the app checks whether its analysis fi
    then **Mark the selected box**. Repeat for every diagram; **Unmark** removes one.
    **Start from the app's diagrams** marks what the app finds now, for you to correct (the case is
    only a fair test once you have corrected it).
-3. **Expected lines and ovals.** Pick the diagram in **Marked diagrams**: it opens, enlarged and
+3. **Expected lines, ovals and texts.** Pick the diagram in **Marked diagrams**: it opens, enlarged and
    upright, in the **drawing pad** under the page, with the list of its elements beside it
-   (`O1 · oval`, `L1 · heavy line`…; the same names are written on the pad and on the page).
+   (`O1 · oval`, `L1 · heavy line`, `T1 · text “man”`…; the same names are written on the pad and on the page).
    The colours: **green** an oval or any closed shape (a cut), **red** a heavy line (line of
-   identity), **blue** a thin line.
+   identity), **blue** a thin line, **purple** (dashed box) a text: where a word or a group of words
+   is written, and what it says.
+   - **One element per segment:** a diagram added from the Analyse tab's **Diagrams** (*Add this
+     diagram to a test case*) starts with every segment the app found in it, as many as its
+     *Segments of D…* list: each shape as an oval, each line, and **each text as a text box with the
+     words the app read** (empty when it could not read them). Correct them to what is really there.
+   - **A text's words:** pick it and type them in **Words** beside the pad; the list and the pad show them.
    - **Click an element** (on the picture or in the list) and its values appear beside the pad: its
-     kind, and for an oval its centre, width and height, for a line its two ends (and its length),
+     kind, and for an oval or a text its centre, width and height, for a line its two ends (and its length),
      in pixels of the scanned image. **Type new values** and the element follows at once.
    - **Drag it** to move it (an oval from anywhere inside it, a line from anywhere along it); drag
      one of its **handles** (the small squares) to resize it, or to move one end of a line. The
      arrow keys move the picked element a little (Shift: ten times more).
-   - **Draw new ones by hand:** choose ◯ *Draw oval*, ━ *Draw heavy line* or ─ *Draw thin line*
-     and draw on the picture: an oval round what you drew; a heavy or thin line **freehand**, keeping
+   - **Draw new ones by hand:** choose ◯ *Draw oval*, ━ *Draw heavy line*, ─ *Draw thin line* or
+     ▭ *Draw text box* and draw on the picture: an oval round what you drew; a text box where you
+     dragged (then type its words); a heavy or thin line **freehand**, keeping
      the path you drew, curves included (simplified to the points that matter). Dragging a line moves
      the whole curve; dragging one of its ends, or typing an end's value, bends the whole curve along.
      The curve is saved with the case (`path` in the case file, with `a` and `b` its ends) and drawn
@@ -565,11 +572,16 @@ The score is an F1 where a similar diagram counts half. A case **passes** with a
   longer side from your ends, whichever way round; heavy where you said thin (or the reverse) counts half;
 - where you drew the **ovals**: an F1 of at least `testcases.min_oval_score` (0.75). A closed shape
   of the app is your oval when their boxes overlap (IoU) by at least `testcases.oval_iou` (0.5),
-  whatever its outline: in an existential graph every closed curve is a cut.
+  whatever its outline: in an existential graph every closed curve is a cut;
+- where you marked the **texts**: an F1 of at least `testcases.min_text_score` (0.75). A text of
+  the app is your text when their boxes overlap (IoU) by at least `testcases.text_iou` (0.3; word
+  boxes are small and drawn roughly); where you typed a text's words, the app's words there must
+  be at least `testcases.min_text_similarity` (0.7) alike, on average over your texts.
 
 When you gave an EGIF, the app's reading of that diagram is shown next to it (order of items and
 variable names do not matter), but it does not decide the result. A failed case says why
-("D1: lines 1/2 found…"), and after a run the lines and ovals it did not find turn red on the page.
+("D1: lines 1/2 found…", "D1: texts 1/2 found…"), and after a run the lines, ovals and texts it did not
+find turn red on the page.
 
 The cases are plain folders, `testcases/<name>/` with the image and `case.json` (boxes in the image
 file's own pixels), so you can commit them with the code. The same cases run from the command line,

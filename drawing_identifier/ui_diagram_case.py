@@ -35,8 +35,8 @@ from typing import Any
 
 from .config import load_config
 from .testcases.legend import LEGEND, describe
-from .testcases.editor import Draft, Drafts, Element, as_drafts, at_place, oval_element, page_image
-from .testcases import ExpectedDiagram, ExpectedOval, FoundDiagram, TestCase, TestCaseStore, found_diagrams, safe_name
+from .testcases.editor import Draft, Drafts, Element, as_drafts, at_place, oval_element, page_image, text_element
+from .testcases import ExpectedDiagram, ExpectedOval, ExpectedText, FoundDiagram, TestCase, TestCaseStore, found_diagrams, safe_name
 from .ui_diagram_view import DiagramSegments
 from .ui_element_editor import ElementEditor
 
@@ -270,6 +270,7 @@ def _draft(key: str, page: str, f: FoundDiagram, turn: int) -> Draft:
     """The diagram ``f`` that the app found on the page file ``page``, as a draft to correct."""
     elements = [oval_element(ExpectedOval(bbox=s.bbox), source=f"{s.id} {s.type}".strip()) for s in f.shapes]
     elements += [Element(kind="heavy" if ln.heavy else "thin", a=ln.a, b=ln.b, source=ln.id) for ln in f.lines]
+    elements += [text_element(ExpectedText(bbox=t.bbox, text=t.text), source=t.id) for t in f.texts]  # every text too: one element per segment
     egif = "" if "?T" in f.egif else f.egif  # a word the app could not read: the EGIF is not worth starting from
     return Draft.start(key, page, f.bbox, elements, rotation=turn, title=f.id, fields=_fields(f.id, f.text, egif))
 
@@ -290,9 +291,10 @@ def _saved(store: TestCaseStore, name: str, draft: Draft, fields: dict[str, str]
     """Put the draft's diagram in the case ``name``, with its elements, the form's words and EGIF
     and the turn it is shown with (replacing the diagram marked at the same place). Returns the
     draft as saved, its label the one the diagram ended with, and the case."""
-    lines, ovals = draft.expected()
+    lines, ovals, texts = draft.expected()
     diagram = ExpectedDiagram(
         label=fields["label"] or draft.title, bbox=draft.bbox, egif=fields["egif"], text=fields["words"], lines=lines, ovals=ovals,
+        texts=texts,
     )
     case, label = store.put_diagram(name, diagram)
     store.set_rotation(name, draft.rotation)

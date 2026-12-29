@@ -268,3 +268,17 @@ def test_a_line_drawn_freehand_keeps_its_path_into_the_case_and_its_picture(page
     from drawing_identifier.testcases.model import ExpectedLine
 
     assert ExpectedLine(a=[0, 0], b=[1, 1]).path == []  # straight lines (and old cases) have none
+
+
+def test_a_text_is_kept_with_its_box_and_words_into_the_case(page):
+    d = _draft(page[0])
+    box = {**_new("text", [330, 240], [300, 220], 9), "text": " man "}  # drawn corner to corner, any order
+    seen = d.absorb(_on_pad(d, lambda els: els + [box], selected=9, next_uid=10))
+    t = seen.texts()[-1]
+    assert t.bbox == [300, 220, 330, 240] and t.text == "man"  # corners in order, words trimmed
+    assert "1 text(s)" in seen.summary()
+    from drawing_identifier.testcases.editor import elements_of
+
+    lines, ovals, texts = seen.expected()
+    back = elements_of(lines, ovals, texts)
+    assert [(e.kind, e.text) for e in back if e.is_text] == [("text", "man")] and back[-1].is_box
