@@ -73,7 +73,10 @@ def build_app(config_path: str | None = None):
 
         connect_stepwise(gr, config_path, controls.stepwise, controls, views, workflow)
         segments = DiagramSegments(gr, views)
-        segments.connect()
+        segments.connect(clicks=False)  # the picture's clicks go to the segment editor: pick, or add
+        from .ui_segment_edit import SegmentEditor
+
+        SegmentEditor(gr, segments, views.seg_edit).connect(views)
         views.to_case.connect(views, segments)
         from .ui_diagram_rerun import connect_diagram_rerun
 
@@ -269,6 +272,9 @@ def _result_views(gr, config_path: str | None = None, base_cfg=None) -> _ResultV
                     v.diagram_files = download_row(gr)
                 with gr.Column(scale=1):
                     v.segments = gr.Radio([], label="Segments of this diagram")
+                    from .ui_segment_edit import build_segment_editor
+
+                    v.seg_edit = build_segment_editor(gr)  # remove the picked segment, add one by two clicks, undo
                     v.segment_info = gr.HTML("", elem_id="segment-values")  # the picked segment's values
             from .ui_diagram_rerun import build_diagram_rerun
 

@@ -487,6 +487,21 @@ embedded again. From the command line: `drawid db search "every man is mortal" -
 `drawid db index`. Install the semantic models with `pip install -e ".[search]"` (`start.bat`
 does it). The settings are in the `search:` section of the config.
 
+## Correct a diagram's segments by hand (Diagrams tab)
+
+Under the list of the picked diagram's segments:
+
+- **🗑 Remove the picked segment**: pick one (on the picture or in the list), then remove it; it goes
+  out of the diagram and out of the page's shapes, lines or texts.
+- **Add a segment**: choose its kind (*oval*, *heavy line*, *thin line* or *text*; type a text's words
+  first), then click two points on the picture: an oval's or a text's opposite corners, a line's two
+  ends. The first click is marked with a cross. Choose **—** to pick segments with clicks again.
+- **↶ Undo the last change** goes back one change at a time.
+
+After each change the nesting is worked out again and the diagram is read again: its new EGIF is
+shown under the buttons. The corrected analysis is the one the tab goes on with (a test case made
+from the diagram starts from it).
+
 ## Re-process one diagram alone, with your own settings (Diagrams tab)
 
 Pick a diagram in the **Diagrams** tab, then open **🔁 Re-process this diagram alone, with your own settings**.
@@ -511,6 +526,9 @@ Pick a diagram in the **Diagrams** tab, then open **🔁 Re-process this diagram
   steps (*Steps of the last run*). Picking another diagram starts a new table.
 - The page's own analysis is not changed. (Alone, a diagram may come out a little differently than on
   the whole page, even with the same settings: the page row shows by how much.)
+
+In the **Steps** notebook, each step's bullets end with **OpenCV:**, saying which OpenCV functions
+the step uses, on what and why (or that it does not use OpenCV, e.g. the VLM steps).
 
 ## Your own test cases (Test cases tab)
 
