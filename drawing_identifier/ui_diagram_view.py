@@ -81,11 +81,13 @@ class DiagramSegments:
         """Keep Gradio and the result views (``v`` is only needed to :meth:`connect`)."""
         self.gr, self.v = gr, v
 
-    def connect(self) -> None:
+    def connect(self, clicks: bool = True) -> None:
         """Wire the diagram picture and the segment list (the test-case form wires the gallery, since
-        a thumbnail opens the diagram in both)."""
+        a thumbnail opens the diagram in both). ``clicks=False`` leaves the picture's clicks to the
+        segment editor (:mod:`drawing_identifier.ui_segment_edit`), which picks or adds with them."""
         v = self.v
-        v.diagram_img.select(self._click_handler(), [v.shown, v.picked], v.pick(*self.PICK))
+        if clicks:
+            v.diagram_img.select(self._click_handler(), [v.shown, v.picked], v.pick(*self.PICK))
         v.segments.input(self.on_segment, [v.shown, v.picked, v.segments], v.pick(*self.PICK))  # user clicks only
 
     # ------------------------------------------------------------ Gradio-specific wrappers

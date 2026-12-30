@@ -487,6 +487,21 @@ embedded again. From the command line: `drawid db search "every man is mortal" -
 `drawid db index`. Install the semantic models with `pip install -e ".[search]"` (`start.bat`
 does it). The settings are in the `search:` section of the config.
 
+## Correct a diagram's segments by hand (Diagrams tab)
+
+Under the list of the picked diagram's segments:
+
+- **🗑 Remove the picked segment**: pick one (on the picture or in the list), then remove it; it goes
+  out of the diagram and out of the page's shapes, lines or texts.
+- **Add a segment**: choose its kind (*oval*, *heavy line*, *thin line* or *text*; type a text's words
+  first), then click two points on the picture: an oval's or a text's opposite corners, a line's two
+  ends. The first click is marked with a cross. Choose **—** to pick segments with clicks again.
+- **↶ Undo the last change** goes back one change at a time.
+
+After each change the nesting is worked out again and the diagram is read again: its new EGIF is
+shown under the buttons. The corrected analysis is the one the tab goes on with (a test case made
+from the diagram starts from it).
+
 ## Re-process one diagram alone, with your own settings (Diagrams tab)
 
 Pick a diagram in the **Diagrams** tab, then open **🔁 Re-process this diagram alone, with your own settings**.
@@ -503,12 +518,17 @@ Pick a diagram in the **Diagrams** tab, then open **🔁 Re-process this diagram
   **More settings** takes any other setting of the config, one per row: `key = value`
   (`shapes.keep_subregions = true`, `preprocess.polish.speck_area = 8`).
 - **▶ Re-process** runs it (**■ Stop** ends it); **↺ Settings of the page analysis** puts every setting back.
+- **Download** the diagram's picture (with its segments), or a run's picture, with **⬇ PNG** or **⬇ JPG** under it
+  (named after the page and the diagram, e.g. `page_D3.png`); the picture's corner keeps only full screen.
 - **Every run is kept** in a table to compare: the first row is what the page analysis found in the
   diagram, then one row per run with the settings it changed, the shapes, lines and texts it found,
   and its EGIF. The last run is shown with its detections, its segments, its EGIF and logic, and its
   steps (*Steps of the last run*). Picking another diagram starts a new table.
 - The page's own analysis is not changed. (Alone, a diagram may come out a little differently than on
   the whole page, even with the same settings: the page row shows by how much.)
+
+In the **Steps** notebook, each step's bullets end with **OpenCV:**, saying which OpenCV functions
+the step uses, on what and why (or that it does not use OpenCV, e.g. the VLM steps).
 
 ## Your own test cases (Test cases tab)
 

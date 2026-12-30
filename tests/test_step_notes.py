@@ -2,7 +2,7 @@
 
 from drawing_identifier.agents import Orchestrator
 from drawing_identifier.config import load_config
-from drawing_identifier.export.step_notes import step_points
+from drawing_identifier.export.step_notes import opencv_points, step_points
 from drawing_identifier.export.steps import steps_html
 
 
@@ -26,13 +26,13 @@ def test_a_step_without_its_own_points_splits_its_summary():
     class Rep:
         skipped, summary, data = False, "complete; applied 2 changes; re-run requested: shapes", {}
 
-    assert step_points("verifier", None, Rep()) == ["complete", "applied 2 changes", "re-run requested: shapes"]
+    assert step_points("verifier", None, Rep()) == ["complete", "applied 2 changes", "re-run requested: shapes", *opencv_points("verifier")]
     Rep.summary = "one thing only"
-    assert step_points("verifier", None, Rep()) == []
+    assert step_points("verifier", None, Rep()) == opencv_points("verifier")  # only how OpenCV is used
 
 
 def test_a_broken_writer_never_breaks_the_notebook():
     class Rep:
         skipped, summary, data = False, "a; b", {}
 
-    assert step_points("preprocess", object(), Rep()) == ["a", "b"]
+    assert step_points("preprocess", object(), Rep()) == ["a", "b", *opencv_points("preprocess")]
