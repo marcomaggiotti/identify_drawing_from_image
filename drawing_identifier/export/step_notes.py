@@ -35,7 +35,76 @@ def step_points(agent: str, ctx: Any, rep: Any) -> list[str]:
         points = writer(ctx, rep) if writer else []
     except Exception:  # a missing field on an odd page: fall back to the summary
         points = []
-    return [p for p in points if p] or _split(rep.summary)
+    return [*([p for p in points if p] or _split(rep.summary)), *opencv_points(agent)]
+
+
+def opencv_points(agent: str) -> list[str]:
+    """How the step uses OpenCV (``cv2``), as its last bullet: which functions, on what, and why.
+    A step that does not use OpenCV says so (and what it uses instead), so every step answers it."""
+    how = OPENCV.get(agent)
+    return [f"OpenCV: {how}"] if how else []
+
+
+# How each step uses OpenCV, written from the code of the step (agents/ and vision/). scikit-image
+# (skeletonize) and SciPy (k-d trees, labelling) are named where they do part of the work.
+OPENCV: dict[str, str] = {
+    "preprocess": (
+        "the scan is turned grey (cvtColor), its uneven lighting flattened (a morphological close and a median blur "
+        "estimate the paper, CLAHE + normalize stretch the contrast), then inked with Otsu's threshold; small specks are "
+        "dropped by size (connectedComponentsWithStats), ruled lines removed with long thin morphological opens, the "
+        "page cropped from its bright paper (Gaussian blur + Otsu + open) and turned upright (rotate, resize); when a VLM "
+        "checks the orientation, the page and its upside-down copy are put side by side for it (resize, copyMakeBorder, "
+        "hconcat, putText)"
+    ),
+    "triage": (
+        "the pen width is measured with a distance transform; ink pieces are labelled (connectedComponentsWithStats) "
+        "and measured (minAreaRect, convexHull, boundingRect) to find heavy bars, open or broken ovals and closed loops; "
+        "dilate joins the pieces of one diagram, pointPolygonTest tells what lies inside a loop "
+        "(the skeleton of a stroke comes from scikit-image)"
+    ),
+    "separate": (
+        "each diagram keeps the ink near its outlines and bars (distance transform, dilate, polylines); the text far "
+        "from it is cut out by its connected pieces (connectedComponentsWithStats), and the area of a piece's convex "
+        "hull (convexHull, contourArea) tells a spread-out stroke of the drawing from a word; each diagram's own "
+        "picture is then its rectangle of the cleaned page (plain NumPy slicing)"
+    ),
+    "shapes": (
+        "gaps in outlines are closed (morphologyEx close), regions filled (fillPoly, floodFill) and their outlines taken "
+        "with findContours; each outline is classed by fitting: fitEllipse and minAreaRect for ovals, approxPolyDP and "
+        "arcLength for polygons, minEnclosingTriangle for triangles, contourArea and convexHull for how closed and full "
+        "it is; adaptive thresholds and an ellipse vote (oval ensemble) find faint ovals"
+    ),
+    "connections": (
+        "the ink left once the shapes' rings are removed (dilate) is thinned to one pixel (scikit-image skeletonize); "
+        "its branches become lines, a distance transform gives their thickness (heavy or thin) and polylines draws "
+        "them back to check what they cover"
+    ),
+    "text_layout": (
+        "the text ink is labelled (connectedComponentsWithStats) to measure the letter height, smeared along the lines "
+        "of writing with a wide dilate, and labelled again: each blob is one word or line of text"
+    ),
+    "topology": (
+        "pointPolygonTest says whether a point or an outline lies inside another shape's outline (what is inside "
+        "what); SciPy k-d trees find what touches"
+    ),
+    "diagrams": (
+        "closed loops are found by filling the paper from the border (floodFill: what stays unfilled is enclosed) and "
+        "their outlines taken with findContours; dilate and connectedComponentsWithStats grow each loop, bar or oval "
+        "into the ink round it, so a diagram is everything that touches; morphologyEx removes the ruled lines first"
+    ),
+    "text_reader": "each text's box is cut from the page and enlarged with resize so the OCR or VLM can read small writing",
+    "vlm_analyst": "not used: the picture is sent to the VLM as it is (only resized when it is too large)",
+    "verifier": "not used: the VLM compares the page with the detections drawn on it",
+    "eg": "pointPolygonTest places each word and line end inside or outside the cuts (ovals) to read the existential graph",
+    "text_blocks": (
+        "the prose's ink is labelled (connectedComponentsWithStats) and joined into paragraphs with dilate; "
+        "rectangle and putText draw the blocks on the step's picture"
+    ),
+    "diagram_check": (
+        "the diagram as drawn and as found are put side by side for the VLM (resize, putText for the two titles, "
+        "cvtColor to colour)"
+    ),
+}
 
 
 def _split(summary: str) -> list[str]:

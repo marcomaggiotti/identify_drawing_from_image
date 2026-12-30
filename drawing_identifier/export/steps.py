@@ -264,8 +264,16 @@ def _zoomable(img: np.ndarray | None, style: str, pictures: PictureSource) -> st
 
 def _bullets(points: list[str], style: str) -> str:
     """Bullet points as an HTML list."""
-    items = "".join(f"<li>{html.escape(p)}</li>" for p in points)
+    items = "".join(f"<li>{_point(p)}</li>" for p in points)
     return f'<ul style="{style}">{items}</ul>'
+
+
+def _point(text: str) -> str:
+    """One bullet as HTML: a leading label such as ``OpenCV:`` in bold, the rest as plain text."""
+    label, sep, rest = text.partition(": ")
+    if sep and label in ("OpenCV",):
+        return f"<b>{html.escape(label)}:</b> {html.escape(rest)}"
+    return html.escape(text)
 
 
 def _points(cell: dict) -> str:
