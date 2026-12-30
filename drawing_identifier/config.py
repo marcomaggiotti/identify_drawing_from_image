@@ -81,6 +81,9 @@ class PreprocessConfig(BaseModel):
     clean_reach: float = 0.012  # cleanliness <-> completeness (x page diagonal)
     polish: dict[str, Any] = Field(default_factory=dict)  # other ImagePolisher settings (PolishParams fields)
     orientation_params: dict[str, Any] = Field(default_factory=dict)  # estimate_rotation settings (OrientationParams fields)
+    # the pen's stroke width in pixels of the working image; None measures it on the ink. Most
+    # thresholds scale with it, so a diagram analysed alone is given its page's (ui_diagram_rerun)
+    stroke_width: float | None = None
 
 
 class ShapesConfig(BaseModel):

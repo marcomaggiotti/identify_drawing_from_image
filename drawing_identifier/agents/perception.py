@@ -67,7 +67,7 @@ class PreprocessAgent(Agent):
     def _preprocess(self, ctx: AnalysisContext, rotation: int | None):
         """Run the image preprocessing with this step's settings; ``None`` estimates the rotation."""
         cfg = self.config.preprocess
-        return preprocess(ctx.original, rotation, polisher_for(cfg), cfg.orientation_params)
+        return preprocess(ctx.original, rotation, polisher_for(cfg), cfg.orientation_params, cfg.stroke_width)
 
     def _orient_with_vlm(self, ctx: AnalysisContext, prep, how: str):
         """Ask the VLM whether the page is upside down, when the settings say it is worth a call.

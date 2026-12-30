@@ -101,6 +101,7 @@ preprocess:
   remove_rules: true
   clean_prose: false      # older cut by reach from the shapes, kept for old configs (the `separate` step replaces it)
   clean_reach: 0.012      # larger keeps more words attached to a figure, but may grab prose
+  stroke_width: null      # the pen's width in working pixels; null measures it (most thresholds scale with it)
 
 triage:                   # the page survey finds the hand-drawn diagrams first (vision/diagram_first.py)
   diagram_first: {}       # DiagramFirstParams settings, e.g. {bars: true, ovals: true, loops: true, bar_min_lines: 0.9}
