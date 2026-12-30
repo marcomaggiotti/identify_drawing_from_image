@@ -175,14 +175,17 @@ def build_diagram_rerun(gr, config) -> Components:
                     stop = gr.Button("■ Stop", variant="stop", scale=1)
                     reset = gr.Button("↺ Settings of the page analysis", scale=2)
             with gr.Column(scale=3, min_width=360):
-                image = gr.Image(label="The diagram analysed alone: its detections", interactive=False)
+                from .ui_downloads import CORNER, download_row
+
+                image = gr.Image(label="The diagram analysed alone: its detections", interactive=False, buttons=CORNER)
+                files = download_row(gr)
                 result = gr.Markdown("")
         runs_table = gr.Dataframe(headers=RUN_HEADERS, value=[], interactive=False, wrap=True, label="Every run, to compare")
         with gr.Accordion("Steps of the last run", open=False):
             steps = gr.HTML("")
     return Components(
         settings=settings, controls=controls, more=more, go=go, stop=stop, reset=reset, title=title, image=image,
-        result=result, runs_table=runs_table, steps=steps, runs=gr.State([]),
+        result=result, runs_table=runs_table, steps=steps, runs=gr.State([]), files=files,
     )
 
 
@@ -197,6 +200,10 @@ def connect_diagram_rerun(gr, panel: Components, shown, picked, config_path: str
         show_progress_on=[panel.image],
     )
     panel.stop.click(_stop_handler(gr), None, None, queue=False)
+    from .ui_downloads import connect_downloads, diagram_name
+
+    connect_downloads(gr, panel.image, panel.files, lambda s, p, runs: diagram_name(s, p, f"_alone_run{len(runs or []) - 1}"),
+                      [shown, picked, panel.runs])
     panel.reset.click(lambda: [s.value_in(config) for s in panel.settings] + [""], None, [*panel.controls, panel.more], queue=False)
 
 

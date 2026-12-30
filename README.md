@@ -503,6 +503,8 @@ Pick a diagram in the **Diagrams** tab, then open **🔁 Re-process this diagram
   **More settings** takes any other setting of the config, one per row: `key = value`
   (`shapes.keep_subregions = true`, `preprocess.polish.speck_area = 8`).
 - **▶ Re-process** runs it (**■ Stop** ends it); **↺ Settings of the page analysis** puts every setting back.
+- **Download** the diagram's picture (with its segments), or a run's picture, with **⬇ PNG** or **⬇ JPG** under it
+  (named after the page and the diagram, e.g. `page_D3.png`); the picture's corner keeps only full screen.
 - **Every run is kept** in a table to compare: the first row is what the page analysis found in the
   diagram, then one row per run with the settings it changed, the shapes, lines and texts it found,
   and its EGIF. The last run is shown with its detections, its segments, its EGIF and logic, and its
