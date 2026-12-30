@@ -79,12 +79,14 @@ def preprocess(
     rotation: int | None = None,
     polisher: ImagePolisher | None = None,
     orientation: OrientationParams | dict | None = None,
+    stroke: float | None = None,
 ) -> Preprocessed:
     """Polish the page, measure the pen, fix the orientation.
 
     ``rotation`` (clockwise degrees) turns the page as told; None estimates it classically.
     ``polisher`` does the pixel work (default settings when None; :func:`polisher_for` makes one
-    from the config); ``orientation`` tunes the classical orientation guess.
+    from the config); ``orientation`` tunes the classical orientation guess. ``stroke``: the pen's
+    width to use instead of measuring it (the heavy width keeps its measured ratio to it).
     """
     oh, ow = bgr.shape[:2]
     polisher = polisher or ImagePolisher()
@@ -93,6 +95,8 @@ def preprocess(
     pol = polisher.polish(bgr)
     bgr, gray, ink, rules, notes = pol.image, pol.gray, pol.ink, pol.rules, list(pol.notes)
     sw, heavy = stroke_width(ink)
+    if stroke:
+        sw, heavy = float(stroke), float(stroke) * heavy / max(sw, 1e-6)
     if rotation is None:
         rotation, conf = estimate_rotation(ink, sw, orientation)
         if rotation:

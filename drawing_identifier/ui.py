@@ -60,7 +60,7 @@ def build_app(config_path: str | None = None):
                     controls = _analyse_controls(gr, base_cfg)
                 with gr.Column(scale=2):
                     wide = gr.Button(WIDE_OFF, size="sm")
-                    views = _result_views(gr, config_path)
+                    views = _result_views(gr, config_path, base_cfg)
             _connect_wide_view(gr, wide, settings_column)
         build_benchmark_tab(gr, config_path)
         workflow = build_workflow_tab(gr)
@@ -75,6 +75,9 @@ def build_app(config_path: str | None = None):
         segments = DiagramSegments(gr, views)
         segments.connect()
         views.to_case.connect(views, segments)
+        from .ui_diagram_rerun import connect_diagram_rerun
+
+        connect_diagram_rerun(gr, views.rerun, views.shown, views.picked, config_path, base_cfg)
     return app
 
 
@@ -230,8 +233,9 @@ class _ResultViews(Components):
         return self.pick(*self.OUTPUTS)
 
 
-def _result_views(gr, config_path: str | None = None) -> _ResultViews:
-    """Lay out the result tabs (detections, text only, diagrams, drawings only, steps) and panels."""
+def _result_views(gr, config_path: str | None = None, base_cfg=None) -> _ResultViews:
+    """Lay out the result tabs (detections, text only, diagrams, drawings only, steps) and panels.
+    ``base_cfg``: the config the settings of *Re-process this diagram alone* start from."""
     from .export.steps import ZOOM_JS as STEPS_ZOOM_JS
     from .export.steps import steps_html
     from .ui_diagram_case import DiagramToCase
@@ -259,6 +263,9 @@ def _result_views(gr, config_path: str | None = None) -> _ResultViews:
                 with gr.Column(scale=1):
                     v.segments = gr.Radio([], label="Segments of this diagram")
                     v.segment_info = gr.HTML("", elem_id="segment-values")  # the picked segment's values
+            from .ui_diagram_rerun import build_diagram_rerun
+
+            v.rerun = build_diagram_rerun(gr, base_cfg or load_config(config_path))  # the picked diagram analysed alone, own settings
             v.to_case.layout(v)  # the picked diagram into a test case, with its expected words and lines
             v.check_md = gr.Markdown("")  # how every VLM checked the picked diagram, readings compared
             v.diagrams_md = gr.Markdown(DIAGRAMS_HINT)

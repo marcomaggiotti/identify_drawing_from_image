@@ -487,6 +487,29 @@ embedded again. From the command line: `drawid db search "every man is mortal" -
 `drawid db index`. Install the semantic models with `pip install -e ".[search]"` (`start.bat`
 does it). The settings are in the `search:` section of the config.
 
+## Re-process one diagram alone, with your own settings (Diagrams tab)
+
+Pick a diagram in the **Diagrams** tab, then open **🔁 Re-process this diagram alone, with your own settings**.
+
+- **What runs:** the whole workflow on that diagram only. Its picture is put on blank paper the size of
+  the page, at its own place, so it keeps the page's scale and pen width (most thresholds scale with
+  it), and triage is told where the diagram is. Nothing else of the page is there, so a setting you
+  change shows its effect on that diagram alone, usually in a second or two without a VLM.
+- **The settings**, each starting at the page analysis's value: the VLM (*none* for the classical steps
+  only), the text reading, the shape detector, the smallest shape, how far gaps in outlines are
+  closed, how well an outline must fit an ellipse, the shortest line, what counts as a heavy line,
+  how far a line may bulge, how near an oval ink is not a line, the lines of identity, how near line
+  ends join, whether ruled lines are removed, and the **pen width** (0 = the page's, as measured).
+  **More settings** takes any other setting of the config, one per row: `key = value`
+  (`shapes.keep_subregions = true`, `preprocess.polish.speck_area = 8`).
+- **▶ Re-process** runs it (**■ Stop** ends it); **↺ Settings of the page analysis** puts every setting back.
+- **Every run is kept** in a table to compare: the first row is what the page analysis found in the
+  diagram, then one row per run with the settings it changed, the shapes, lines and texts it found,
+  and its EGIF. The last run is shown with its detections, its segments, its EGIF and logic, and its
+  steps (*Steps of the last run*). Picking another diagram starts a new table.
+- The page's own analysis is not changed. (Alone, a diagram may come out a little differently than on
+  the whole page, even with the same settings: the page row shows by how much.)
+
 ## Your own test cases (Test cases tab)
 
 Mark the diagrams of a page yourself, and the app checks whether its analysis finds the same ones.
