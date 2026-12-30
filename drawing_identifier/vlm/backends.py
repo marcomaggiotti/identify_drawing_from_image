@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import time
 from typing import Any, Callable
 
 import requests
@@ -362,9 +363,25 @@ class HuggingFaceBackend(VLMBackend):
         want = self.profile.extra.get("compile")
         return triton_available() if want is None else bool(want)
 
+    def _weights_key(self) -> tuple:
+        """What makes two backends' weights the same: the model, its adapter, dtype and placement."""
+        ex = self.profile.extra
+        return (self.profile.model, ex.get("adapter_path"), str(ex.get("dtype", "auto")), str(ex.get("device_map", "auto")))
+
     def _load(self):
-        """Load the processor and the model once, with the profile's LoRA adapter when it names one."""
+        """Load the processor and the model once per process, with the profile's LoRA adapter when it names one.
+
+        The weights are shared by every backend of the same model (:data:`_SHARED`): a new analysis
+        (a re-run, a diagram re-processed alone) builds new backends, and loading a second copy
+        would fill the GPU; on Windows the driver then spills into system memory without an error
+        and every answer takes many minutes."""
         if self._model is not None:
+            return
+        shared = _SHARED.get(self._weights_key())
+        if shared is not None:
+            self._processor, self._model = shared
+            if self not in _RESIDENT:
+                _RESIDENT.append(self)
             return
         try:
             import torch
@@ -392,6 +409,7 @@ class HuggingFaceBackend(VLMBackend):
 
             self._model = PeftModel.from_pretrained(self._model, ex["adapter_path"])
         self._model.eval()
+        _SHARED[self._weights_key()] = (self._processor, self._model)
         _RESIDENT.append(self)
         log.warning("%s", self.placement())
 
@@ -418,9 +436,12 @@ class HuggingFaceBackend(VLMBackend):
             return
         import gc
 
+        key = self._weights_key()
+        _SHARED.pop(key, None)
+        for other in [b for b in _RESIDENT if b._weights_key() == key]:  # every backend sharing the weights lets go
+            other._model, other._processor = None, None
+            _RESIDENT.remove(other)
         self._model, self._processor = None, None
-        if self in _RESIDENT:
-            _RESIDENT.remove(self)
         gc.collect()
         try:
             import torch
@@ -478,11 +499,71 @@ class HuggingFaceBackend(VLMBackend):
         proc = self._processor
         text = proc.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
         inputs = proc(text=[text], images=images or None, return_tensors="pt").to(self._model.device)
+        limit = _StopOrTimeLimit(self.profile.timeout if has_gpu() else max(self.profile.timeout, CPU_TIMEOUT))
         with torch.no_grad():
-            out = self._model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False, **self._compile_kwargs())
+            out = self._model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False, **limit.generate_kwargs(),
+                                       **self._compile_kwargs())
         gen = out[:, inputs["input_ids"].shape[1] :]
+        limit.raise_if_cut(self.name, int(gen.shape[1]))
         answer = proc.batch_decode(gen, skip_special_tokens=True)[0]
         return VLMResponse(text=answer, usage={"output_tokens": int(gen.shape[1])})
+
+
+CPU_TIMEOUT = 900.0  # s: a local model on the CPU is slow by nature, it gets at least this long per answer
+
+
+class _StopOrTimeLimit:
+    """Ends a local generation early when the Stop button is pressed or it runs past the profile's
+    ``timeout`` (seconds): transformers checks it after every new token, so the app never waits on
+    a model that is stuck or far too slow (e.g. spilled out of the GPU's memory)."""
+
+    def __init__(self, seconds: float | None):
+        """Start the clock now; ``seconds`` empty or 0 means no time limit."""
+        from .. import progress
+
+        self.t0, self.seconds, self.reason = time.time(), float(seconds or 0), ""
+        self._event = progress._stop.get()  # this analysis's Stop button (None outside one)
+
+    def generate_kwargs(self) -> dict:
+        """``stopping_criteria`` for ``model.generate`` (nothing when transformers cannot build it)."""
+        try:
+            return {"stopping_criteria": self.criteria()}
+        except ImportError:  # transformers without PyTorch (never the case when a model is loaded)
+            return {}
+
+    def criteria(self):
+        """The transformers ``StoppingCriteriaList`` that asks :meth:`cut` after every token."""
+        from transformers import StoppingCriteria, StoppingCriteriaList
+
+        limit = self
+
+        class _Criterion(StoppingCriteria):
+            def __call__(self, input_ids, scores, **kwargs):
+                """True ends the generation."""
+                return limit.cut()
+
+        return StoppingCriteriaList([_Criterion()])
+
+    def cut(self) -> bool:
+        """Whether to end the generation now (and why, in ``reason``)."""
+        if self._event is not None and self._event.is_set():
+            self.reason = "stop"
+        elif self.seconds and time.time() - self.t0 > self.seconds:
+            self.reason = "time"
+        return bool(self.reason)
+
+    def raise_if_cut(self, name: str, tokens: int) -> None:
+        """After the generation: Stopped when the person stopped it, an error when it ran out of time."""
+        from .. import progress
+
+        if self.reason == "stop":
+            raise progress.Stopped("stopped on request")
+        if self.reason == "time":
+            raise VLMError(
+                f"{name} took longer than {self.seconds:.0f}s ({tokens} tokens written) and was cut off. On a GPU this "
+                "usually means its memory is full and the model spilled into the computer's memory: close other "
+                "programs using the GPU, or raise the profile's timeout."
+            )
 
 
 # --------------------------------------------------------------------------- LangChain
@@ -653,13 +734,14 @@ def is_triton_error(e: BaseException) -> bool:
     return False
 
 
-_RESIDENT: list[HuggingFaceBackend] = []  # local models currently loaded, oldest first
+_RESIDENT: list[HuggingFaceBackend] = []  # backends holding loaded local weights, oldest first
+_SHARED: dict[tuple, tuple[Any, Any]] = {}  # loaded (processor, model) by HuggingFaceBackend._weights_key()
 
 
 def _unload_other_local_models(keep: HuggingFaceBackend) -> None:
     """Unload every loaded local model except ``keep`` (and those asked to stay with ``keep_loaded``)."""
     for other in list(_RESIDENT):
-        if other is not keep and not other.profile.extra.get("keep_loaded"):
+        if other._weights_key() != keep._weights_key() and not other.profile.extra.get("keep_loaded") and other._model is not None:
             other.unload()
 
 
