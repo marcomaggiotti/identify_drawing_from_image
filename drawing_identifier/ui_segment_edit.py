@@ -11,6 +11,11 @@ Beside the diagram's picture, under its list of segments:
 - **Extend the picked line**: pick a line that was found only in part, choose *extend the picked
   line*, then click along the missing part: each click continues the line from its nearer end to
   the point clicked, and that end is attached again to what it now touches (a word, an oval).
+- **Resize the picked box**: pick a text or a shape whose box is wrong, choose *resize the picked
+  box*, then click its two new opposite corners.
+- **Join a text to the picked one**: when one word was found as two or more boxes, pick one, choose
+  *join a text to the picked one*, then click each other box of the word: each joins the picked one
+  (one box round both, their readings put together, the other removed).
 - **↶ Undo** goes back one change at a time.
 
 After every change the nesting of the shapes is worked out again and the diagram is read again as
@@ -34,7 +39,9 @@ from .schema import BBox, Connection, ConnectionType, DiagramGraph, Endpoint, Sh
 from .ui_components import Components
 
 EXTEND = "extend the picked line"
-KINDS = ["—", "oval", "heavy line", "thin line", "text", EXTEND]  # "—": clicks pick segments, they add nothing
+RESIZE = "resize the picked box"
+JOIN = "join a text to the picked one"
+KINDS = ["—", "oval", "heavy line", "thin line", "text", EXTEND, RESIZE, JOIN]  # "—": clicks pick segments, they add nothing
 NOT_ADDING = KINDS[0]
 BY_YOU = "you"  # the source of a segment added by hand
 HISTORY = 30  # changes that can be undone
@@ -122,6 +129,70 @@ def extended(g: DiagramGraph, ref: str, point: tuple[float, float]) -> DiagramGr
         c.source = [*c.source, BY_YOU]
     attach_ends(out, c, [i])
     return out
+
+
+def resized(g: DiagramGraph, ref: str, a: tuple[float, float], b: tuple[float, float]) -> DiagramGraph:
+    """A copy of the graph with the text or shape ``ref`` in the box with opposite corners ``a`` and
+    ``b`` (a shape's outline is stretched to it); the nesting worked out again. Raises ``ValueError``
+    for a line or an unknown id."""
+    from .vision.topology import compute_containment
+
+    out = g.model_copy(deep=True)
+    (ax, ay), (bx, by) = a, b
+    box = BBox.from_xyxy(min(ax, bx), min(ay, by), max(max(ax, bx), min(ax, bx) + MIN_SIDE), max(max(ay, by), min(ay, by) + MIN_SIDE))
+    item = out.text(ref) or out.shape(ref)
+    if item is None:
+        raise ValueError(f"{ref} has no box to resize (pick a text or a shape)")
+    if isinstance(item, Shape) and item.polygon:
+        old = item.bbox
+        sx, sy = box.w / max(old.w, 1e-6), box.h / max(old.h, 1e-6)
+        item.polygon = [(box.x + (x - old.x) * sx, box.y + (y - old.y) * sy) for x, y in item.polygon]
+    item.bbox = box
+    if BY_YOU not in item.source:
+        item.source = [*item.source, BY_YOU]
+    compute_containment(out)
+    return out
+
+
+def joined(g: DiagramGraph, keep: str, other: str) -> DiagramGraph:
+    """A copy of the graph where the text ``other`` is part of the text ``keep``: one box round both,
+    their readings put together in reading order (left to right), ``other`` removed everywhere and
+    every reference to it moved to ``keep``. Raises ``ValueError`` unless both are texts."""
+    out = g.model_copy(deep=True)
+    a, b = out.text(keep), out.text(other)
+    if a is None or b is None or keep == other:
+        raise ValueError("pick a text, then click another text of the same word")
+    first, second = sorted((a, b), key=lambda t: t.bbox.x)
+    words = " ".join(w for w in (first.text, second.text) if w)
+    x0, y0 = min(a.bbox.x, b.bbox.x), min(a.bbox.y, b.bbox.y)
+    x1, y1 = max(a.bbox.x + a.bbox.w, b.bbox.x + b.bbox.w), max(a.bbox.y + a.bbox.h, b.bbox.y + b.bbox.h)
+    a.bbox, a.text = BBox.from_xyxy(x0, y0, x1, y1), words or None
+    if BY_YOU not in a.source:
+        a.source = [*a.source, BY_YOU]
+    for c in out.connections:  # what pointed at the other box now points at the kept one
+        for ep in c.endpoints:
+            if ep.text_id == other:
+                ep.text_id = keep
+        c.label_ids = list(dict.fromkeys(keep if i == other else i for i in c.label_ids))
+    for s in out.shapes:
+        s.text_inside = list(dict.fromkeys(keep if i == other else i for i in s.text_inside))
+        s.text_near = list(dict.fromkeys(keep if i == other else i for i in s.text_near))
+    return removed(out, 0, other)
+
+
+def text_at(g: DiagramGraph, d: dict, point: tuple[float, float], but: str | None = None, margin: float = 4.0) -> str | None:
+    """The diagram's text whose box holds ``point`` (page pixels, ``margin`` px of slack), the smallest
+    if several do, other than ``but``; lines and shapes are not looked at."""
+    px, py = point
+    hits = []
+    for ref in d.get("text_ids", []):
+        t = g.text(ref)
+        if t is None or ref == but:
+            continue
+        b = t.bbox
+        if b.x - margin <= px <= b.x + b.w + margin and b.y - margin <= py <= b.y + b.h + margin:
+            hits.append((b.w * b.h, ref))
+    return min(hits)[1] if hits else None
 
 
 def attach_ends(g: DiagramGraph, c: Connection, which) -> None:
@@ -220,6 +291,10 @@ class SegmentEditor:
         point = to_page(d, x, y)
         if kind == EXTEND:
             return self._extend(shown, pick, pending, history, d, point)
+        if kind == RESIZE:
+            return self._resize(shown, pick, pending, history, d, point, x, y)
+        if kind == JOIN:
+            return self._join(shown, pick, pending, history, d, x, y)
         if pending is None:
             img = with_cross(self.view._diagram(shown, pick)[0], x, y)
             return img, skip, skip, skip, skip, point, skip, f"First point at ({point[0]:.0f}, {point[1]:.0f}): click the second one."
@@ -261,6 +336,35 @@ class SegmentEditor:
         shown_now, _, history, note = self._changed(shown, g, d, history, f"Extended **{ref}** to ({point[0]:.0f}, {point[1]:.0f})")
         return skip, skip, skip, skip, shown_now, {"line": ref}, history, note + " Click again to go on; choose “—” when done."
 
+    def _resize(self, shown, pick, pending, history, d: dict, point, x: float, y: float) -> tuple:
+        """A click while resizing: the first marks a corner (the box picked then is kept in
+        ``pending``), the second gives the opposite corner and resizes the box."""
+        skip = self.gr.skip()
+        held = pending if isinstance(pending, dict) and "box" in pending else {"box": (pick or {}).get("segment")}
+        ref = held.get("box")
+        if not ref or (shown.graph.text(ref) is None and shown.graph.shape(ref) is None):
+            return skip, skip, skip, skip, skip, None, skip, "Pick the text or shape to resize first (on the picture or in the list)."
+        if "corner" not in held:
+            img = with_cross(self.view._diagram(shown, pick)[0], x, y)
+            return img, skip, skip, skip, skip, {"box": ref, "corner": point}, skip, f"First corner of **{ref}** marked: click the opposite one."
+        g = resized(shown.graph, ref, tuple(held["corner"]), point)
+        shown_now, _, history, note = self._changed(shown, g, d, history, f"Resized **{ref}**")
+        return skip, skip, skip, skip, shown_now, None, history, note
+
+    def _join(self, shown, pick, pending, history, d: dict, x: float, y: float) -> tuple:
+        """A click while joining: the text clicked joins the text picked first (kept in ``pending``,
+        so several boxes can be joined one after the other)."""
+        skip = self.gr.skip()
+        keep = pending.get("text") if isinstance(pending, dict) and "text" in pending else (pick or {}).get("segment")
+        if not keep or shown.graph.text(keep) is None:
+            return skip, skip, skip, skip, skip, None, skip, "Pick the text to keep first (on the picture or in the list), then click the box to join to it."
+        other = text_at(shown.graph, d, to_page(d, x, y), but=keep)
+        if not other:
+            return skip, skip, skip, skip, skip, {"text": keep}, skip, f"Click another text box to join to **{keep}**."
+        g = joined(shown.graph, keep, other)
+        shown_now, _, history, note = self._changed(shown, g, d, history, f"Joined **{other}** to **{keep}**")
+        return skip, skip, skip, skip, shown_now, {"text": keep}, history, note + " Click another box to join it too; choose “—” when done."
+
     def _changed(self, shown, g: DiagramGraph, d: dict, history, what: str) -> tuple:
         """After a change: the analysis with the new graph (the page is read again with it), the
         graph before kept for undo, no point pending, and a note with the diagram's new EGIF."""
@@ -278,5 +382,9 @@ class SegmentEditor:
         if kind == EXTEND:
             return ("Extending the **picked line**: click along its missing part; each click continues it from its nearer "
                     "end. Choose “—” to pick segments again.")
+        if kind == RESIZE:
+            return "Resizing the **picked** text or shape: click its two new opposite corners on the picture."
+        if kind == JOIN:
+            return "Joining texts: click each other box of the **picked** text's word; each becomes part of it."
         how = "its two opposite corners" if kind in ("oval", "text") else "its two ends"
         return f"Adding a **{kind}**: click {how} on the picture. Choose “—” to pick segments again."

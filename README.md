@@ -499,6 +499,11 @@ Under the list of the picked diagram's segments:
 - **Extend a line found only in part**: pick the line, choose *extend the picked line*, then click along
   its missing part: each click continues it from its nearer end to the point clicked, and that end is
   attached again to what it now touches (a word, an oval). Choose **—** when done.
+- **Resize a box**: pick a text or a shape, choose *resize the picked box*, then click its two new opposite
+  corners (a shape's outline is stretched to the new box).
+- **Join boxes of one word**: when a word was found as several boxes, pick one, choose *join a text to the
+  picked one*, then click each other box: it becomes part of the picked one (one box round both, the
+  readings put together, lines that pointed at it now point at the joined box).
 - **↶ Undo the last change** goes back one change at a time.
 
 After each change the nesting is worked out again and the diagram is read again: its new EGIF is
