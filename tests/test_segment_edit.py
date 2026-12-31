@@ -4,7 +4,7 @@ import numpy as np
 
 from drawing_identifier.agents import Orchestrator
 from drawing_identifier.config import load_config
-from drawing_identifier.ui_segment_edit import added, diagram_egif, removed, to_page, with_cross
+from drawing_identifier.ui_segment_edit import added, diagram_egif, extended, removed, to_page, with_cross
 from drawing_identifier.ui_segments import segment_ids
 from tests.test_diagram_case import _page
 
@@ -60,3 +60,22 @@ def test_every_step_says_how_it_uses_opencv():
     assert points[-1].startswith("OpenCV: pointPolygonTest")
     page = steps_html([{"agent": "eg", "summary": "s", "points": points}])
     assert "<b>OpenCV:</b> pointPolygonTest" in page
+
+
+def test_a_line_found_in_part_is_extended_from_its_nearer_end():
+    import pytest
+
+    from drawing_identifier.schema import BBox, Connection, DiagramGraph, Endpoint, TextItem
+
+    g = DiagramGraph(texts=[TextItem(id="T1", text="man", bbox=BBox.from_xyxy(0, 40, 30, 60))],
+                     connections=[Connection(id="C1", path=[(60.0, 50.0), (100.0, 50.0)],
+                                             endpoints=[Endpoint(point=(60.0, 50.0)), Endpoint(point=(100.0, 50.0))], heavy=True)])
+    out = extended(g, "C1", (32.0, 50.0))  # the missing part, toward "man"
+    c = out.connection("C1")
+    assert c.path[0] == (32.0, 50.0) and c.path[-1] == (100.0, 50.0) and c.heavy
+    assert c.endpoints[0].point == (32.0, 50.0) and c.endpoints[0].text_id == "T1"  # attached to the word now
+    assert "you" in c.source and g.connection("C1").path[0] == (60.0, 50.0)  # the analysis given is not changed
+    longer = extended(out, "C1", (130.0, 52.0))  # the other end is nearer: it goes on there
+    assert longer.connection("C1").path[-1] == (130.0, 52.0) and len(longer.connection("C1").path) == 4
+    with pytest.raises(ValueError):
+        extended(g, "T1", (0, 0))

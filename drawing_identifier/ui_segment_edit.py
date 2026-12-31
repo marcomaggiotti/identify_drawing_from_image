@@ -8,6 +8,9 @@ Beside the diagram's picture, under its list of segments:
   words first), then click two points on the picture: an oval's or a text's two opposite corners,
   or a line's two ends. The first click is marked with a cross; the second adds the segment, with
   the next free id (S#, C#, T#), found "by you".
+- **Extend the picked line**: pick a line that was found only in part, choose *extend the picked
+  line*, then click along the missing part: each click continues the line from its nearer end to
+  the point clicked, and that end is attached again to what it now touches (a word, an oval).
 - **↶ Undo** goes back one change at a time.
 
 After every change the nesting of the shapes is worked out again and the diagram is read again as
@@ -21,6 +24,7 @@ tested without a browser; :class:`SegmentEditor` wires them to Gradio.
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 import cv2
@@ -29,7 +33,8 @@ import numpy as np
 from .schema import BBox, Connection, ConnectionType, DiagramGraph, Endpoint, Shape, ShapeType, TextItem
 from .ui_components import Components
 
-KINDS = ["—", "oval", "heavy line", "thin line", "text"]  # "—": clicks pick segments, they add nothing
+EXTEND = "extend the picked line"
+KINDS = ["—", "oval", "heavy line", "thin line", "text", EXTEND]  # "—": clicks pick segments, they add nothing
 NOT_ADDING = KINDS[0]
 BY_YOU = "you"  # the source of a segment added by hand
 HISTORY = 30  # changes that can be undone
@@ -85,10 +90,54 @@ def added(g: DiagramGraph, d_index: int, kind: str, a: tuple[float, float], b: t
             heavy=kind == "heavy line", source=[BY_YOU],
         ))
         d.setdefault("connection_ids", []).append(new_id)
+        attach_ends(out, out.connection(new_id), range(2))
     else:
         raise ValueError(f"no segment of kind {kind!r}")
     compute_containment(out)
     return out, new_id
+
+
+def extended(g: DiagramGraph, ref: str, point: tuple[float, float]) -> DiagramGraph:
+    """A copy of the graph with the line ``ref`` continued from its nearer end to ``point`` (page
+    pixels): the point is added to that end of its path, the end moves there and is attached again
+    to what it touches now. Raises ``ValueError`` when ``ref`` is not a line."""
+    out = g.model_copy(deep=True)
+    c = out.connection(ref)
+    if c is None:
+        raise ValueError(f"{ref} is not a line")
+    p = (float(point[0]), float(point[1]))
+    path = [tuple(q) for q in c.path] or [tuple(e.point) for e in c.endpoints]
+    if not path:
+        c.path, c.endpoints = [p], [Endpoint(point=p)]
+        return out
+    at_start = math.dist(path[0], p) < math.dist(path[-1], p)
+    old_end = path[0] if at_start else path[-1]
+    c.path = [p, *path] if at_start else [*path, p]
+    if not c.endpoints:
+        c.endpoints = [Endpoint(point=path[0]), Endpoint(point=path[-1])]
+    i = min(range(len(c.endpoints)), key=lambda k: math.dist(tuple(c.endpoints[k].point), old_end))
+    c.endpoints[i] = Endpoint(point=p, is_head=c.endpoints[i].is_head)
+    c.attributes.pop("locked_ends", None)
+    if BY_YOU not in c.source:
+        c.source = [*c.source, BY_YOU]
+    attach_ends(out, c, [i])
+    return out
+
+
+def attach_ends(g: DiagramGraph, c: Connection, which) -> None:
+    """Attach the line's ends ``which`` (indices into its endpoints) to what they touch: a word, an
+    oval's outline or inside, as the analysis does (with the page's pen width and letter height)."""
+    from statistics import median
+
+    from .vision.topology import _Attachments
+
+    sw = float(g.image.stroke_width or 2.0) if g.image is not None else 2.0
+    heights = [t.bbox.h for t in g.texts if t.bbox.h > 0]
+    text_h = float(median(heights)) if heights else 6 * sw
+    targets = _Attachments(g, sw, text_h, 3.0)
+    for i in which:
+        if i < len(c.endpoints):
+            targets.attach(c.endpoints[i])
 
 
 def diagram_egif(g: DiagramGraph, d: dict) -> str:
@@ -169,6 +218,8 @@ class SegmentEditor:
         if kind in (None, NOT_ADDING) or d is None:
             return (*self.view.on_click(shown, pick, x, y), skip, None, skip, skip)
         point = to_page(d, x, y)
+        if kind == EXTEND:
+            return self._extend(shown, pick, pending, history, d, point)
         if pending is None:
             img = with_cross(self.view._diagram(shown, pick)[0], x, y)
             return img, skip, skip, skip, skip, point, skip, f"First point at ({point[0]:.0f}, {point[1]:.0f}): click the second one."
@@ -198,6 +249,18 @@ class SegmentEditor:
         return replace(shown, graph=g), history, "Undone: the segments are back as they were before the last change."
 
     # ------------------------------------------------------------ helpers
+    def _extend(self, shown, pick, pending, history, d: dict, point) -> tuple:
+        """A click while extending a line: continue the line being extended to the point. The line is
+        the one picked when the first click came; it is kept in ``pending`` across the clicks, since
+        every change redraws the diagram with nothing picked."""
+        skip = self.gr.skip()
+        ref = pending.get("line") if isinstance(pending, dict) else (pick or {}).get("segment")
+        if not ref or shown.graph.connection(ref) is None:
+            return skip, skip, skip, skip, skip, None, skip, "Pick the line to extend first (on the picture or in the list), then click where it goes on."
+        g = extended(shown.graph, ref, point)
+        shown_now, _, history, note = self._changed(shown, g, d, history, f"Extended **{ref}** to ({point[0]:.0f}, {point[1]:.0f})")
+        return skip, skip, skip, skip, shown_now, {"line": ref}, history, note + " Click again to go on; choose “—” when done."
+
     def _changed(self, shown, g: DiagramGraph, d: dict, history, what: str) -> tuple:
         """After a change: the analysis with the new graph (the page is read again with it), the
         graph before kept for undo, no point pending, and a note with the diagram's new EGIF."""
@@ -212,5 +275,8 @@ class SegmentEditor:
         """What to do after choosing a kind to add."""
         if kind in (None, NOT_ADDING):
             return ""
+        if kind == EXTEND:
+            return ("Extending the **picked line**: click along its missing part; each click continues it from its nearer "
+                    "end. Choose “—” to pick segments again.")
         how = "its two opposite corners" if kind in ("oval", "text") else "its two ends"
         return f"Adding a **{kind}**: click {how} on the picture. Choose “—” to pick segments again."

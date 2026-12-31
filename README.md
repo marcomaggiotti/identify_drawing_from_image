@@ -496,6 +496,9 @@ Under the list of the picked diagram's segments:
 - **Add a segment**: choose its kind (*oval*, *heavy line*, *thin line* or *text*; type a text's words
   first), then click two points on the picture: an oval's or a text's opposite corners, a line's two
   ends. The first click is marked with a cross. Choose **—** to pick segments with clicks again.
+- **Extend a line found only in part**: pick the line, choose *extend the picked line*, then click along
+  its missing part: each click continues it from its nearer end to the point clicked, and that end is
+  attached again to what it now touches (a word, an oval). Choose **—** when done.
 - **↶ Undo the last change** goes back one change at a time.
 
 After each change the nesting is worked out again and the diagram is read again: its new EGIF is
