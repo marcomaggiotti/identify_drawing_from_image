@@ -1,94 +1,179 @@
-"""Correcting a diagram's segments by hand, in the Diagrams tab: remove one, add one, undo.
+"""Correcting a diagram in the Diagrams tab, with one editor, and reusing it.
 
-Beside the diagram's picture, under its list of segments:
+The diagram's elements (ovals, heavy and thin lines, text boxes with their words) are edited on the
+React pad (:mod:`drawing_identifier.ui_element_pad`): click one to see and change its values, drag
+it, drag a handle to resize it, draw new ones (lines freehand), delete, undo. The same edited
+diagram then serves three purposes, each in its own named section of the tab:
 
-- **🗑 Remove the picked segment** takes the segment picked (on the picture or in the list) out of
-  the analysis: out of the diagram, and out of the page's shapes, lines or texts.
-- **Add a segment**: choose its kind (an oval, a heavy line, a thin line or a text; type a text's
-  words first), then click two points on the picture: an oval's or a text's two opposite corners,
-  or a line's two ends. The first click is marked with a cross; the second adds the segment, with
-  the next free id (S#, C#, T#), found "by you".
-- **↶ Undo** goes back one change at a time.
+- **✔ Apply the corrections to the analysis** writes the pad's elements back into the diagram's
+  segments (:func:`graph_from_draft`): an element left as the app found it keeps its segment as it
+  was (outline, branches, what its ends touch); a changed one is updated; a new one gets the next free
+  id; a deleted one is removed. Line ends are attached again to what they touch, the nesting is worked
+  out again and the diagram is read again, so its picture, segment list, values and EGIF follow.
+  **↶ Undo the last apply** goes back.
+- **Save as a test case** (the test-case fields).
+- **Reuse it to fine-tune the models**: **➕ Add to the training set** and **⬇ Prepare the training
+  sample (.zip)** apply the corrections, then save the diagram in the training layout
+  (:mod:`drawing_identifier.training_samples`).
 
-After every change the nesting of the shapes is worked out again and the diagram is read again as
-an existential graph, so its EGIF follows the correction. The corrected analysis is the one the
-rest of the tab uses: *Add this diagram to a test case* starts from it, and *Re-process this
-diagram alone* compares with it.
-
-The graph functions here are plain Python (:func:`removed`, :func:`added`, :func:`diagram_egif`),
-tested without a browser; :class:`SegmentEditor` wires them to Gradio.
+The graph function is plain Python, tested without a browser; :class:`DiagramCorrections` wires it.
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
-
-import cv2
-import numpy as np
+from pathlib import Path
+from typing import Any
 
 from .schema import BBox, Connection, ConnectionType, DiagramGraph, Endpoint, Shape, ShapeType, TextItem
 from .ui_components import Components
 
-KINDS = ["—", "oval", "heavy line", "thin line", "text"]  # "—": clicks pick segments, they add nothing
-NOT_ADDING = KINDS[0]
-BY_YOU = "you"  # the source of a segment added by hand
-HISTORY = 30  # changes that can be undone
-MIN_SIDE = 3.0  # page px: a box or a line is at least this big
-ADD_HELP = (
-    "Add a segment: choose its kind, then click two points on the picture "
-    "(an oval's or a text's opposite corners, a line's two ends)"
-)
+BY_YOU = "you"  # the source of a segment drawn or changed by hand
+HISTORY = 20  # applies that can be undone
+SAME = 1.5  # file px: an element this close to what the app found is unchanged
 
 
 # ----------------------------------------------------------------------------- the graph
-def removed(g: DiagramGraph, d_index: int, ref: str) -> DiagramGraph:
-    """A copy of the graph without the segment ``ref``: out of every diagram's lists and out of the
-    page's shapes, lines or texts, with every reference to it dropped; the nesting worked out again."""
-    from .vision.topology import compute_containment
+def graph_from_draft(g: DiagramGraph, d_index: int, elements) -> DiagramGraph:
+    """A copy of the graph with diagram ``d_index``'s segments as the editor's ``elements`` (in the
+    image file's pixels, as the pad shows them) say.
 
-    out = g.model_copy(deep=True)
-    out.shapes = [s for s in out.shapes if s.id != ref]
-    out.connections = [c for c in out.connections if c.id != ref]
-    out.texts = [t for t in out.texts if t.id != ref]
-    for d in out.diagrams:
-        for key in ("shape_ids", "connection_ids", "text_ids"):
-            d[key] = [i for i in d.get(key, []) if i != ref]
-    out.drop_dangling_references()
-    compute_containment(out)
-    return out
-
-
-def added(g: DiagramGraph, d_index: int, kind: str, a: tuple[float, float], b: tuple[float, float], words: str = "") -> tuple[DiagramGraph, str]:
-    """A copy of the graph with a segment drawn by hand in diagram ``d_index``: an oval or a text in
-    the box with opposite corners ``a`` and ``b``, or a heavy or thin line from ``a`` to ``b`` (page
-    pixels). Returns the graph and the new segment's id. The nesting is worked out again."""
-    from .prompts import bbox_polygon
+    Each element named after a segment of the app (its ``source``, e.g. ``S1 ellipse``, ``C22``,
+    ``T84``) keeps that id: unchanged, the segment is kept as it was; changed, its box, path or words
+    are updated. An element without a source is a new segment with the next free id. A segment the
+    pad showed whose element is gone is removed; the segments the pad does not show (scribbles, lines
+    without two ends) are kept. Ends of new or changed lines are attached again, the nesting worked out."""
+    from .evaluation import _ToOriginal
+    from .testcases.found import _found_line, _found_shape
     from .vision.topology import compute_containment
 
     out = g.model_copy(deep=True)
     d = out.diagrams[d_index]
-    (ax, ay), (bx, by) = a, b
-    box = BBox.from_xyxy(min(ax, bx), min(ay, by), max(max(ax, bx), min(ax, bx) + MIN_SIDE), max(max(ay, by), min(ay, by) + MIN_SIDE))
-    if kind == "oval":
-        new_id = out.next_id("S")
-        out.shapes.append(Shape(id=new_id, type=ShapeType.ELLIPSE, bbox=box, polygon=bbox_polygon(box, ShapeType.ELLIPSE), source=[BY_YOU]))
-        d.setdefault("shape_ids", []).append(new_id)
-    elif kind == "text":
-        new_id = out.next_id("T")
-        out.texts.append(TextItem(id=new_id, text=(words or "").strip() or None, bbox=box, source=[BY_YOU]))
-        d.setdefault("text_ids", []).append(new_id)
-    elif kind in ("heavy line", "thin line"):
-        new_id = out.next_id("C")
-        ends = [(float(ax), float(ay)), (float(bx), float(by))]
-        out.connections.append(Connection(
-            id=new_id, type=ConnectionType.LINE, path=ends, endpoints=[Endpoint(point=p) for p in ends],
-            heavy=kind == "heavy line", source=[BY_YOU],
-        ))
-        d.setdefault("connection_ids", []).append(new_id)
-    else:
-        raise ValueError(f"no segment of kind {kind!r}")
+    to_file = _ToOriginal(out.image)
+    back = to_file.back
+    shown_ids = _ids_on_pad(out, d)
+    shapes, lines, texts, moved = [], [], [], []
+    for e in elements:
+        ref = (e.source or "").split(" ")[0]
+        if e.is_oval:
+            old = out.shape(ref) if ref.startswith("S") else None
+            same = old is not None and _near(_found_shape(old, to_file).bbox, [*e.a, *e.b])
+            shapes.append(old if same else _shape_of(out, e, old, back))
+        elif e.is_text:
+            old = out.text(ref) if ref.startswith("T") else None
+            same = old is not None and _near([round(v, 1) for v in to_file.box(old.bbox).xyxy], [*e.a, *e.b]) and (old.text or "") == e.text
+            texts.append(old if same else _text_of(out, e, old, back))
+        else:
+            old = out.connection(ref) if ref.startswith("C") else None
+            found = _found_line(old, to_file) if old is not None else None
+            same = (found is not None and not e.path and _near([*found.a, *found.b], [*e.a, *e.b])
+                    and (e.kind == "line" or found.heavy == (e.kind == "heavy")))
+            c = old if same else _line_of(out, e, old, back)
+            lines.append(c)
+            if not same:
+                moved.append(c.id)
+    kept = {k: [i for i in d.get(k, []) if i not in shown_ids] for k in ("shape_ids", "connection_ids", "text_ids")}
+    drop = shown_ids - {x.id for x in (*shapes, *lines, *texts)}
+    new = {x.id: x for x in (*shapes, *lines, *texts)}
+    out.shapes = [new.pop(s.id, s) for s in out.shapes if s.id not in drop] + [x for x in shapes if x.id in new]
+    out.connections = [new.pop(c.id, c) for c in out.connections if c.id not in drop] + [x for x in lines if x.id in new]
+    out.texts = [new.pop(t.id, t) for t in out.texts if t.id not in drop] + [x for x in texts if x.id in new]
+    d["shape_ids"] = kept["shape_ids"] + [s.id for s in shapes]
+    d["connection_ids"] = kept["connection_ids"] + [c.id for c in lines]
+    d["text_ids"] = kept["text_ids"] + [t.id for t in texts]
+    for other in out.diagrams:  # a removed segment is gone from every diagram
+        if other is not d:
+            for k in ("shape_ids", "connection_ids", "text_ids"):
+                other[k] = [i for i in other.get(k, []) if i not in drop]
+    out.drop_dangling_references()
     compute_containment(out)
-    return out, new_id
+    for ref in moved:
+        c = out.connection(ref)
+        attach_ends(out, c, range(len(c.endpoints)) if c is not None else ())
+    return out
+
+
+def _ids_on_pad(g: DiagramGraph, d: dict) -> set[str]:
+    """The diagram's segments the pad shows (as :func:`~drawing_identifier.testcases.found.found_diagrams`
+    lists them): its shapes but scribbles, its lines with two ends, all its texts."""
+    shapes = {i for i in d.get("shape_ids", []) if (s := g.shape(i)) is not None and s.type.value != "scribble"}
+    lines = {i for i in d.get("connection_ids", []) if (c := g.connection(i)) is not None and len(list(c.path) or c.endpoints) >= 2}
+    return shapes | lines | set(d.get("text_ids", []))
+
+
+def _near(a, b) -> bool:
+    """Whether two lists of coordinates are the same within :data:`SAME` px."""
+    return len(a) == len(b) and all(abs(float(x) - float(y)) <= SAME for x, y in zip(a, b))
+
+
+def _box(e, back) -> BBox:
+    """An element's box (file pixels) on the working page."""
+    pts = [back(p) for p in ((e.a[0], e.a[1]), (e.b[0], e.b[1]), (e.a[0], e.b[1]), (e.b[0], e.a[1]))]
+    return BBox.from_points(pts)
+
+
+def _by_you(item) -> Any:
+    """The segment marked as drawn or changed by hand."""
+    if BY_YOU not in item.source:
+        item.source = [*item.source, BY_YOU]
+    return item
+
+
+def _shape_of(g: DiagramGraph, e, old: Shape | None, back) -> Shape:
+    """The oval element as a shape: the app's shape moved to the new box (its outline stretched), or
+    a new ellipse."""
+    from .prompts import bbox_polygon
+
+    box = _box(e, back)
+    if old is None:
+        return _by_you(Shape(id=g.next_id("S"), type=ShapeType.ELLIPSE, bbox=box, polygon=bbox_polygon(box, ShapeType.ELLIPSE)))
+    s = old.model_copy(deep=True)
+    if s.polygon:
+        sx, sy = box.w / max(s.bbox.w, 1e-6), box.h / max(s.bbox.h, 1e-6)
+        s.polygon = [(box.x + (x - s.bbox.x) * sx, box.y + (y - s.bbox.y) * sy) for x, y in s.polygon]
+    else:
+        s.polygon = bbox_polygon(box, s.type if s.type != ShapeType.UNKNOWN else ShapeType.ELLIPSE)
+    s.bbox = box
+    return _by_you(s)
+
+
+def _text_of(g: DiagramGraph, e, old: TextItem | None, back) -> TextItem:
+    """The text element as a text: the app's text with the new box and words, or a new text."""
+    box, words = _box(e, back), (e.text or "").strip() or None
+    if old is None:
+        return _by_you(TextItem(id=g.next_id("T"), text=words, bbox=box))
+    return _by_you(old.model_copy(update={"bbox": box, "text": words}, deep=True))
+
+
+def _line_of(g: DiagramGraph, e, old: Connection | None, back) -> Connection:
+    """The line element as a connection along its path (or straight from ``a`` to ``b``), heavy or
+    thin as drawn; the app's line keeps its id and kind."""
+    pts = [back(p) for p in (e.path or [e.a, e.b])]
+    heavy = (e.kind == "heavy") if e.kind in ("heavy", "thin") else bool(old and old.heavy)
+    ends = [Endpoint(point=pts[0]), Endpoint(point=pts[-1])]
+    if old is None:
+        return _by_you(Connection(id=g.next_id("C"), type=ConnectionType.LINE, path=pts, endpoints=ends, heavy=heavy))
+    c = old.model_copy(deep=True)
+    c.path, c.endpoints, c.heavy = pts, ends, heavy
+    c.attributes.pop("locked_ends", None)
+    return _by_you(c)
+
+
+def attach_ends(g: DiagramGraph, c: Connection | None, which) -> None:
+    """Attach the line's ends ``which`` (indices into its endpoints) to what they touch: a word, an
+    oval's outline or inside, as the analysis does (with the page's pen width and letter height)."""
+    from statistics import median
+
+    from .vision.topology import _Attachments
+
+    if c is None:
+        return
+    sw = float(g.image.stroke_width or 2.0) if g.image is not None else 2.0
+    heights = [t.bbox.h for t in g.texts if t.bbox.h > 0]
+    targets = _Attachments(g, sw, float(median(heights)) if heights else 6 * sw, 3.0)
+    for i in which:
+        if i < len(c.endpoints):
+            targets.attach(c.endpoints[i])
 
 
 def diagram_egif(g: DiagramGraph, d: dict) -> str:
@@ -104,113 +189,116 @@ def diagram_egif(g: DiagramGraph, d: dict) -> str:
         return ""
 
 
-def to_page(d: dict, x: float, y: float) -> tuple[float, float]:
-    """A click on the diagram's (enlarged) picture as a point of the page."""
-    from .ui_segments import view_zoom
-
-    k = view_zoom(d)
-    x0, y0 = (max(0, int(v)) for v in d["bbox"][:2])
-    return round(x / k + x0, 1), round(y / k + y0, 1)
-
-
-def with_cross(image_rgb: np.ndarray, x: float, y: float) -> np.ndarray:
-    """The picture with a cross where the first point of a new segment was clicked."""
-    out = np.ascontiguousarray(image_rgb).copy()
-    size = max(6, round(max(out.shape[:2]) / 80))
-    cv2.drawMarker(out, (int(x), int(y)), (230, 0, 140), cv2.MARKER_CROSS, 2 * size, max(2, size // 3), cv2.LINE_AA)
-    return out
-
-
 # ----------------------------------------------------------------------------- the Gradio side
-def build_segment_editor(gr) -> Components:
-    """The controls under the segment list: remove, add (kind, words), undo, and what changed."""
-    with gr.Group():
-        remove = gr.Button("🗑 Remove the picked segment", size="sm", variant="stop")
-        kind = gr.Radio(KINDS, value=NOT_ADDING, label=ADD_HELP)
-        words = gr.Textbox(label="Words of a new text", max_lines=1, placeholder="e.g. man")
-        undo = gr.Button("↶ Undo the last change", size="sm")
-        note = gr.Markdown("")
-    return Components(remove=remove, kind=kind, words=words, undo=undo, note=note, pending=gr.State(None), history=gr.State([]))
+def build_apply_row(gr) -> Components:
+    """Under the editor: apply its corrections to the analysis, and undo that."""
+    with gr.Row():
+        apply = gr.Button("✔ Apply the corrections to the analysis", variant="primary", scale=2)
+        undo = gr.Button("↶ Undo the last apply", scale=1)
+    note = gr.Markdown("")
+    return Components(apply=apply, undo=undo, note=note, history=gr.State([]))
 
 
-class SegmentEditor:
-    """The handlers of the segment editor. ``view`` is the diagram view's :class:`DiagramSegments`."""
+def build_training_section(gr) -> Components:
+    """The section that saves the corrected diagram as a training sample."""
+    from .training_samples import DEFAULT_FOLDER
 
-    def __init__(self, gr, view, editor: Components):
-        """Keep Gradio, the diagram view and the editor's controls."""
-        self.gr, self.view, self.ed = gr, view, editor
+    gr.Markdown(
+        "The diagram as corrected (the editor's corrections are applied first), saved for fine-tuning: its picture, "
+        "its full segmentation (JSON), YOLO labels and a chat record for `drawid finetune-vlm --data <folder>`."
+    )
+    with gr.Row():
+        folder = gr.Textbox(DEFAULT_FOLDER, label="Training folder (on this computer)", max_lines=1, scale=3)
+        add = gr.Button("➕ Add to the training set", variant="primary", scale=1)
+        zip_btn = gr.Button("⬇ Prepare the training sample (.zip)", scale=1)
+    file = gr.DownloadButton("⬇ Download the sample", visible=False, size="sm")
+    note = gr.Markdown("")
+    return Components(folder=folder, add=add, zip_btn=zip_btn, file=file, note=note)
+
+
+class DiagramCorrections:
+    """The handlers of Apply / Undo and of the training section. ``case`` is the test-case form
+    (:class:`~drawing_identifier.ui_diagram_case.DiagramToCase`), whose editor holds the draft."""
+
+    def __init__(self, gr, case, apply_row: Components, training: Components):
+        """Keep Gradio, the form and the two rows of controls."""
+        self.gr, self.case, self.row, self.train = gr, case, apply_row, training
 
     def connect(self, v) -> None:
-        """Wire the picture's clicks (pick a segment, or a point of a new one), Remove and Undo."""
-        ed = self.ed
-        picks = v.pick(*self.view.PICK)
-        v.diagram_img.select(self._click_handler(), [v.shown, v.picked, ed.kind, ed.words, ed.pending, ed.history],
-                             [*picks, v.shown, ed.pending, ed.history, ed.note])
-        ed.remove.click(self.on_remove, [v.shown, v.picked, ed.history], [v.shown, ed.history, ed.note])
-        ed.undo.click(self.on_undo, [v.shown, ed.history], [v.shown, ed.history, ed.note])
-        ed.kind.change(lambda k: (None, self._kind_note(k)), ed.kind, [ed.pending, ed.note], queue=False)
-
-    def _click_handler(self):
-        """``on_click`` with the click's position on the picture (Gradio passes it as ``SelectData``)."""
-
-        def handler(shown, pick, kind, words, pending, history, evt):
-            """Forward the click's position."""
-            return self.on_click(shown, pick, kind, words, pending, history, float(evt.index[0]), float(evt.index[1]))
-
-        handler.__annotations__["evt"] = self.gr.SelectData
-        return handler
+        """Wire the buttons; they read the picked diagram and the editor's draft and pad."""
+        ed, row, tr = self.case.editor, self.row, self.train
+        inputs = [v.shown, v.picked, ed.draft, ed.pad, row.history]
+        turn = ed.in_turn  # in turn with every other event that reads the draft, so each reads the latest one
+        row.apply.click(self.on_apply, inputs, [v.shown, row.history, row.note], **turn(row.note))
+        row.undo.click(self.on_undo, [v.shown, row.history], [v.shown, row.history, row.note], **turn(row.note))
+        tr.add.click(self.on_add, [*inputs, tr.folder], [v.shown, row.history, tr.note], **turn(tr.note))
+        tr.zip_btn.click(self.on_zip, inputs, [v.shown, row.history, tr.file, tr.note], **turn(tr.note))
 
     # ------------------------------------------------------------ handlers
-    def on_click(self, shown, pick, kind, words, pending, history, x: float, y: float) -> tuple:
-        """A click on the picture: picks the segment there when nothing is being added; otherwise the
-        first click marks a point and the second adds the segment of the kind chosen."""
-        skip = self.gr.skip()
-        d = self.view._picked(shown, pick)
-        if kind in (None, NOT_ADDING) or d is None:
-            return (*self.view.on_click(shown, pick, x, y), skip, None, skip, skip)
-        point = to_page(d, x, y)
-        if pending is None:
-            img = with_cross(self.view._diagram(shown, pick)[0], x, y)
-            return img, skip, skip, skip, skip, point, skip, f"First point at ({point[0]:.0f}, {point[1]:.0f}): click the second one."
-        try:
-            g, new_id = added(shown.graph, pick["diagram"], kind, tuple(pending), point, words or "")
-        except ValueError as e:
-            return skip, skip, skip, skip, skip, None, skip, f"Nothing added: {e}"
-        what = f"Added **{new_id}** ({kind}{f' “{words.strip()}”' if kind == 'text' and (words or '').strip() else ''})"
-        return (skip, skip, skip, skip, *self._changed(shown, g, d, history, what))
-
-    def on_remove(self, shown, pick, history) -> tuple:
-        """Remove the picked segment (outputs: shown, history, note)."""
-        d = self.view._picked(shown, pick)
-        ref = (pick or {}).get("segment")
-        if d is None or not ref:
-            return self.gr.skip(), history, "Pick a segment first (on the picture or in the list), then remove it."
-        g = removed(shown.graph, pick["diagram"], ref)
-        shown_now, _, history, note = self._changed(shown, g, d, history, f"Removed **{ref}**")
-        return shown_now, history, note
+    def on_apply(self, shown, picked, draft, value, history) -> tuple:
+        """Write the editor's elements into the analysis (outputs: shown, history, note)."""
+        done = self._applied(shown, picked, draft, value, history)
+        if isinstance(done, str):
+            return self.gr.skip(), history, done
+        return done
 
     def on_undo(self, shown, history) -> tuple:
-        """Go back one change (outputs: shown, history, note)."""
+        """Go back to the analysis before the last apply (outputs: shown, history, note)."""
         history = list(history or [])
         if shown is None or not history:
             return self.gr.skip(), history, "Nothing to undo."
-        g = history.pop()
-        return replace(shown, graph=g), history, "Undone: the segments are back as they were before the last change."
+        return replace(shown, graph=history.pop()), history, "Undone: the diagram is back as it was before the last apply."
+
+    def on_add(self, shown, picked, draft, value, history, folder) -> tuple:
+        """Apply, then add the diagram to the training folder (outputs: shown, history, note)."""
+        from .training_samples import DEFAULT_FOLDER, add_to_folder
+
+        done = self._applied(shown, picked, draft, value, history)
+        if isinstance(done, str):
+            return self.gr.skip(), history, done
+        shown_now, history, _ = done
+        files, name = self._sample(shown_now, picked)
+        root, n = add_to_folder(files, (folder or "").strip() or DEFAULT_FOLDER)
+        return shown_now, history, (f"Added **{name}** to `{root}` ({n} sample(s) in `vlm_train.jsonl`). "
+                                    f"Fine-tune with `drawid finetune-vlm --data {root}`.")
+
+    def on_zip(self, shown, picked, draft, value, history) -> tuple:
+        """Apply, then offer the diagram's sample as a ZIP (outputs: shown, history, file, note)."""
+        from .training_samples import zipped
+        from .ui_downloads import FOLDER
+
+        done = self._applied(shown, picked, draft, value, history)
+        if isinstance(done, str):
+            return self.gr.skip(), history, self.gr.update(visible=False), done
+        shown_now, history, _ = done
+        files, name = self._sample(shown_now, picked)
+        path = Path(FOLDER) / f"{name}_training.zip"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(zipped(files))
+        return shown_now, history, self.gr.update(value=str(path), visible=True), f"**{name}** is ready: click *Download the sample*."
 
     # ------------------------------------------------------------ helpers
-    def _changed(self, shown, g: DiagramGraph, d: dict, history, what: str) -> tuple:
-        """After a change: the analysis with the new graph (the page is read again with it), the
-        graph before kept for undo, no point pending, and a note with the diagram's new EGIF."""
+    def _applied(self, shown, picked, draft, value, history):
+        """The analysis with the editor's corrections, the history and a note; or why not (a string)."""
+        if shown is None or picked is None or not 0 <= picked.get("diagram", -1) < len(shown.graph.diagrams):
+            return "Pick a diagram first (click its thumbnail)."
+        if draft is None:
+            return "The editor has no diagram yet: open one with its thumbnail (the page's file must be known)."
+        draft = draft.absorb(value)
+        d = shown.graph.diagrams[picked["diagram"]]
+        if draft.title and draft.title != d.get("id"):
+            return f"The editor shows {draft.title}, not {d['id']}: open {d['id']} with its thumbnail first."
+        g = graph_from_draft(shown.graph, picked["diagram"], draft.elements)
         history = [*list(history or [])[-(HISTORY - 1):], shown.graph]
-        now = next((x for x in g.diagrams if x.get("id") == d.get("id")), d)
-        egif = diagram_egif(g, now)
-        note = f"{what}. {d['id']} now reads as: `{egif}`" if egif else f"{what}. {d['id']} has nothing to read as an existential graph now."
-        return replace(shown, graph=g), None, history, note
+        egif = diagram_egif(g, g.diagrams[picked["diagram"]])
+        note = f"Applied to **{d['id']}**: " + (f"it now reads as `{egif}`." if egif else "it has nothing to read as an existential graph.")
+        return replace(shown, graph=g), history, note
 
     @staticmethod
-    def _kind_note(kind: str) -> str:
-        """What to do after choosing a kind to add."""
-        if kind in (None, NOT_ADDING):
-            return ""
-        how = "its two opposite corners" if kind in ("oval", "text") else "its two ends"
-        return f"Adding a **{kind}**: click {how} on the picture. Choose “—” to pick segments again."
+    def _sample(shown, picked) -> tuple[dict[str, bytes], str]:
+        """The training sample of the picked diagram, and its name."""
+        from .training_samples import sample_files, sample_name
+
+        d = shown.graph.diagrams[picked["diagram"]]
+        files = sample_files(shown.graph, d, shown.picture(d), shown.page_path, diagram_egif(shown.graph, d))
+        return files, sample_name(shown.page_path, d.get("id", "D"))

@@ -73,11 +73,11 @@ def build_app(config_path: str | None = None):
 
         connect_stepwise(gr, config_path, controls.stepwise, controls, views, workflow)
         segments = DiagramSegments(gr, views)
-        segments.connect(clicks=False)  # the picture's clicks go to the segment editor: pick, or add
-        from .ui_segment_edit import SegmentEditor
-
-        SegmentEditor(gr, segments, views.seg_edit).connect(views)
+        segments.connect()
         views.to_case.connect(views, segments)
+        from .ui_segment_edit import DiagramCorrections
+
+        DiagramCorrections(gr, views.to_case, views.apply_row, views.training).connect(views)
         from .ui_diagram_rerun import connect_diagram_rerun
 
         connect_diagram_rerun(gr, views.rerun, views.shown, views.picked, config_path, base_cfg)
@@ -239,13 +239,53 @@ class _ResultViews(Components):
         return self.pick(*self.OUTPUTS)
 
 
+def _diagrams_tab(gr, v, cfg) -> None:
+    """The Diagrams tab, one named section after the other: the diagrams found, the picked one's
+    segments, the editor that corrects it (and applies the corrections to the analysis), saving it in
+    a test case, reusing it for fine-tuning, re-processing it alone, and how the VLMs read it."""
+    from .ui_diagram_rerun import build_diagram_rerun
+    from .ui_downloads import CORNER, download_row
+    from .ui_segment_edit import build_apply_row, build_training_section
+    from .ui_vlm import DIAGRAMS_HINT
+
+    gr.Markdown("### 1 · Diagrams found")
+    # thumbnails only pick the diagram: its own picture with the segments is shown large below
+    v.diagrams_gal = gr.Gallery(
+        label="Each diagram on its own picture (cut out by the separate step): click one to open it", columns=6,
+        height=210, object_fit="contain", allow_preview=False, elem_id="diagram-gallery",
+    )
+    gr.Markdown("### 2 · Segments of the picked diagram")
+    with gr.Row():
+        with gr.Column(scale=3):
+            v.diagram_img = gr.Image(
+                label="Its segments: click a shape, line or text to point it out and see its values", interactive=False,
+                elem_id="diagram-view", buttons=CORNER,  # no share; downloads in PNG or JPG under it
+            )
+            v.diagram_files = download_row(gr)
+        with gr.Column(scale=1):
+            v.segments = gr.Radio([], label="Segments of this diagram")
+            v.segment_info = gr.HTML("", elem_id="segment-values")  # the picked segment's values
+    gr.Markdown("### 3 · Correct the diagram")
+    v.to_case.layout_editor(v)  # the React pad: the one editor of the diagram
+    v.apply_row = build_apply_row(gr)  # the corrections into the analysis, and back
+    gr.Markdown("### 4 · Save it as a test case")
+    v.to_case.layout_fields(v)
+    gr.Markdown("### 5 · Reuse it to fine-tune the models")
+    with gr.Accordion("Add the corrected diagram to the training set, or download it", open=False):
+        v.training = build_training_section(gr)
+    gr.Markdown("### 6 · Re-process it alone, with your own settings")
+    v.rerun = build_diagram_rerun(gr, cfg)
+    gr.Markdown("### 7 · How the VLMs read it")
+    v.check_md = gr.Markdown("")  # how every VLM checked the picked diagram, readings compared
+    v.diagrams_md = gr.Markdown(DIAGRAMS_HINT)
+
+
 def _result_views(gr, config_path: str | None = None, base_cfg=None) -> _ResultViews:
     """Lay out the result tabs (detections, text only, diagrams, drawings only, steps) and panels.
     ``base_cfg``: the config the settings of *Re-process this diagram alone* start from."""
     from .export.steps import ZOOM_JS as STEPS_ZOOM_JS
     from .export.steps import steps_html
     from .ui_diagram_case import DiagramToCase
-    from .ui_vlm import DIAGRAMS_HINT
 
     v = _ResultViews()
     v.to_case = DiagramToCase(gr, config_path)
@@ -256,32 +296,7 @@ def _result_views(gr, config_path: str | None = None, base_cfg=None) -> _ResultV
             v.text_img = gr.Image(label="Only the parts of the page that are text, cut out (no drawings)", interactive=False)
             v.text_md = gr.Markdown("Run an analysis to see the text-only parts of the page.")
         with gr.Tab("Diagrams", id="diagrams"):
-            # thumbnails only pick the diagram: its own picture with the segments is shown large below
-            v.diagrams_gal = gr.Gallery(
-                label="Each diagram on its own picture (cut out by the separate step): click one to see its segments", columns=6,
-                height=210, object_fit="contain", allow_preview=False, elem_id="diagram-gallery",
-            )
-            from .ui_downloads import CORNER, download_row
-
-            with gr.Row():
-                with gr.Column(scale=3):
-                    v.diagram_img = gr.Image(
-                        label="Its segments: click a shape, line or text to point it out and see its values", interactive=False,
-                        elem_id="diagram-view", buttons=CORNER,  # no share; downloads in PNG or JPG under it
-                    )
-                    v.diagram_files = download_row(gr)
-                with gr.Column(scale=1):
-                    v.segments = gr.Radio([], label="Segments of this diagram")
-                    from .ui_segment_edit import build_segment_editor
-
-                    v.seg_edit = build_segment_editor(gr)  # remove the picked segment, add one by two clicks, undo
-                    v.segment_info = gr.HTML("", elem_id="segment-values")  # the picked segment's values
-            from .ui_diagram_rerun import build_diagram_rerun
-
-            v.rerun = build_diagram_rerun(gr, base_cfg or load_config(config_path))  # the picked diagram analysed alone, own settings
-            v.to_case.layout(v)  # the picked diagram into a test case, with its expected words and lines
-            v.check_md = gr.Markdown("")  # how every VLM checked the picked diagram, readings compared
-            v.diagrams_md = gr.Markdown(DIAGRAMS_HINT)
+            _diagrams_tab(gr, v, base_cfg or load_config(config_path))
         with gr.Tab("Drawings only", id="drawings_only"):
             v.drawings_img = gr.Image(
                 label="Only the diagrams: everything not recognised as diagram is cut out",

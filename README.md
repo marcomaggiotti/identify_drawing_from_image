@@ -487,20 +487,29 @@ embedded again. From the command line: `drawid db search "every man is mortal" -
 `drawid db index`. Install the semantic models with `pip install -e ".[search]"` (`start.bat`
 does it). The settings are in the `search:` section of the config.
 
-## Correct a diagram's segments by hand (Diagrams tab)
+## The Diagrams tab, section by section
 
-Under the list of the picked diagram's segments:
-
-- **🗑 Remove the picked segment**: pick one (on the picture or in the list), then remove it; it goes
-  out of the diagram and out of the page's shapes, lines or texts.
-- **Add a segment**: choose its kind (*oval*, *heavy line*, *thin line* or *text*; type a text's words
-  first), then click two points on the picture: an oval's or a text's opposite corners, a line's two
-  ends. The first click is marked with a cross. Choose **—** to pick segments with clicks again.
-- **↶ Undo the last change** goes back one change at a time.
-
-After each change the nesting is worked out again and the diagram is read again: its new EGIF is
-shown under the buttons. The corrected analysis is the one the tab goes on with (a test case made
-from the diagram starts from it).
+1. **Diagrams found**: each diagram on its own picture; click one to open it everywhere below.
+2. **Segments of the picked diagram**: its picture with its shapes, lines and texts; click one (or pick
+   it in the list) to point it out and see its values. **⬇ PNG** / **⬇ JPG** download the picture.
+3. **Correct the diagram**: the one editor. Click an element to see and type its values, drag it,
+   drag its handles to resize it, draw new ones (ovals, heavy or thin lines freehand, text boxes with
+   their words), Delete removes it, Ctrl+Z undoes. A word found as two boxes: resize one round the
+   whole word and delete the other; a line found only in part: draw it again and delete the old one.
+   **✔ Apply the corrections to the analysis** writes the elements back into the diagram's segments
+   (an element left as found keeps its segment exactly; line ends are attached again to the words or
+   ovals they touch) and reads the diagram again: its picture, segments and EGIF follow.
+   **↶ Undo the last apply** goes back.
+4. **Save it as a test case**: the case's name, label, expected words and EGIF; the elements are the editor's.
+5. **Reuse it to fine-tune the models**: **➕ Add to the training set** writes the corrected diagram
+   into a folder (default `data/corrected`), **⬇ Prepare the training sample (.zip)** downloads the same
+   files: `images/<page>_<D>.png` (its picture), `annotations/<page>_<D>.json` (its full
+   segmentation, EGIF and where it comes from), `labels/<page>_<D>.txt` (YOLO segmentation labels) and
+   `vlm_train.jsonl` (one chat record per diagram: the analysis prompt and the JSON answer the VLM
+   analyst expects; a diagram saved again replaces its record). Fine-tune the local VLM on them with
+   `drawid finetune-vlm --data data/corrected`.
+6. **Re-process it alone, with your own settings** (below).
+7. **How the VLMs read it**: every VLM's check of the diagram, readings compared.
 
 ## Re-process one diagram alone, with your own settings (Diagrams tab)
 

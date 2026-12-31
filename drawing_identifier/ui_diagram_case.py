@@ -41,12 +41,16 @@ from .ui_diagram_view import DiagramSegments
 from .ui_element_editor import ElementEditor
 
 HELP = (
-    "The form starts with what the app found in this diagram, shown upright (⟲ / ⟳ under the pad turn it if it is not). "
-    "**Correct it to what is really drawn**: the test case expects exactly this. On the pad, "
-    "click an element (on the picture or in the list beside it) to see its values and type new ones, drag it to move it, drag its handles to resize it, choose a pen and draw new ones by hand, Delete removes it, Ctrl+Z undoes: "
-    + LEGEND + ". Lines and shapes only: the texts among the segments (T1, T2…) are the expected words. Each diagram "
-    "keeps your changes while you go from one to another in the gallery; **Add** saves the one shown. Roughly is enough: an app line counts when both its ends are close to yours, an app shape counts as your oval "
-    "when their boxes overlap by half."
+    "The editor starts with what the app found in this diagram, shown upright (⟲ / ⟳ under it turn it if it is not). "
+    "**Correct it to what is really drawn**: click an element (on the picture or in the list beside it) to see its values and "
+    "type new ones, drag it to move it, drag its handles to resize it, choose a pen and draw new ones by hand (lines freehand), "
+    "Delete removes it, Ctrl+Z undoes: " + LEGEND + ". A word found as two boxes: resize one round the whole word, delete "
+    "the other. Each diagram keeps your changes while you go from one to another in the gallery. Then **apply** them to the "
+    "analysis, **save** the diagram as a test case, or **add** it to the training set (the sections below)."
+)
+CASE_HELP = (
+    "The test case expects exactly what the editor above holds, with the words and EGIF typed here. Roughly is enough: an "
+    "app line counts when both its ends are close to yours, an app shape counts as your oval when their boxes overlap by half."
 )
 FIELDS = ("label", "words", "egif")  # the form's fields kept with each diagram's drawing
 N_OUTPUTS = 1 + len(FIELDS) + 1 + len(ElementEditor.OUTPUTS) + 2  # the case list, the fields, what they were filled with, the editor, the drafts, the message
@@ -62,11 +66,18 @@ class DiagramToCase:
         self.editor = ElementEditor(gr, "diagram-case")
 
     # ------------------------------------------------------------ layout and wiring
-    def layout(self, v: Any) -> None:
-        """Add the accordion to the result views ``v`` (inside the Diagrams tab)."""
+    def layout_editor(self, v: Any) -> None:
+        """The editor of the picked diagram (the React pad and its element list), in the result
+        views ``v``: the one place where a diagram is corrected."""
+        self.gr.Markdown(HELP)
+        self.editor.layout("The diagram's elements: click one to see and change its values, drag it, or draw new ones", height=520)
+        v.case_drafts = self.gr.State(None)  # the diagrams moved away from, with their changes
+
+    def layout_fields(self, v: Any) -> None:
+        """The test-case fields and the Add button (the elements are the editor's)."""
         gr = self.gr
-        with gr.Accordion("➕ Add this diagram to a test case", open=False):
-            gr.Markdown(HELP)
+        with gr.Accordion("Save the corrected diagram in a test case", open=False):
+            gr.Markdown(CASE_HELP)
             with gr.Row():
                 v.case_name = gr.Dropdown(
                     self._store().names(), value=None, allow_custom_value=True, scale=3,
@@ -76,8 +87,6 @@ class DiagramToCase:
             v.case_words = gr.Textbox(label="Expected words (what is written in the diagram)", max_lines=3)
             v.case_egif = gr.Textbox(label="Expected EGIF (optional; leave empty not to check it)", max_lines=3)
             v.case_form = gr.Textbox(visible=False)  # what the three fields were filled with (_filled_with)
-            self.editor.layout("Expected lines and ovals: click one to see and change its values, drag it, or draw new ones", height=520)
-            v.case_drafts = gr.State(None)  # the diagrams moved away from, with their changes
             v.case_add = gr.Button("Add to the test case", variant="primary")
             v.case_msg = gr.Markdown("")
 
