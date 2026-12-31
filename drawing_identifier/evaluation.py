@@ -68,6 +68,17 @@ class _ToOriginal:
             x, y = self.W0 - 1 - y, x
         return (round(x / self.s + self.ox, 1), round(y / self.s + self.oy, 1))
 
+    def back(self, p) -> tuple[float, float]:
+        """An original-pixel point in the working image: :meth:`point` undone (crop, scale, then the turn)."""
+        x, y = (p[0] - self.ox) * self.s, (p[1] - self.oy) * self.s
+        if self.rot == 90:
+            x, y = self.H0 - 1 - y, x
+        elif self.rot == 180:
+            x, y = self.W0 - 1 - x, self.H0 - 1 - y
+        elif self.rot == 270:
+            x, y = y, self.W0 - 1 - x
+        return (round(x, 2), round(y, 2))
+
     def box(self, b):
         """A working-image box in original pixels (the box round its four mapped corners)."""
         from .schema import BBox

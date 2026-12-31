@@ -1,51 +1,90 @@
-"""Removing and adding a diagram's segments by hand (ui_segment_edit)."""
+"""Correcting a diagram with the editor, applying it to the analysis, and saving it to train on
+(ui_segment_edit, training_samples)."""
 
-import numpy as np
+import json
+from functools import lru_cache
 
 from drawing_identifier.agents import Orchestrator
 from drawing_identifier.config import load_config
-from drawing_identifier.ui_segment_edit import added, diagram_egif, extended, joined, removed, resized, text_at, to_page, with_cross
-from drawing_identifier.ui_segments import segment_ids
-from tests.test_diagram_case import _page
+from drawing_identifier.testcases.editor import Element
+from drawing_identifier.training_samples import add_to_folder, sample_files, zipped
+from drawing_identifier.ui_diagram_case import DiagramToCase
+from drawing_identifier.ui_diagram_view import Shown
+from drawing_identifier.ui_segment_edit import DiagramCorrections, Components, graph_from_draft
+from drawing_identifier.vision.image_utils import load_image
 
-CFG = load_config(overrides={"default_vlm": "none"})
-
-
-def _graph():
-    return Orchestrator(CFG).analyze(_page(), source="three.png").graph
-
-
-def test_a_removed_segment_is_gone_from_the_diagram_and_the_page():
-    g = _graph()
-    d = g.diagrams[0]
-    ref = d["shape_ids"][0]
-    out = removed(g, 0, ref)
-    assert ref not in segment_ids(out.diagrams[0]) and out.shape(ref) is None
-    assert g.shape(ref) is not None  # the analysis given is not changed
+PAGE = "examples/images/two_diagrams_rotated.png"
 
 
-def test_an_oval_a_line_and_a_text_are_added_where_clicked():
-    g = _graph()
-    x0, y0, x1, y1 = g.diagrams[0]["bbox"]
-    a, b = (x0 + 5, y0 + 5), (x0 + 60, y0 + 40)
-    g1, s = added(g, 0, "oval", a, b)
-    assert s in g1.diagrams[0]["shape_ids"] and g1.shape(s).source == ["you"] and g1.shape(s).polygon
-    g2, c = added(g1, 0, "heavy line", a, b)
-    assert c in g2.diagrams[0]["connection_ids"] and g2.connection(c).heavy and len(g2.connection(c).path) == 2
-    g3, t = added(g2, 0, "text", b, a, "man")
-    assert g3.text(t).text == "man" and g3.text(t).bbox.x == a[0]  # corners in any order
-    assert len(segment_ids(g3.diagrams[0])) == len(segment_ids(g.diagrams[0])) + 3
-    assert isinstance(diagram_egif(g3, g3.diagrams[0]), str)
+@lru_cache(maxsize=1)
+def _shown() -> Shown:
+    res = Orchestrator(load_config(overrides={"default_vlm": "none"})).analyze(load_image(PAGE), source=PAGE)
+    return Shown(res.context.image, res.graph, PAGE, pictures=res.context.diagram_pictures())
 
 
-def test_a_click_on_the_picture_is_a_point_of_the_page():
-    d = {"bbox": [100, 50, 140, 70]}  # a small diagram: its picture is enlarged
-    from drawing_identifier.ui_segments import view_zoom
+def _draft(i: int):
+    return DiagramToCase(None).draft_of(_shown(), i)
 
-    k = view_zoom(d)
-    assert to_page(d, 10 * k, 4 * k) == (110.0, 54.0)
-    img = np.full((40, 60, 3), 255, np.uint8)
-    assert (with_cross(img, 30, 20) != 255).any() and (img == 255).all()
+
+def test_an_unchanged_draft_leaves_the_analysis_as_it_was():
+    shown = _shown()
+    for i in range(len(shown.graph.diagrams)):
+        out = graph_from_draft(shown.graph, i, _draft(i).elements)
+        assert out.model_dump() == shown.graph.model_dump()
+
+
+def test_corrections_on_the_pad_become_the_diagram_s_segments():
+    shown = _shown()
+    draft = _draft(1)
+    els = list(draft.elements)
+    text = next(e for e in els if e.is_text)
+    other_texts = [e for e in els if e.is_text and e is not text]
+    x0, y0 = text.a
+    grown = text.model_copy(update={"b": [text.b[0] + 30, text.b[1] + 5], "text": "wounded"})  # resized, words typed
+    new_line = Element(kind="heavy", a=[x0 - 40, y0], b=[x0 - 5, y0], path=[[x0 - 40, y0], [x0 - 20, y0 + 2], [x0 - 5, y0]])
+    els = [e for e in els if e is not text and e not in other_texts[:1]] + [grown, new_line]  # one text deleted, a line drawn
+    g = graph_from_draft(shown.graph, 1, els)
+    d = g.diagrams[1]
+    ref = text.source.split(" ")[0]
+    t = g.text(ref)
+    assert t.text == "wounded" and "you" in t.source and t.bbox.w > shown.graph.text(ref).bbox.w  # same id, new box and words
+    if other_texts:
+        gone = other_texts[0].source.split(" ")[0]
+        assert g.text(gone) is None and gone not in d["text_ids"]
+    added = [c for c in g.connections if c.id in d["connection_ids"] and "you" in c.source]
+    assert len(added) == 1 and added[0].heavy and len(added[0].path) == 3
+    assert shown.graph.text(ref).text != "wounded"  # the analysis given is not changed
+
+
+def test_apply_and_undo_through_the_handlers():
+    shown = _shown()
+    ui = DiagramCorrections(None, None, Components(), Components())
+    draft = _draft(1)
+    els = [e for e in draft.elements if not e.is_text]  # every text deleted
+    edited = draft.model_copy(update={"elements": els})
+    shown_now, history, note = ui.on_apply(shown, {"diagram": 1}, edited, None, [])
+    assert shown_now.graph.diagrams[1]["text_ids"] == [] and len(history) == 1 and "Applied to" in note
+    back, history, note = ui.on_undo(shown_now, history)
+    assert back.graph.model_dump() == shown.graph.model_dump() and history == []
+
+
+def test_a_corrected_diagram_is_saved_in_the_training_layout(tmp_path):
+    shown = _shown()
+    d = shown.graph.diagrams[1]
+    files = sample_files(shown.graph, d, shown.picture(d), PAGE, "~[]")
+    name = "two_diagrams_rotated_D2"
+    assert set(files) == {f"images/{name}.png", f"annotations/{name}.json", f"labels/{name}.txt", "vlm_train.jsonl"}
+    ann = json.loads(files[f"annotations/{name}.json"])
+    h, w = shown.picture(d).shape[:2]
+    assert (ann["width"], ann["height"]) == (w, h) and ann["egif"] == "~[]" and ann["source"]["diagram"] == "D2"
+    s = ann["graph"]["shapes"][0]["bbox"]
+    assert 0 <= s["x"] < w and 0 <= s["y"] < h  # in the diagram's own picture
+    rec = json.loads(files["vlm_train.jsonl"])
+    assert rec["images"] == [f"images/{name}.png"] and json.loads(rec["messages"][-1]["content"])["shapes"]
+    root, n = add_to_folder(files, tmp_path)
+    root, n = add_to_folder(files, tmp_path)  # saved again: replaced, not doubled
+    assert n == 1 and (tmp_path / "images" / f"{name}.png").exists() and (tmp_path / "labels" / f"{name}.txt").read_text()
+    assert zipped(files)[:2] == b"PK"
 
 
 def test_every_step_says_how_it_uses_opencv():
@@ -60,51 +99,3 @@ def test_every_step_says_how_it_uses_opencv():
     assert points[-1].startswith("OpenCV: pointPolygonTest")
     page = steps_html([{"agent": "eg", "summary": "s", "points": points}])
     assert "<b>OpenCV:</b> pointPolygonTest" in page
-
-
-def test_a_line_found_in_part_is_extended_from_its_nearer_end():
-    import pytest
-
-    from drawing_identifier.schema import BBox, Connection, DiagramGraph, Endpoint, TextItem
-
-    g = DiagramGraph(texts=[TextItem(id="T1", text="man", bbox=BBox.from_xyxy(0, 40, 30, 60))],
-                     connections=[Connection(id="C1", path=[(60.0, 50.0), (100.0, 50.0)],
-                                             endpoints=[Endpoint(point=(60.0, 50.0)), Endpoint(point=(100.0, 50.0))], heavy=True)])
-    out = extended(g, "C1", (32.0, 50.0))  # the missing part, toward "man"
-    c = out.connection("C1")
-    assert c.path[0] == (32.0, 50.0) and c.path[-1] == (100.0, 50.0) and c.heavy
-    assert c.endpoints[0].point == (32.0, 50.0) and c.endpoints[0].text_id == "T1"  # attached to the word now
-    assert "you" in c.source and g.connection("C1").path[0] == (60.0, 50.0)  # the analysis given is not changed
-    longer = extended(out, "C1", (130.0, 52.0))  # the other end is nearer: it goes on there
-    assert longer.connection("C1").path[-1] == (130.0, 52.0) and len(longer.connection("C1").path) == 4
-    with pytest.raises(ValueError):
-        extended(g, "T1", (0, 0))
-
-
-def test_a_word_found_as_two_boxes_is_joined_and_a_box_resized():
-    import pytest
-
-    from drawing_identifier.schema import BBox, Connection, DiagramGraph, Endpoint, Shape, TextItem
-
-    g = DiagramGraph(
-        texts=[TextItem(id="T1", text="disgra", bbox=BBox.from_xyxy(10, 10, 60, 30)),
-               TextItem(id="T2", text="ced", bbox=BBox.from_xyxy(62, 8, 90, 32))],
-        shapes=[Shape(id="S1", bbox=BBox.from_xyxy(0, 0, 100, 40), polygon=[(0, 0), (100, 0), (100, 40), (0, 40)], text_inside=["T2"])],
-        connections=[Connection(id="C1", path=[(120, 20), (91, 20)], endpoints=[Endpoint(point=(120, 20)), Endpoint(point=(91, 20), text_id="T2")])],
-        diagrams=[{"id": "D1", "bbox": [0, 0, 130, 40], "shape_ids": ["S1"], "connection_ids": ["C1"], "text_ids": ["T1", "T2"]}],
-    )
-    d = g.diagrams[0]
-    assert text_at(g, d, (70, 20)) == "T2" and text_at(g, d, (70, 20), but="T2") is None
-    out = joined(g, "T1", "T2")
-    t = out.text("T1")
-    assert out.text("T2") is None and t.text == "disgra ced" and t.bbox.xyxy == (10, 8, 90, 32)
-    assert out.diagrams[0]["text_ids"] == ["T1"] and out.connection("C1").endpoints[1].text_id == "T1"  # the line keeps its word
-    assert out.shape("S1").text_inside == ["T1"]
-    with pytest.raises(ValueError):
-        joined(g, "T1", "S1")
-    big = resized(out, "T1", (95, 40), (5, 5))  # corners in any order
-    assert big.text("T1").bbox.xyxy == (5, 5, 95, 40) and "you" in big.text("T1").source
-    shape = resized(g, "S1", (0, 0), (50, 20)).shape("S1")
-    assert shape.bbox.xyxy == (0, 0, 50, 20) and max(x for x, _ in shape.polygon) == 50  # the outline is stretched too
-    with pytest.raises(ValueError):
-        resized(g, "C1", (0, 0), (5, 5))
