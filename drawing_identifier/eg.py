@@ -200,6 +200,22 @@ def interpret_with(g: DiagramGraph, cfg: Any) -> ExistentialGraph:
     return interpret(g, cfg.line_mode, cfg.join_scale, cfg.sheet_text, cfg.max_spot_words)
 
 
+def diagram_egif(g: DiagramGraph, d: dict, cfg: Any = None) -> str:
+    """Diagram ``d`` of the page graph read on its own (its shapes, texts and lines only) as EGIF.
+
+    Empty when the interpreter cannot read it: callers show or store the diagram anyway (its boxes,
+    words and lines still count), so a failure here is defined away instead of raised.
+    ``cfg``: an ``EGConfig``; the default settings when None."""
+    if cfg is None:
+        from .config import EGConfig
+
+        cfg = EGConfig()
+    try:
+        return interpret_with(g.diagram_part(d), cfg).egif or ""
+    except Exception:
+        return ""
+
+
 class _Reader:
     """One interpretation, step by step: areas -> ligatures -> spots -> lines -> checks."""
 

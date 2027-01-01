@@ -33,8 +33,8 @@ def test_nothing_picked_or_nothing_usable_keeps_the_vlm_for_all_agents():
 
 
 def test_the_analyse_tab_passes_the_picked_vlms():
-    from drawing_identifier.ui import _AnalyseChoices, _AnalyseControls
+    from drawing_identifier.ui_analysis import SETTINGS, AnalyseChoices
 
-    values = {k: None for k in _AnalyseControls.SETTINGS} | {"vlm": "auto", "custom": "", "reach": 0.5, "diagram_vlms": ["mock-b", "mock-a"]}
-    choices = _AnalyseChoices(**values, workflow=None)
+    values = {k: None for k in SETTINGS} | {"vlm": "auto", "custom": "", "reach": 0.5, "diagram_vlms": ["mock-b", "mock-a"]}
+    choices = AnalyseChoices(**values, workflow=None)
     assert choices.overrides(None)["diagram_vlms"] == ["mock-b", "mock-a"]

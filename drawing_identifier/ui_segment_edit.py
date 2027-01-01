@@ -25,6 +25,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from .eg import diagram_egif
 from .schema import BBox, Connection, ConnectionType, DiagramGraph, Endpoint, Shape, ShapeType, TextItem
 from .ui_components import Components
 
@@ -34,6 +35,9 @@ SAME = 1.5  # file px: an element this close to what the app found is unchanged
 
 
 # ----------------------------------------------------------------------------- the graph
+IDS = ("shape_ids", "connection_ids", "text_ids")
+
+
 def graph_from_draft(g: DiagramGraph, d_index: int, elements) -> DiagramGraph:
     """A copy of the graph with diagram ``d_index``'s segments as the editor's ``elements`` (in the
     image file's pixels, as the pad shows them) say.
@@ -43,54 +47,101 @@ def graph_from_draft(g: DiagramGraph, d_index: int, elements) -> DiagramGraph:
     are updated. An element without a source is a new segment with the next free id. A segment the
     pad showed whose element is gone is removed; the segments the pad does not show (scribbles, lines
     without two ends) are kept. Ends of new or changed lines are attached again, the nesting worked out."""
-    from .evaluation import _ToOriginal
-    from .testcases.found import _found_line, _found_shape
     from .vision.topology import compute_containment
 
     out = g.model_copy(deep=True)
     d = out.diagrams[d_index]
-    to_file = _ToOriginal(out.image)
-    back = to_file.back
-    shown_ids = _ids_on_pad(out, d)
-    shapes, lines, texts, moved = [], [], [], []
-    for e in elements:
-        ref = (e.source or "").split(" ")[0]
-        if e.is_oval:
-            old = out.shape(ref) if ref.startswith("S") else None
-            same = old is not None and _near(_found_shape(old, to_file).bbox, [*e.a, *e.b])
-            shapes.append(old if same else _shape_of(out, e, old, back))
-        elif e.is_text:
-            old = out.text(ref) if ref.startswith("T") else None
-            same = old is not None and _near([round(v, 1) for v in to_file.box(old.bbox).xyxy], [*e.a, *e.b]) and (old.text or "") == e.text
-            texts.append(old if same else _text_of(out, e, old, back))
-        else:
-            old = out.connection(ref) if ref.startswith("C") else None
-            found = _found_line(old, to_file) if old is not None else None
-            same = (found is not None and not e.path and _near([*found.a, *found.b], [*e.a, *e.b])
-                    and (e.kind == "line" or found.heavy == (e.kind == "heavy")))
-            c = old if same else _line_of(out, e, old, back)
-            lines.append(c)
-            if not same:
-                moved.append(c.id)
-    kept = {k: [i for i in d.get(k, []) if i not in shown_ids] for k in ("shape_ids", "connection_ids", "text_ids")}
-    drop = shown_ids - {x.id for x in (*shapes, *lines, *texts)}
-    new = {x.id: x for x in (*shapes, *lines, *texts)}
-    out.shapes = [new.pop(s.id, s) for s in out.shapes if s.id not in drop] + [x for x in shapes if x.id in new]
-    out.connections = [new.pop(c.id, c) for c in out.connections if c.id not in drop] + [x for x in lines if x.id in new]
-    out.texts = [new.pop(t.id, t) for t in out.texts if t.id not in drop] + [x for x in texts if x.id in new]
-    d["shape_ids"] = kept["shape_ids"] + [s.id for s in shapes]
-    d["connection_ids"] = kept["connection_ids"] + [c.id for c in lines]
-    d["text_ids"] = kept["text_ids"] + [t.id for t in texts]
-    for other in out.diagrams:  # a removed segment is gone from every diagram
-        if other is not d:
-            for k in ("shape_ids", "connection_ids", "text_ids"):
-                other[k] = [i for i in other.get(k, []) if i not in drop]
+    corrected = _Corrections(out)
+    segments = [corrected.segment(e) for e in elements]
+    _replace_segments(out, d, segments)
     out.drop_dangling_references()
     compute_containment(out)
-    for ref in moved:
-        c = out.connection(ref)
-        attach_ends(out, c, range(len(c.endpoints)) if c is not None else ())
+    _attach_line_ends(out, [c for c in corrected.moved_lines if out.connection(c.id) is not None])
     return out
+
+
+class _Corrections:
+    """What each element of the pad becomes in the graph: the app's segment as it was when the
+    element is unchanged, the segment updated when it was changed, a new segment otherwise.
+    Elements are in the file's pixels, segments on the working page (:class:`PageTransform`)."""
+
+    def __init__(self, g: DiagramGraph):
+        """The graph the segments are taken from and new ids given in."""
+        from .evaluation import PageTransform
+
+        self.g = g
+        self.page = PageTransform.of_image(g.image)
+        self.moved_lines: list[Connection] = []  # new or changed lines: their ends are attached again
+
+    def segment(self, e) -> Shape | TextItem | Connection:
+        """The segment the element stands for."""
+        ref = (e.source or "").split(" ")[0]
+        if e.is_oval:
+            return self._shape(e, self.g.shape(ref) if ref.startswith("S") else None)
+        if e.is_text:
+            return self._text(e, self.g.text(ref) if ref.startswith("T") else None)
+        return self._line(e, self.g.connection(ref) if ref.startswith("C") else None)
+
+    def _shape(self, e, old: Shape | None) -> Shape:
+        """The oval: the app's shape when its box did not move, else moved (see :func:`_shape_of`)."""
+        from .testcases.found import found_shape
+
+        if old is not None and _near(found_shape(old, self.page).bbox, [*e.a, *e.b]):
+            return old
+        return _shape_of(self.g, e, old, self.page.to_page)
+
+    def _text(self, e, old: TextItem | None) -> TextItem:
+        """The text: the app's text when neither its box nor its words changed, else updated."""
+        from .testcases.found import found_text
+
+        if old is not None and _near(found_text(old, self.page).bbox, [*e.a, *e.b]) and (old.text or "") == e.text:
+            return old
+        return _text_of(self.g, e, old, self.page.to_page)
+
+    def _line(self, e, old: Connection | None) -> Connection:
+        """The line: the app's line when it was not redrawn and its ends and weight are the same,
+        else the line as drawn (remembered, so its ends are attached again)."""
+        from .testcases.found import found_line
+
+        found = found_line(old, self.page) if old is not None else None
+        if (found is not None and not e.path and _near([*found.a, *found.b], [*e.a, *e.b])
+                and (e.kind == "line" or found.heavy == (e.kind == "heavy"))):
+            return old
+        c = _line_of(self.g, e, old, self.page.to_page)
+        self.moved_lines.append(c)
+        return c
+
+
+def _replace_segments(g: DiagramGraph, d: dict, segments: list) -> None:
+    """Make ``segments`` the diagram's segments, in place: the ones the pad showed are replaced
+    (those not among ``segments`` are removed from the graph and from every diagram), the ones it
+    did not show stay, and new ones are added after the page's own."""
+    shown = _ids_on_pad(g, d)
+    kept = {k: [i for i in d.get(k, []) if i not in shown] for k in IDS}
+    drop = shown - {x.id for x in segments}
+    new = {x.id: x for x in segments}
+    by_kind = {k: [x for x in segments if _kind(x) == k] for k in IDS}
+    g.shapes = _merged(g.shapes, drop, new, by_kind["shape_ids"])
+    g.connections = _merged(g.connections, drop, new, by_kind["connection_ids"])
+    g.texts = _merged(g.texts, drop, new, by_kind["text_ids"])
+    for k in IDS:
+        d[k] = kept[k] + [x.id for x in by_kind[k]]
+    for other in g.diagrams:  # a removed segment is gone from every diagram
+        if other is not d:
+            for k in IDS:
+                other[k] = [i for i in other.get(k, []) if i not in drop]
+
+
+def _merged(items: list, drop: set[str], new: dict, added: list) -> list:
+    """The page's items with the dropped ones left out and the changed ones replaced, in their
+    places; then the new ones (``new`` is emptied of the ids already placed)."""
+    placed = [new.pop(x.id, x) for x in items if x.id not in drop]
+    return placed + [x for x in added if x.id in new]
+
+
+def _kind(segment) -> str:
+    """Which list of a diagram names the segment."""
+    return "shape_ids" if isinstance(segment, Shape) else "text_ids" if isinstance(segment, TextItem) else "connection_ids"
 
 
 def _ids_on_pad(g: DiagramGraph, d: dict) -> set[str]:
@@ -106,9 +157,9 @@ def _near(a, b) -> bool:
     return len(a) == len(b) and all(abs(float(x) - float(y)) <= SAME for x, y in zip(a, b))
 
 
-def _box(e, back) -> BBox:
+def _box(e, to_page) -> BBox:
     """An element's box (file pixels) on the working page."""
-    pts = [back(p) for p in ((e.a[0], e.a[1]), (e.b[0], e.b[1]), (e.a[0], e.b[1]), (e.b[0], e.a[1]))]
+    pts = [to_page(p) for p in ((e.a[0], e.a[1]), (e.b[0], e.b[1]), (e.a[0], e.b[1]), (e.b[0], e.a[1]))]
     return BBox.from_points(pts)
 
 
@@ -119,12 +170,12 @@ def _by_you(item) -> Any:
     return item
 
 
-def _shape_of(g: DiagramGraph, e, old: Shape | None, back) -> Shape:
+def _shape_of(g: DiagramGraph, e, old: Shape | None, to_page) -> Shape:
     """The oval element as a shape: the app's shape moved to the new box (its outline stretched), or
     a new ellipse."""
     from .prompts import bbox_polygon
 
-    box = _box(e, back)
+    box = _box(e, to_page)
     if old is None:
         return _by_you(Shape(id=g.next_id("S"), type=ShapeType.ELLIPSE, bbox=box, polygon=bbox_polygon(box, ShapeType.ELLIPSE)))
     s = old.model_copy(deep=True)
@@ -137,18 +188,18 @@ def _shape_of(g: DiagramGraph, e, old: Shape | None, back) -> Shape:
     return _by_you(s)
 
 
-def _text_of(g: DiagramGraph, e, old: TextItem | None, back) -> TextItem:
+def _text_of(g: DiagramGraph, e, old: TextItem | None, to_page) -> TextItem:
     """The text element as a text: the app's text with the new box and words, or a new text."""
-    box, words = _box(e, back), (e.text or "").strip() or None
+    box, words = _box(e, to_page), (e.text or "").strip() or None
     if old is None:
         return _by_you(TextItem(id=g.next_id("T"), text=words, bbox=box))
     return _by_you(old.model_copy(update={"bbox": box, "text": words}, deep=True))
 
 
-def _line_of(g: DiagramGraph, e, old: Connection | None, back) -> Connection:
+def _line_of(g: DiagramGraph, e, old: Connection | None, to_page) -> Connection:
     """The line element as a connection along its path (or straight from ``a`` to ``b``), heavy or
     thin as drawn; the app's line keeps its id and kind."""
-    pts = [back(p) for p in (e.path or [e.a, e.b])]
+    pts = [to_page(p) for p in (e.path or [e.a, e.b])]
     heavy = (e.kind == "heavy") if e.kind in ("heavy", "thin") else bool(old and old.heavy)
     ends = [Endpoint(point=pts[0]), Endpoint(point=pts[-1])]
     if old is None:
@@ -159,34 +210,19 @@ def _line_of(g: DiagramGraph, e, old: Connection | None, back) -> Connection:
     return _by_you(c)
 
 
-def attach_ends(g: DiagramGraph, c: Connection | None, which) -> None:
-    """Attach the line's ends ``which`` (indices into its endpoints) to what they touch: a word, an
-    oval's outline or inside, as the analysis does (with the page's pen width and letter height)."""
+def _attach_line_ends(g: DiagramGraph, lines: list[Connection]) -> None:
+    """Attach both ends of each line to what they touch: a word, an oval's outline or inside, as
+    the analysis does (with the page's pen width and letter height)."""
     from statistics import median
 
-    from .vision.topology import _Attachments
+    from .vision.topology import attach_endpoints
 
-    if c is None:
+    if not lines:
         return
     sw = float(g.image.stroke_width or 2.0) if g.image is not None else 2.0
     heights = [t.bbox.h for t in g.texts if t.bbox.h > 0]
-    targets = _Attachments(g, sw, float(median(heights)) if heights else 6 * sw, 3.0)
-    for i in which:
-        if i < len(c.endpoints):
-            targets.attach(c.endpoints[i])
-
-
-def diagram_egif(g: DiagramGraph, d: dict) -> str:
-    """The diagram read on its own as an existential graph (EGIF); empty when it cannot be read."""
-    from .config import EGConfig
-    from .db.interpret import subgraph
-    from .eg import interpret_with
-
-    part = subgraph(g, d.get("shape_ids", []), d.get("text_ids", []), d.get("connection_ids", []))
-    try:
-        return interpret_with(part, EGConfig()).egif or ""
-    except Exception:  # a diagram the interpreter cannot read: no EGIF, the correction still stands
-        return ""
+    letter = float(median(heights)) if heights else 6 * sw
+    attach_endpoints(g, [ep for c in lines for ep in g.connection(c.id).endpoints], sw, letter)
 
 
 # ----------------------------------------------------------------------------- the Gradio side

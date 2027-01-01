@@ -31,6 +31,7 @@ drawing pad does the same with its version.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .config import load_config
@@ -106,17 +107,17 @@ class DiagramToCase:
         # a second thumbnail clicked before the first one is shown: the last click counts
         v.diagrams_gal.select(self._gallery_handler(view), inputs, opened, **ed.in_turn(v.diagram_img, ed.info, trigger_mode="always_last"))
         v.shown.change(self._reading_handler(view), inputs, opened, **ed.in_turn(show_progress="hidden"))
-        v.case_add.click(self.on_add, [v.case_name, *form], self.outputs(v), **ed.in_turn())
+        v.case_add.click(lambda name, *values: self.on_add(name, CaseForm.of(*values)), [v.case_name, *form], self.outputs(v), **ed.in_turn())
 
     def _gallery_handler(self, view: DiagramSegments):
         """A thumbnail was clicked: open its diagram in the view and in the form (Gradio passes the
         thumbnail's index to an argument annotated ``SelectData``)."""
 
-        def handler(shown, picked, drafts, draft, value, label, words, egif, filled, evt):
+        def handler(shown, picked, *values_and_evt):
             """Open the thumbnail's diagram; the gallery marks it on its own."""
+            *values, evt = values_and_evt
             _, *views = view.open(shown, int(evt.index), picked)
-            form = self.on_pick(shown, drafts, draft, value, label, words, egif, filled, int(evt.index))
-            return (self.gr.update(), *views, *form)
+            return (self.gr.update(), *views, *self.on_pick(shown, CaseForm.of(*values), int(evt.index)))
 
         handler.__annotations__["evt"] = self.gr.SelectData
         return handler
@@ -124,46 +125,47 @@ class DiagramToCase:
     def _reading_handler(self, view: DiagramSegments):
         """The page was read: open a diagram in the view and in the form."""
 
-        def handler(shown, picked, *form):
+        def handler(shown, picked, *values):
             """Open the diagram :meth:`on_reading` chooses."""
-            index, outputs = self.on_reading(shown, *form)
+            index, outputs = self.on_reading(shown, CaseForm.of(*values))
             return (*view.open(shown, index, picked), *outputs)
 
         return handler
 
     # ------------------------------------------------------------ handlers
-    def on_reading(self, shown, drafts, draft, value, label, words, egif, filled) -> tuple[int, tuple]:
+    def on_reading(self, shown, form: "CaseForm") -> tuple[int, tuple]:
         """The page was read. Returns the diagram to open and the form's outputs for it.
 
         The first reading of an analysis drops the drafts of the analysis before and opens the first
         diagram. At a later one the diagram that is open stays open (found again by its place on the
         page), and every diagram keeps what the person changed.
         """
-        drafts, run = as_drafts(drafts), getattr(shown, "run", "")
-        if drafts.run != run:
-            drafts, draft = Drafts(run=run), None
-        kept = self._kept(drafts, draft, value, label, words, egif, filled)
+        run = getattr(shown, "run", "")
+        if form.drafts.run != run:  # another analysis: its drafts start again
+            form = replace(form, drafts=Drafts(run=run), draft=None)
+        kept = form.kept()
         now = self.drafts_of(shown, kept.rotation)
         kept, lost = kept.read_again(now)
         if lost:
             self.gr.Warning(f"The app no longer finds {', '.join(lost)}: what you changed there was dropped.")
+        draft = form.draft
         there = at_place(draft.bbox, now) if draft is not None else None
         new = there or (now[0] if now else None)
         if new is None:
             return 0, self._form(None, kept, "")
         new = kept.get(new.key) or new
-        on_screen = draft.with_fields(_fields(label, words, egif)) if draft is not None and filled == _filled_with(draft) else None
+        on_screen = draft.with_fields(form.fields()) if form.is_current() else None
         return int(new.key), self._form(new, kept, self._opened(new, kept, shown.running), on_screen)
 
-    def on_pick(self, shown, drafts, draft, value, label, words, egif, filled, index: int) -> tuple:
+    def on_pick(self, shown, form: "CaseForm", index: int) -> tuple:
         """A diagram was picked in the gallery. The one being edited is kept with its changes (what
         was done on the pad and the form's fields included); the picked one opens as it was left,
         or as the app read it, shown with the last turn chosen."""
-        drafts = self._kept(as_drafts(drafts), draft, value, label, words, egif, filled)
+        drafts = form.kept()
         new = drafts.get(str(index)) or self.draft_of(shown, index, drafts.rotation)
         return self._form(new, drafts, self._opened(new, drafts, getattr(shown, "running", False)))
 
-    def on_add(self, case_name, drafts, draft, value, label, words, egif, filled) -> tuple:
+    def on_add(self, case_name, form: "CaseForm") -> tuple:
         """Add the diagram being edited to the case (creating the case from its page when the name
         is new), with the elements of the editor (what was just drawn on the pad included) and the
         turn it is shown with.
@@ -171,18 +173,18 @@ class DiagramToCase:
         Returns the form's outputs, the case chosen in the list. Refuses, with a warning, a case
         made from another page (its image size differs).
         """
-        if draft is None:
+        if form.draft is None:
             return self._refused("Run an analysis and pick a diagram first.")
-        if filled != _filled_with(draft):  # never save what the person has not seen
+        if not form.is_current():  # never save what the person has not seen
             return self._refused("The form was being filled again at that moment: check it, then press Add once more.")
-        draft = draft.absorb(value)
+        draft = form.draft.absorb(form.pad)
         try:
             name = safe_name(case_name or "")
             store, created = self._case_for(name, draft.image)
         except (ValueError, FileNotFoundError) as e:
             return self._refused(str(e))
-        draft, case = _saved(store, name, draft, _fields(label, words, egif))
-        drafts = as_drafts(drafts).put(draft).turned(draft.rotation)
+        draft, case = _saved(store, name, draft, form.fields())
+        drafts = form.drafts.put(draft).turned(draft.rotation)
         how = "Created the test case" if created else "Added to"
         msg = (
             f"{how} **{name}**: diagram **{draft.fields['label']}** with {describe(*draft.expected())} "
@@ -212,17 +214,6 @@ class DiagramToCase:
         """Diagram ``index`` of the analysis as the app read it (:meth:`drafts_of`), if there is one."""
         drafts = self.drafts_of(shown, rotation)
         return drafts[index] if 0 <= index < len(drafts) else None
-
-    def _kept(self, drafts: Drafts, draft: Draft | None, value, label, words, egif, filled) -> Drafts:
-        """The drafts with the one being edited kept: what was done on the pad taken into it, the
-        form's fields with it (unless they come from an earlier form), and its turn used for the
-        next diagrams."""
-        if draft is None:
-            return drafts
-        draft = draft.absorb(value)
-        if filled == _filled_with(draft):
-            draft = draft.with_fields(_fields(label, words, egif))
-        return drafts.put(draft).turned(draft.rotation)
 
     def _opened(self, draft: Draft | None, drafts: Drafts, running: bool) -> str:
         """The message on the diagram just opened: whose reading it shows, whether the app is still
@@ -282,6 +273,45 @@ def _draft(key: str, page: str, f: FoundDiagram, turn: int) -> Draft:
     elements += [text_element(ExpectedText(bbox=t.bbox, text=t.text), source=t.id) for t in f.texts]  # every text too: one element per segment
     egif = "" if "?T" in f.egif else f.egif  # a word the app could not read: the EGIF is not worth starting from
     return Draft.start(key, page, f.bbox, elements, rotation=turn, title=f.id, fields=_fields(f.id, f.text, egif))
+
+
+@dataclass(frozen=True)
+class CaseForm:
+    """What the form holds when one of its handlers runs, in the order Gradio sends it: the drafts
+    of every diagram, the diagram being edited, the pad's value (what was drawn since), the three
+    fields, and what the fields were filled with (:func:`_filled_with`)."""
+
+    drafts: Drafts
+    draft: Draft | None
+    pad: Any
+    label: str | None
+    words: str | None
+    egif: str | None
+    filled: str | None
+
+    @classmethod
+    def of(cls, drafts, draft, pad, label, words, egif, filled) -> "CaseForm":
+        """From the values Gradio passes (the drafts' state is empty before the first change)."""
+        return cls(as_drafts(drafts), draft, pad, label, words, egif, filled)
+
+    def fields(self) -> dict[str, str]:
+        """The three fields as a draft keeps them."""
+        return _fields(self.label, self.words, self.egif)
+
+    def is_current(self) -> bool:
+        """Whether the fields were filled for the diagram being edited, as it is now (not for
+        another diagram, nor before the page was read again)."""
+        return self.draft is not None and self.filled == _filled_with(self.draft)
+
+    def kept(self) -> Drafts:
+        """The drafts with the one being edited kept: what was done on the pad taken into it, the
+        fields with it (unless they come from an earlier form), and its turn used for the next diagrams."""
+        if self.draft is None:
+            return self.drafts
+        draft = self.draft.absorb(self.pad)
+        if self.is_current():
+            draft = draft.with_fields(self.fields())
+        return self.drafts.put(draft).turned(draft.rotation)
 
 
 def _filled_with(draft: Draft | None) -> str:

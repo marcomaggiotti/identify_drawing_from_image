@@ -22,5 +22,5 @@ def test_the_files_are_named_after_the_page_and_the_diagram():
     from types import SimpleNamespace
 
     shown = SimpleNamespace(page_path="/scans/logic III.jpg", graph=SimpleNamespace(diagrams=[{"id": "D1"}, {"id": "D2"}]))
-    assert diagram_name(shown, {"diagram": 1}) == "logic III_D2"
+    assert diagram_name(shown, {"diagram": 1}) == "logic_III_D2"  # the file name it is saved under
     assert diagram_name(None, None, "_x") == "page_diagram_x"

@@ -378,11 +378,18 @@ class HuggingFaceBackend(VLMBackend):
         if self._model is not None:
             return
         shared = _SHARED.get(self._weights_key())
-        if shared is not None:
-            self._processor, self._model = shared
-            if self not in _RESIDENT:
-                _RESIDENT.append(self)
-            return
+        loaded_now = shared is None
+        if loaded_now:
+            shared = _SHARED[self._weights_key()] = self._load_weights()
+        self._processor, self._model = shared
+        if self not in _RESIDENT:
+            _RESIDENT.append(self)
+        if loaded_now:
+            log.warning("%s", self.placement())
+
+    def _load_weights(self):
+        """Read the processor and the model from disk (or the Hub cache) onto the GPU or CPU, with
+        the profile's LoRA adapter; first unloads the other local models unless ``keep_loaded``."""
         try:
             import torch
             import transformers
@@ -393,25 +400,19 @@ class HuggingFaceBackend(VLMBackend):
         dtype_name = ex.get("dtype", "auto")
         dtype = dtype_name if dtype_name == "auto" else getattr(torch, dtype_name)
         trc = bool(ex.get("trust_remote_code", False))
-        model_cls = getattr(transformers, "AutoModelForImageTextToText", None) or getattr(
-            transformers, "AutoModelForVision2Seq"
-        )
+        model_cls = getattr(transformers, "AutoModelForImageTextToText", None) or getattr(transformers, "AutoModelForVision2Seq")
         log.info("loading %s (this can take a while)", self.profile.model)
         self._prepare_runtime()
-        self._processor = AutoProcessor.from_pretrained(self.profile.model, trust_remote_code=trc)
+        processor = AutoProcessor.from_pretrained(self.profile.model, trust_remote_code=trc)
         if not ex.get("keep_loaded"):
             _unload_other_local_models(self)
-        self._model = model_cls.from_pretrained(
-            self.profile.model, torch_dtype=dtype, device_map=ex.get("device_map", "auto"), trust_remote_code=trc
-        )
+        model = model_cls.from_pretrained(self.profile.model, torch_dtype=dtype, device_map=ex.get("device_map", "auto"), trust_remote_code=trc)
         if ex.get("adapter_path"):
             from peft import PeftModel
 
-            self._model = PeftModel.from_pretrained(self._model, ex["adapter_path"])
-        self._model.eval()
-        _SHARED[self._weights_key()] = (self._processor, self._model)
-        _RESIDENT.append(self)
-        log.warning("%s", self.placement())
+            model = PeftModel.from_pretrained(model, ex["adapter_path"])
+        model.eval()
+        return processor, model
 
     def placement(self) -> str:
         """Where the loaded model runs: the GPU's name and memory, and any part moved to the CPU or disk."""
@@ -522,7 +523,7 @@ class _StopOrTimeLimit:
         from .. import progress
 
         self.t0, self.seconds, self.reason = time.time(), float(seconds or 0), ""
-        self._event = progress._stop.get()  # this analysis's Stop button (None outside one)
+        self._event = progress.stop_event()  # this analysis's Stop button (None outside one)
 
     def generate_kwargs(self) -> dict:
         """``stopping_criteria`` for ``model.generate`` (nothing when transformers cannot build it)."""

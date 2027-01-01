@@ -277,6 +277,33 @@ class DiagramGraph(BaseModel):
                 if ep.text_id and ep.text_id not in text_ids:
                     ep.text_id = None
 
+    # --------------------------------------------------------------- parts
+    def part(self, shape_ids: Iterable[str], text_ids: Iterable[str], connection_ids: Iterable[str]) -> "DiagramGraph":
+        """A copy holding only these shapes, texts and connections, and the relations between them.
+
+        A shape whose parent is left out becomes top-level, and a text inside a left-out shape is no
+        longer inside one; the page-level results (diagrams, text blocks, VLM readings, EG, trace)
+        are dropped. The part can be read on its own (e.g. as an existential graph)."""
+        sids, tids, cids = set(shape_ids), set(text_ids), set(connection_ids)
+        out = self.model_copy(deep=True)
+        out.shapes = [s for s in out.shapes if s.id in sids]
+        for s in out.shapes:
+            if s.parent_id not in sids:
+                s.parent_id = None
+        out.texts = [t for t in out.texts if t.id in tids]
+        for t in out.texts:
+            if t.inside_shape_id not in sids:
+                t.inside_shape_id = None
+        out.connections = [c for c in out.connections if c.id in cids]
+        keep = sids | tids | cids
+        out.relations = [r for r in out.relations if r.subject in keep and r.object in keep]
+        out.diagrams, out.text_blocks, out.vlm_readings, out.eg, out.trace = [], [], [], None, []
+        return out
+
+    def diagram_part(self, d: dict[str, Any]) -> "DiagramGraph":
+        """The part that is one diagram (``d``: an entry of :attr:`diagrams`, which lists its ids)."""
+        return self.part(d.get("shape_ids", []), d.get("text_ids", []), d.get("connection_ids", []))
+
     # --------------------------------------------------------------- moving and joining
     def shift(self, dx: float, dy: float) -> None:
         """Move every element by ``(dx, dy)`` pixels, in place.

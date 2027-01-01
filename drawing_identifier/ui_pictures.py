@@ -109,4 +109,6 @@ def _url(path: Path) -> str:
 
 def _safe(run: str) -> str:
     """``run`` usable as a folder name."""
-    return "".join(ch for ch in run if ch.isalnum() or ch in "-_")[:64] or "run"
+    from .file_names import safe_file_name
+
+    return safe_file_name(run, "run")[:64]

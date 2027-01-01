@@ -52,6 +52,12 @@ def stopping(event: threading.Event | None) -> Iterator[None]:
         _stop.reset(token)
 
 
+def stop_event() -> threading.Event | None:
+    """The stop event of the running analysis (set by its Stop button), or None outside one; for
+    work that must look at it itself, e.g. a local model checking it after every token."""
+    return _stop.get()
+
+
 def check_stop() -> None:
     """Raise :class:`Stopped` when a stop was requested for the running analysis; do nothing otherwise."""
     ev = _stop.get()

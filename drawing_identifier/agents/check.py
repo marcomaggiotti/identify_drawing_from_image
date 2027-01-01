@@ -33,7 +33,7 @@ import numpy as np
 from .. import progress
 from ..db.consensus import diagram_consensus, interpretation_key
 from ..db.documents import Interpretation
-from ..db.interpret import analysis_interpretations, diagram_subgraph, interpret_graph
+from ..db.interpret import analysis_interpretations, interpret_graph
 from ..export.render import render_overlay
 from ..prompts import SYSTEM_PROMPT, diagram_check_prompt
 from ..schema import DiagramGraph
@@ -98,7 +98,7 @@ class DiagramCheckAgent(Agent):
         """
         questions = []
         for d in diagrams:
-            sub = diagram_subgraph(ctx.graph, d)
+            sub = ctx.graph.diagram_part(d)
             pipeline = interpret_graph(sub, "pipeline", self.config.eg, store_graph=False)
             questions.append((d, check_picture(ctx.diagram_picture(d), ctx.graph, d), diagram_check_prompt(describe_reading(sub, pipeline))))
         out = [{"diagram": d["id"], "bbox": list(d["bbox"]), "answers": []} for d, _, _ in questions]
@@ -323,7 +323,7 @@ def compare_diagram(g: DiagramGraph, d: dict, answers: list[dict], config: Any) 
     interps += [check_interpretation(a) for a in answers]
     consensus = diagram_consensus(interps, config.consensus)
     pipeline = interps[0]
-    words = [t.text for t in diagram_subgraph(g, d).texts if t.text]
+    words = [t.text for t in g.diagram_part(d).texts if t.text]
     verdicts = Counter(a.get("verdict") or "no verdict" for a in answers if not a.get("error"))
     return {
         "checked_by": [a["model"] for a in answers],

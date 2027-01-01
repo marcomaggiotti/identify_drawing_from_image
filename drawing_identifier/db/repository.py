@@ -43,7 +43,7 @@ from .documents import (
     new_id,
     now,
 )
-from .interpret import analysis_interpretations, graph_in_box, interpret_graph, subgraph, vlm_topology
+from .interpret import analysis_interpretations, graph_in_box, interpret_graph, vlm_topology
 from .store import DocumentStore, open_store
 
 log = logging.getLogger(__name__)
@@ -81,30 +81,13 @@ def norm_box(box: Iterable[float], width: int, height: int) -> list[float]:
 
 
 def page_to_original(box: list[float], page: PageRef) -> list[float]:
-    """Map a box from page (working image) pixels back onto the original scan.
+    """Map a box ``[x0, y0, x1, y1]`` from page (working image) pixels back onto the original scan,
+    to 0.1 px (see :class:`~drawing_identifier.evaluation.PageTransform`, which does the arithmetic
+    for the whole app)."""
+    from ..evaluation import PageTransform
+    from ..schema import BBox
 
-    The page was made as: crop the original, scale it, rotate it clockwise. This undoes the three
-    steps in reverse order for all four corners (same convention as ``evaluation.map_to_original``).
-    """
-    rot = int(page.rotation or 0) % 360
-    w, h = page.width, page.height
-    W0, H0 = (h, w) if rot in (90, 270) else (w, h)  # size before the rotation
-    s = page.scale or 1.0
-    ox, oy = (page.crop[0], page.crop[1]) if page.crop else (0.0, 0.0)
-
-    def f(x: float, y: float) -> tuple[float, float]:
-        """Undo the rotation, then the scale, then the crop, for one point."""
-        if rot == 90:
-            x, y = y, H0 - 1 - x
-        elif rot == 180:
-            x, y = W0 - 1 - x, H0 - 1 - y
-        elif rot == 270:
-            x, y = W0 - 1 - y, x
-        return x / s + ox, y / s + oy
-
-    pts = [f(box[0], box[1]), f(box[2], box[3]), f(box[0], box[3]), f(box[2], box[1])]
-    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-    return [round(min(xs), 1), round(min(ys), 1), round(max(xs), 1), round(max(ys), 1)]
+    return [round(v, 1) for v in PageTransform.of_page(page).box_to_file(BBox.from_xyxy(*box)).xyxy]
 
 
 # --------------------------------------------------------------------------- the database
@@ -544,7 +527,7 @@ class DrawingDB:
         self.store.delete(zone_id, file_id)
 
 
-__all__ = ["DrawingDB", "NoEngineAvailable", "Consensus", "page_to_original", "subgraph", "graph_in_box", "iou"]
+__all__ = ["DrawingDB", "NoEngineAvailable", "Consensus", "page_to_original", "graph_in_box", "iou"]
 
 
 def _analysis_summary(g: DiagramGraph) -> dict[str, Any]:

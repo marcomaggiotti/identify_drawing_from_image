@@ -23,13 +23,13 @@ from __future__ import annotations
 
 import io
 import json
-import re
 import zipfile
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from .file_names import diagram_file_name
 from .schema import DiagramGraph
 
 DEFAULT_FOLDER = "data/corrected"
@@ -38,16 +38,13 @@ TRAIN_FILE = "vlm_train.jsonl"
 
 def sample_name(page_path: str | None, diagram_id: str) -> str:
     """``<page>_<diagram>``: the file name of a diagram's sample (letters, digits, ``._-`` only)."""
-    page = Path(page_path).stem if page_path else "page"
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", f"{page}_{diagram_id}").strip("._") or "diagram"
+    return diagram_file_name(page_path, diagram_id)
 
 
 def local_graph(g: DiagramGraph, d: dict, size: tuple[int, int]) -> DiagramGraph:
     """The diagram's segments alone, moved into its own picture's coordinates (``size`` = width,
     height of the picture), its picture named as in the sample."""
-    from .db.interpret import subgraph
-
-    part = subgraph(g, d.get("shape_ids", []), d.get("text_ids", []), d.get("connection_ids", []))
+    part = g.diagram_part(d)
     x0, y0 = (max(0, int(v)) for v in d["bbox"][:2])
     part.shift(-x0, -y0)
     part.diagrams = []
@@ -59,7 +56,7 @@ def sample_files(g: DiagramGraph, d: dict, picture_bgr: np.ndarray, page_path: s
     """The files of one diagram's sample, by their path inside the folder (the JSONL record under
     :data:`TRAIN_FILE`, one line)."""
     from .prompts import SYSTEM_PROMPT, analysis_prompt, graph_to_vlm_target
-    from .synthetic.dataset import _yolo_lines, detector_objects, vlm_view
+    from .synthetic.dataset import detector_objects, vlm_view, yolo_lines
 
     name = sample_name(page_path, d.get("id", "D"))
     h, w = picture_bgr.shape[:2]
@@ -83,7 +80,7 @@ def sample_files(g: DiagramGraph, d: dict, picture_bgr: np.ndarray, page_path: s
             {"role": "assistant", "content": json.dumps(graph_to_vlm_target(vlm_view(part)), ensure_ascii=False, separators=(",", ":"))},
         ],
     }
-    labels = "\n".join(_yolo_lines(detector_objects(part), w, h))
+    labels = "\n".join(yolo_lines(detector_objects(part), w, h))
     return {
         image: png.tobytes(),
         f"annotations/{name}.json": json.dumps(annotation, ensure_ascii=False, indent=1).encode("utf-8"),

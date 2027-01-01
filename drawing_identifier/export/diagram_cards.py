@@ -98,9 +98,9 @@ def _loose_words(g: DiagramGraph) -> list[str]:
 
 def _pipeline_section(g: DiagramGraph, d: dict, config: Any) -> dict:
     """What the agents found in the diagram, and its reading as an existential graph."""
-    from ..db.interpret import diagram_subgraph, interpret_graph
+    from ..db.interpret import interpret_graph
 
-    sub = diagram_subgraph(g, d)
+    sub = g.diagram_part(d)
     points = graph_points(sub)
     it = interpret_graph(sub, "pipeline", config.eg, store_graph=False) if config is not None else None
     if it is not None and it.egif:

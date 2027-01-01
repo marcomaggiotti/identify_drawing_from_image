@@ -191,7 +191,7 @@ def build_diagram_rerun(gr, config) -> Components:
 
 def connect_diagram_rerun(gr, panel: Components, shown, picked, config_path: str | None, config) -> None:
     """Wire the panel: the title follows the picked diagram; Re-process, Stop and the settings reset."""
-    from .ui import _stop_handler
+    from .ui_live import stop_handler
 
     picked.change(lambda s, p: diagram_title(s, p), [shown, picked], panel.title, queue=False, show_progress="hidden")
     outputs = [panel.image, panel.result, panel.runs_table, panel.steps, panel.runs]
@@ -199,7 +199,7 @@ def connect_diagram_rerun(gr, panel: Components, shown, picked, config_path: str
         _rerun_handler(gr, panel.settings, config_path, config), [shown, picked, panel.runs, panel.more, *panel.controls], outputs,
         show_progress_on=[panel.image],
     )
-    panel.stop.click(_stop_handler(gr), None, None, queue=False)
+    panel.stop.click(stop_handler(gr), None, None, queue=False)
     from .ui_downloads import connect_downloads, diagram_name
 
     connect_downloads(gr, panel.image, panel.files, lambda s, p, runs: diagram_name(s, p, f"_alone_run{len(runs or []) - 1}"),
@@ -233,9 +233,7 @@ def _rerun_handler(gr, settings: list[Setting], config_path: str | None, page_co
     def rerun(request, shown, picked, runs, more, *values, progress=gr.Progress()):
         """A generator: the steps notebook while it runs, then the result and the table of runs."""
         from .config import load_config
-        from .ui import _registered
-        from .ui_live import LiveRun
-        from .ui_progress import ProgressTracker
+        from .ui_live import run_in_tab
 
         runs = list(runs or [])
         d = picked_diagram(shown, picked)
@@ -255,11 +253,12 @@ def _rerun_handler(gr, settings: list[Setting], config_path: str | None, page_co
             runs = [page_row(d, shown.graph)]
         picture = alone_page(shown, d)
         started = time.time()
-        live = LiveRun(ProgressTracker(progress, f"{d['id']} alone")).start(lambda: _analyse(cfg, picture, d["id"]))
-        with _registered(request, live):
-            yield gr.skip(), f"⏳ Analysing **{d['id']}** alone…", gr.skip(), _steps(live), runs
-            for _ in live.changes():
-                yield gr.skip(), gr.skip(), gr.skip(), _steps(live), runs
+
+        def show(live, first: bool) -> tuple:
+            """While it runs: the notebook, and first a line saying what is analysed."""
+            return gr.skip(), f"⏳ Analysing **{d['id']}** alone…" if first else gr.skip(), gr.skip(), _steps(live), runs
+
+        live = yield from run_in_tab(request, progress, f"{d['id']} alone", lambda: _analyse(cfg, picture, d["id"]), show)
         seconds = round(time.time() - started, 1)
         if live.result is None:
             why = "stopped" if live.stop_event.is_set() else f"failed: {live.error}"

@@ -35,17 +35,16 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
+from .ui_analysis import OUTPUTS, AnalyseChoices, InvalidWorkflow, analysis_config, analysis_markdown, save_to_database
+from .ui_analysis import steps_view, upload_bgr, views_of, views_with
+from .ui_live import run_in_tab
+
 # the steps, in the default workflow's order (each once), then the verifier
 STEPS = tuple(dict.fromkeys(
     ["preprocess", "triage", "separate", "shapes", "connections", "text_layout", "topology", "diagrams",
      "vlm_analyst", "text_reader", "eg", "diagram_check", "text_blocks", "verifier"]
 ))
 PER_ROW = 3
-
-HELP = (
-    "**Diagram rectangles found by triage** (pixels of the working page, top-left corner, then size). Edit a "
-    "value, add a row for a diagram triage missed or delete a wrong one, then re-run triage with them."
-)
 
 HELP = (
     "Run the analysis **one step at a time, in the order you choose**: each click runs that step on the "
@@ -127,36 +126,22 @@ def _step_handler(gr, config_path: str | None, name: str):
 
     def run(request, session, *values, progress=gr.Progress()):
         """Run the step; a generator so the notebook shows the running step and Stop can end it."""
-        from .ui import _AnalyseChoices, _InvalidWorkflow, _registered
-        from .ui_live import LiveRun
-        from .ui_progress import ProgressTracker
-
-        choices = _AnalyseChoices.from_values(values)
-        if choices.image is None:
-            gr.Warning("Upload an image first.")
+        opened = _open_session(gr, config_path, session, values)
+        if opened is None:
             yield _unchanged(gr, session)
             return
-        try:
-            session, fresh = _session_for(config_path, session, choices)
-        except _InvalidWorkflow as e:
-            gr.Warning(f"The workflow in the Workflow tab is invalid: {e}")
-            yield _unchanged(gr, session)
-            return
+        session, fresh = opened
         refusal = session.toolkit.refusal(name)
         if refusal:
             gr.Warning(f"{refusal}.")  # e.g. "shapes needs preprocessed first: run preprocess."
             yield _unchanged(gr, session)
             return
-        live = LiveRun(ProgressTracker(progress, f"Step {name}")).start(lambda: session.toolkit.call(name))
-        with _registered(request, live):
-            yield _running(gr, session, live, fresh)
-            for _ in live.changes():
-                yield _running(gr, session, live, fresh)
+        live = yield from _run_on_session(gr, request, progress, session, fresh, f"Step {name}",
+                                          lambda: session.toolkit.call(name))
         session.order.append(name)
-        session.finished = False
         if live.error is not None:
             gr.Warning(f"{name} failed: {live.error}")
-        note = "⏹ Stopped: the step was abandoned, its result may be partial." if (live.stopped or not live.done) else ""
+        note = "⏹ Stopped: the step was abandoned, its result may be partial." if _cut_short(live) else ""
         yield _after(gr, session, note)
 
     run.__annotations__["request"] = gr.Request
@@ -168,15 +153,13 @@ def _finish_handler(gr, config_path: str | None):
 
     def finish(session, *values):
         """Final nesting, tidy ids, the readings built on them; save to the database when asked."""
-        from .ui import _AnalyseChoices, _save_to_database
-
         if session is None or session.context.prep is None:
             gr.Warning("Run at least the preprocess step first.")
             return _unchanged(gr, session)
         result = session.orchestrator.finish(session.context)
         session.finished = True
-        choices = _AnalyseChoices.from_values(values)
-        note = _save_to_database(session.orchestrator.config, result, choices.image) if choices.save_db else ""
+        choices = AnalyseChoices.from_values(values)
+        note = save_to_database(session.orchestrator.config, result, choices.image) if choices.save_db else ""
         return _after(gr, session, note + "✔ Finished: the result is tidied as at the end of a full analysis.")
 
     return finish
@@ -188,38 +171,51 @@ def _rerun_handler(gr, config_path: str | None):
 
     def rerun(request, session, pad, then_next, *values, progress=gr.Progress()):
         """A generator, as a step button's handler: the notebook while it runs, every view after."""
-        from .ui import _AnalyseChoices, _InvalidWorkflow, _registered
-        from .ui_live import LiveRun
-        from .ui_progress import ProgressTracker
-
-        choices = _AnalyseChoices.from_values(values)
-        if choices.image is None:
-            gr.Warning("Upload an image first.")
-            yield _unchanged(gr, session)
-            return
         from .ui_regions import rects_of_pad
 
-        rects = rects_of_pad(pad)  # the pad and the table hold the same rectangles
-        try:
-            session, fresh = _session_for(config_path, session, choices)
-        except _InvalidWorkflow as e:
-            gr.Warning(f"The workflow in the Workflow tab is invalid: {e}")
+        opened = _open_session(gr, config_path, session, values)
+        if opened is None:
             yield _unchanged(gr, session)
             return
+        session, fresh = opened
+        rects = rects_of_pad(pad)  # the pad and the table hold the same rectangles
         plan = rerun_plan(session, bool(then_next))
         before = len(session.order)
-        live = LiveRun(ProgressTracker(progress, "Re-run from triage")).start(lambda: _run_plan(session, plan, rects))
-        with _registered(request, live):
-            yield _running(gr, session, live, fresh)
-            for _ in live.changes():
-                yield _running(gr, session, live, fresh)
-        session.finished = False
+        live = yield from _run_on_session(gr, request, progress, session, fresh, "Re-run from triage",
+                                          lambda: _run_plan(session, plan, rects))
         if live.error is not None:
             gr.Warning(f"The re-run failed: {live.error}")
-        yield _after(gr, session, _rerun_note(len(rects), session.order[before:], live.stopped or not live.done))
+        yield _after(gr, session, _rerun_note(len(rects), session.order[before:], _cut_short(live)))
 
     rerun.__annotations__["request"] = gr.Request
     return rerun
+
+
+def _open_session(gr, config_path: str | None, session, values) -> tuple[StepSession, bool] | None:
+    """The session a step button runs on (see :func:`_session_for`) and whether it is new; None,
+    after a toast saying why, when there is no image or the workflow cannot run."""
+    choices = AnalyseChoices.from_values(values)
+    if choices.image is None:
+        gr.Warning("Upload an image first.")
+        return None
+    try:
+        return _session_for(config_path, session, choices)
+    except InvalidWorkflow as e:
+        gr.Warning(f"The workflow in the Workflow tab is invalid: {e}")
+        return None
+
+
+def _run_on_session(gr, request, progress, session: StepSession, fresh: bool, title: str, work):
+    """Run ``work`` on the session in the background (Stop can end it), yielding the notebook while
+    it runs; returns the run. The session is no longer finished afterwards: a step changed it."""
+    live = yield from run_in_tab(request, progress, title, work, lambda live, first: _running(gr, session, live, fresh))
+    session.finished = False
+    return live
+
+
+def _cut_short(live) -> bool:
+    """Whether the run was stopped before it ended."""
+    return live.stopped or not live.done
 
 
 def _rerun_note(n_rects: int, ran: list[str], stopped: bool) -> str:
@@ -260,14 +256,13 @@ def _session_for(config_path: str | None, session: StepSession | None, choices) 
 
     from .agents import Orchestrator
     from .agents.lc_tools import AgentToolkit
-    from .ui import _analysis_config, _upload_bgr
 
-    cfg = _analysis_config(config_path, choices)
+    cfg = analysis_config(config_path, choices)
     key = json.dumps(choices.overrides(None) | {"workflow": choices.workflow}, sort_keys=True, default=str)
     if session is not None and session.image == choices.image and session.settings_key == key:
         return session, False
     orchestrator = Orchestrator(cfg)
-    ctx = orchestrator.new_context(_upload_bgr(choices.image), source=Path(str(choices.image)).name)
+    ctx = orchestrator.new_context(upload_bgr(choices.image), source=Path(str(choices.image)).name)
     return StepSession(orchestrator, ctx, AgentToolkit(orchestrator, ctx), choices.image, key), True
 
 
@@ -311,44 +306,32 @@ def _result(session: StepSession):
 
 
 # ---------------------------------------------------------------------------- what the handlers show
+TITLE = "The page after every step (step by step)"
+
+
 def _unchanged(gr, session) -> tuple:
     """Outputs that change nothing but the session (kept as it was)."""
-    from .ui import _ResultViews
-
-    return (session, *[gr.skip()] * len(STEPS), gr.skip(), *[gr.skip()] * len(_ResultViews.OUTPUTS), gr.skip())
+    return (session, *[gr.skip()] * len(STEPS), gr.skip(), *[gr.skip()] * len(OUTPUTS), gr.skip())
 
 
 def _running(gr, session: StepSession, live, fresh: bool) -> tuple:
     """While a step runs: the notebook with the steps done so far and the running one; the Steps
     tab is brought to the front when a new session starts."""
-    from .export.steps import steps_html
-    from .ui import _ResultViews
-    from .ui_pictures import pictures_of
-
-    out = [gr.skip()] * len(_ResultViews.OUTPUTS)
     _, running, detail = live.snapshot()
-    out[_ResultViews.OUTPUTS.index("steps")] = steps_html(
-        list(session.context.snapshots or []), "The page after every step (step by step)", running=running or True, detail=detail,
-        pictures=pictures_of(session.id),
-    )
-    return (session, *_buttons(gr, session), _status(session), *out, gr.Tabs(selected="steps") if fresh else gr.skip())
+    steps = steps_view(session.context.snapshots, TITLE, session.id, running=running or True, detail=detail)
+    return (session, *_buttons(gr, session), _status(session), *views_with(gr, steps=steps),
+            gr.Tabs(selected="steps") if fresh else gr.skip())
 
 
 def _after(gr, session: StepSession, note: str = "") -> tuple:
     """After a step: every view as the analysis is now (only the notebook when the views cannot be
     made yet, e.g. right after preprocessing)."""
-    from .export.steps import steps_html
-    from .ui import _ResultViews, _analysis_markdown, _views_of
-    from .ui_pictures import pictures_of
-
-    title, pictures = "The page after every step (step by step)", pictures_of(session.id)
+    steps = steps_view(session.context.snapshots, TITLE, session.id, note=note or None)
     try:
         res = _result(session)
-        views = list(_views_of(
-            gr, res, _analysis_markdown(res), bool(session.orchestrator.config.diagrams.enabled), session.image, session.id,
-        ))
-        views[_ResultViews.OUTPUTS.index("steps")] = steps_html(session.context.snapshots or [], title, note=note or None, pictures=pictures)
+        views = list(views_of(gr, res, analysis_markdown(res), bool(session.orchestrator.config.diagrams.enabled),
+                              session.image, session.id))
+        views[OUTPUTS.index("steps")] = steps
     except Exception:  # an early state some view cannot show yet: the notebook is enough
-        views = [gr.skip()] * len(_ResultViews.OUTPUTS)
-        views[_ResultViews.OUTPUTS.index("steps")] = steps_html(session.context.snapshots or [], title, note=note or None, pictures=pictures)
+        views = views_with(gr, steps=steps)
     return (session, *_buttons(gr, session), _status(session, note), *views, gr.skip())

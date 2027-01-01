@@ -9,12 +9,12 @@ written when the picture changes, named after the page and the diagram.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from .file_names import diagram_file_name, safe_file_name
 from .ui_pictures import ROOT
 
 FORMATS = {"png": [cv2.IMWRITE_PNG_COMPRESSION, 3], "jpg": [cv2.IMWRITE_JPEG_QUALITY, 95]}
@@ -62,7 +62,7 @@ def connect_downloads(gr, image, buttons: tuple, name_of, extra_inputs: list | N
 
 def safe(name: str) -> str:
     """A file name of letters, digits, dot, dash and underscore only (never empty)."""
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", name or "").strip("._") or "picture"
+    return safe_file_name(name, "picture")
 
 
 def diagram_name(shown, picked, suffix: str = "") -> str:
@@ -70,5 +70,4 @@ def diagram_name(shown, picked, suffix: str = "") -> str:
     from .ui_diagram_rerun import picked_diagram
 
     d = picked_diagram(shown, picked)
-    page = Path(shown.page_path).stem if shown is not None and shown.page_path else "page"
-    return f"{page}_{d['id'] if d else 'diagram'}{suffix}"
+    return diagram_file_name(shown.page_path if shown is not None else None, d["id"] if d else None, suffix)

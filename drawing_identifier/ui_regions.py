@@ -36,13 +36,13 @@ EMPTY_ROW = ["", None, None, None, None]
 
 def build_region_editor(gr) -> Components:
     """Lay out the pad (left) and the table with the re-run button (right); returns the components."""
-    from .ui_element_pad import _bundle_url
+    from .ui_element_pad import bundle_url
 
     with gr.Accordion("Triage: the diagram rectangles, to correct by hand", open=True):
         with gr.Row(equal_height=False):
             with gr.Column(scale=3, min_width=360):
                 pad = gr.HTML(
-                    "", html_template=TEMPLATE, js_on_load=MOUNT, head=f'<script src="{_bundle_url()}"></script>',
+                    "", html_template=TEMPLATE, js_on_load=MOUNT, head=f'<script src="{bundle_url()}"></script>',
                     elem_id="region-pad", elem_classes=["region-pad"], padding=False, container=False,
                 )
             with gr.Column(scale=2, min_width=280):

@@ -98,7 +98,7 @@ def vlm_view(g: DiagramGraph) -> DiagramGraph:
     return v
 
 
-def _yolo_lines(objs: list[dict], w: int, h: int) -> list[str]:
+def yolo_lines(objs: list[dict], w: int, h: int) -> list[str]:
     """YOLO segmentation label lines: class id, then the polygon in 0..1 image coordinates."""
     lines = []
     for o in objs:
@@ -164,7 +164,7 @@ class _Sample:
     def write_yolo_labels(self, objs: list[dict]) -> None:
         """The YOLO segmentation label file of the page."""
         path = self.out / "labels" / self.split / f"{self.name}.txt"
-        path.write_text("\n".join(_yolo_lines(objs, self.w, self.h)) + "\n", encoding="utf-8")
+        path.write_text("\n".join(yolo_lines(objs, self.w, self.h)) + "\n", encoding="utf-8")
 
     def write_ocr_crops(self) -> list[str]:
         """One upright PNG crop per transcribed text; returns the TSV rows (path, text, crossed out)."""

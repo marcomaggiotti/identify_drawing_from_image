@@ -28,14 +28,14 @@ def _click(gr, name, session, values):
 
 def test_steps_run_one_by_one_in_the_order_clicked(tmp_path, simple_drawing):
     gradio = pytest.importorskip("gradio")
-    from drawing_identifier.ui import _ResultViews
+    from drawing_identifier.ui_analysis import OUTPUTS
     from drawing_identifier.ui_stepwise import STEPS, _finish_handler
 
     gr = _Gr(gradio)
     path = tmp_path / "page.png"
     cv2.imwrite(str(path), simple_drawing)
     values = _handler_values(path)
-    steps_at = 1 + len(STEPS) + 1 + _ResultViews.OUTPUTS.index("steps")
+    steps_at = 1 + len(STEPS) + 1 + OUTPUTS.index("steps")
 
     out = _click(gr, "shapes", None, values)  # out of order: refused, nothing run
     assert "shapes needs preprocessed" in gr.warned[-1] and "preprocess" in gr.warned[-1]
@@ -52,7 +52,7 @@ def test_steps_run_one_by_one_in_the_order_clicked(tmp_path, simple_drawing):
     assert buttons["connections"]["value"].startswith("▶")  # ready now
     assert "`preprocess` → `shapes`" in out[1 + len(STEPS)]
     assert getattr(out[1 + len(STEPS) + 1], "shape", None) is not None  # the detections picture
-    assert out[1 + len(STEPS) + 1 + _ResultViews.OUTPUTS.index("shown")].run == session.id  # every step belongs to one analysis
+    assert out[1 + len(STEPS) + 1 + OUTPUTS.index("shown")].run == session.id  # every step belongs to one analysis
 
     _click(gr, "preprocess", session, values)  # done once: skipped, the shapes stay
     assert session.context.graph.shapes and session.context.snapshots[-1]["skipped"]
