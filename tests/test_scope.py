@@ -165,11 +165,11 @@ def test_ui_and_cli_switches():
     import argparse
 
     from drawing_identifier.cli.common import add_common, config_overrides
-    from drawing_identifier.ui import _AnalyseChoices, _AnalyseControls
+    from drawing_identifier.ui_analysis import SETTINGS, AnalyseChoices
 
-    values = {k: None for k in _AnalyseControls.SETTINGS} | {"vlm": "none", "custom": "", "ocr": "vlm", "reach": 0.01}
+    values = {k: None for k in SETTINGS} | {"vlm": "none", "custom": "", "ocr": "vlm", "reach": 0.01}
     for ticked, scope in ((False, "diagrams"), (True, "page")):
-        choices = _AnalyseChoices(**{**values, "read_page": ticked}, workflow=None)
+        choices = AnalyseChoices(**{**values, "read_page": ticked}, workflow=None)
         assert choices.overrides(None)["text"] == {"ocr": "vlm", "scope": scope}
     p = argparse.ArgumentParser()
     add_common(p)

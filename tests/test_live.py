@@ -81,20 +81,20 @@ def _handler_values(path):
         image=str(path), vlm="none", custom="", diagram_vlms=[], mode="pipeline", detector="cv", weights="", ocr="none", read_page=False,
         verify=False, cut_far=False, reach=0.01, crop_diagrams=True, save_db=False,
     )
-    from drawing_identifier.ui import _AnalyseControls
+    from drawing_identifier.ui_analysis import SETTINGS
 
-    return [settings[k] for k in _AnalyseControls.SETTINGS] + [None] + [DEFAULT] * len(AGENT_SLOTS)
+    return [settings[k] for k in SETTINGS] + [None] + [DEFAULT] * len(AGENT_SLOTS)
 
 
 def test_the_analyse_handler_yields_the_notebook_step_by_step(tmp_path, simple_drawing):
     gr = pytest.importorskip("gradio")
-    from drawing_identifier.ui import _ResultViews, _analysis_handler
+    from drawing_identifier.ui_analysis import OUTPUTS, analysis_handler
 
     path = tmp_path / "page.png"
     cv2.imwrite(str(path), simple_drawing)
-    outs = list(_analysis_handler(gr, None)(None, *_handler_values(path), progress=lambda *a, **k: None))
-    steps = _ResultViews.OUTPUTS.index("steps")
-    assert len(outs) >= 2 and all(len(o) == len(_ResultViews.OUTPUTS) + 1 for o in outs)
+    outs = list(analysis_handler(gr, None)(None, *_handler_values(path), progress=lambda *a, **k: None))
+    steps = OUTPUTS.index("steps")
+    assert len(outs) >= 2 and all(len(o) == len(OUTPUTS) + 1 for o in outs)
     first, last = outs[0], outs[-1]
     assert "In&nbsp;[*]:" in first[steps] and first[0] is not None  # running cell; the overlay is left alone (skip)
     assert "In&nbsp;[*]:" not in last[steps] and "In&nbsp;[3]:" in last[steps]
@@ -103,15 +103,15 @@ def test_the_analyse_handler_yields_the_notebook_step_by_step(tmp_path, simple_d
 
 def test_stop_in_the_ui_keeps_the_steps_done(tmp_path, simple_drawing):
     gr = pytest.importorskip("gradio")
-    from drawing_identifier.ui import _ResultViews, _analysis_handler
+    from drawing_identifier.ui_analysis import OUTPUTS, analysis_handler
 
     path = tmp_path / "page.png"
     cv2.imwrite(str(path), simple_drawing)
-    run = _analysis_handler(gr, None)(SimpleNamespace(session_hash="tab-2"), *_handler_values(path), progress=lambda *a, **k: None)
+    run = analysis_handler(gr, None)(SimpleNamespace(session_hash="tab-2"), *_handler_values(path), progress=lambda *a, **k: None)
     next(run)
     assert request_stop("tab-2")
     out = next(run)
-    steps = out[_ResultViews.OUTPUTS.index("steps")]
+    steps = out[OUTPUTS.index("steps")]
     assert "Stopped by you" in steps and "[*]" not in steps
     with pytest.raises(StopIteration):
         next(run)
@@ -121,11 +121,11 @@ def test_the_diagrams_tab_fills_in_as_soon_as_the_diagrams_are_found(tmp_path):
     """While the analysis runs, the Diagrams tab gets the gallery once the diagrams step is done,
     before the end, and only again when the diagrams change."""
     gr = pytest.importorskip("gradio")
-    from drawing_identifier.ui import _ResultViews, _analysis_handler
+    from drawing_identifier.ui_analysis import OUTPUTS, analysis_handler
     from drawing_identifier.ui_diagram_view import DiagramSegments
 
-    outs = list(_analysis_handler(gr, None)(None, *_handler_values("examples/images/two_diagrams_rotated.png"), progress=lambda *a, **k: None))
-    gal, steps = _ResultViews.OUTPUTS.index("diagrams_gal"), _ResultViews.OUTPUTS.index("steps")
+    outs = list(analysis_handler(gr, None)(None, *_handler_values("examples/images/two_diagrams_rotated.png"), progress=lambda *a, **k: None))
+    gal, steps = OUTPUTS.index("diagrams_gal"), OUTPUTS.index("steps")
     live = outs[:-1]
     filled = [i for i, o in enumerate(live) if isinstance(o[gal], list)]
     assert filled, "the gallery was only filled at the end"
@@ -133,7 +133,7 @@ def test_the_diagrams_tab_fills_in_as_soon_as_the_diagrams_are_found(tmp_path):
     assert len(first[gal]) >= 1 and "diagrams</b>" in first[steps]  # right after the diagrams step's cell
     assert "In&nbsp;[*]:" in first[steps]  # the analysis is still running
     assert len(filled) < len(live)  # unchanged diagrams are not sent again at every step
-    shown = [o[_ResultViews.OUTPUTS.index("shown")] for o in [*(live[i] for i in filled), outs[-1]]]
+    shown = [o[OUTPUTS.index("shown")] for o in [*(live[i] for i in filled), outs[-1]]]
     assert all(s.running for s in shown[:-1]) and not shown[-1].running
     assert len({s.run for s in shown}) == 1  # one analysis: the diagram the person has open stays open
     view = DiagramSegments(gr)

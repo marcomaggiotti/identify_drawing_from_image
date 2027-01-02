@@ -13,41 +13,13 @@ This module is shared by the analysis (the ``diagram_check`` step) and the datab
 from __future__ import annotations
 
 import logging
-from typing import Any, Iterable
+from typing import Any
 
 from ..schema import BBox, DiagramGraph
 from .consensus import interpretation_key, structure_signature, summarize_graph
 from .documents import Interpretation
 
 log = logging.getLogger(__name__)
-
-
-def subgraph(g: DiagramGraph, shape_ids: Iterable[str], text_ids: Iterable[str], connection_ids: Iterable[str]) -> DiagramGraph:
-    """The part of a page graph that belongs to one diagram (its shapes, texts, connections, relations).
-
-    Shapes whose parent is outside the diagram become top-level; relations are kept only between
-    kept items. The result can be interpreted on its own (``eg.interpret``).
-    """
-    sids, tids, cids = set(shape_ids), set(text_ids), set(connection_ids)
-    out = g.model_copy(deep=True)
-    out.shapes = [s for s in out.shapes if s.id in sids]
-    for s in out.shapes:
-        if s.parent_id not in sids:
-            s.parent_id = None
-    out.texts = [t for t in out.texts if t.id in tids]
-    for t in out.texts:
-        if t.inside_shape_id not in sids:
-            t.inside_shape_id = None
-    out.connections = [c for c in out.connections if c.id in cids]
-    keep = sids | tids | cids
-    out.relations = [r for r in out.relations if r.subject in keep and r.object in keep]
-    out.diagrams, out.text_blocks, out.vlm_readings, out.eg, out.trace = [], [], [], None, []
-    return out
-
-
-def diagram_subgraph(g: DiagramGraph, d: dict[str, Any]) -> DiagramGraph:
-    """The pipeline's own graph of one diagram (``d`` is an entry of ``g.diagrams``)."""
-    return subgraph(g, d.get("shape_ids", []), d.get("text_ids", []), d.get("connection_ids", []))
 
 
 def graph_in_box(g: DiagramGraph, box: list[float], pad: float = 0.05) -> DiagramGraph:
@@ -67,7 +39,7 @@ def graph_in_box(g: DiagramGraph, box: list[float], pad: float = 0.05) -> Diagra
     sids = [s.id for s in g.shapes if inside(s.bbox)]
     tids = [t.id for t in g.texts if inside(t.bbox)]
     cids = [c.id for c in g.connections if c.path and zone.contains_point(c.path[len(c.path) // 2])]
-    return subgraph(g, sids, tids, cids)
+    return g.part(sids, tids, cids)
 
 
 def vlm_topology(g: DiagramGraph, sw: float) -> None:
@@ -128,7 +100,7 @@ def analysis_interpretations(g: DiagramGraph, d: dict[str, Any], eg_config: Any,
     ``vlm-check:<model>``: each VLM's check of the pipeline's reading (the ``diagram_check`` step),
     when it wrote its own EGIF of the diagram.
     """
-    out = [interpret_graph(diagram_subgraph(g, d), "pipeline", eg_config, "analysis", store_graph)]
+    out = [interpret_graph(g.diagram_part(d), "pipeline", eg_config, "analysis", store_graph)]
     box = [float(v) for v in d["bbox"]]
     for r in g.vlm_readings:
         tool = f"vlm:{r.get('model')}"

@@ -37,7 +37,7 @@ def serve_element_pad(gr) -> None:
 def element_pad(gr, elem_id: str | None = None):
     """The pad's component: empty until a diagram is opened in it (:func:`pad_value`)."""
     return gr.HTML(
-        "", html_template=TEMPLATE, js_on_load=MOUNT, head=f'<script src="{_bundle_url()}"></script>',
+        "", html_template=TEMPLATE, js_on_load=MOUNT, head=f'<script src="{bundle_url()}"></script>',
         elem_id=elem_id, elem_classes=["element-pad"], padding=False, container=False,
     )
 
@@ -54,7 +54,7 @@ def pad_value(draft: Draft | None) -> str:
     return json.dumps(state)
 
 
-def _bundle_url() -> str:
+def bundle_url() -> str:
     """The script's URL, with its content's hash, so a browser never runs an older copy after an update."""
     stamp = hashlib.sha256(BUNDLE.read_bytes()).hexdigest()[:12] if BUNDLE.exists() else "missing"
     return "gradio_api/file=" + quote(BUNDLE.resolve().as_posix(), safe="/:") + f"?v={stamp}"

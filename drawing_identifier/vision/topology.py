@@ -260,6 +260,14 @@ class _Attachments:
         return False
 
 
+def attach_endpoints(g: DiagramGraph, endpoints, sw: float, text_h: float, attach_scale: float = 3.0) -> None:
+    """Decide what each of these line ends touches (a word, a shape's outline or inside), as
+    :func:`attach_connections` does for every line; e.g. for the ends of a line corrected by hand."""
+    targets = _Attachments(g, sw, text_h, attach_scale)
+    for ep in endpoints:
+        targets.attach(ep)
+
+
 def attach_connections(g: DiagramGraph, sw: float, text_h: float, attach_scale: float = 3.0) -> None:
     """Decide what each connector end touches (text label, shape outline, shape interior), and
     which outlines each connector crosses. Ends stated by a VLM (``locked_ends``) are kept."""

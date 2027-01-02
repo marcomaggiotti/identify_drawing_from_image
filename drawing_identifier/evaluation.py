@@ -12,6 +12,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from .schema import DiagramGraph, ShapeType
+from .transcription.metrics import cer  # the app's one edit distance (also used by the test cases)
 from .vision.geometry import rasterize_polygon
 
 IGNORED_SHAPES = {ShapeType.REGION, ShapeType.SCRIBBLE, ShapeType.UNKNOWN}
@@ -30,35 +31,52 @@ TYPE_FAMILY = {
 def map_to_original(g: DiagramGraph) -> DiagramGraph:
     """Map a prediction from working-image pixels back to the original file's pixels."""
     info = g.image
-    to_original = _ToOriginal(info)
+    to_file = PageTransform.of_image(info)
     out = g.model_copy(deep=True)
     for sh in out.shapes:
-        sh.polygon = [to_original.point(p) for p in sh.polygon]
-        sh.bbox = to_original.box(sh.bbox)
+        sh.polygon = [to_file.to_file(p) for p in sh.polygon]
+        sh.bbox = to_file.box_to_file(sh.bbox)
     for t in out.texts:
-        t.bbox = to_original.box(t.bbox)
+        t.bbox = to_file.box_to_file(t.bbox)
     for c in out.connections:
-        c.path = [to_original.point(p) for p in c.path]
+        c.path = [to_file.to_file(p) for p in c.path]
         for ep in c.endpoints:
-            ep.point = to_original.point(ep.point)
+            ep.point = to_file.to_file(ep.point)
     out.image.width, out.image.height = info.original_width or info.width, info.original_height or info.height
     out.image.rotation, out.image.scale, out.image.crop = 0, 1.0, None
     return out
 
 
-class _ToOriginal:
-    """Undoes the preprocessing of one image: the quarter turn, then the scaling, then the crop."""
+class PageTransform:
+    """The way between the working page the analysis ran on and the image file's own pixels.
 
-    def __init__(self, info):
-        """Read the turn, scale and crop the working image was made with."""
-        self.rot = int(info.rotation or 0) % 360
-        w, h = info.width, info.height
-        self.W0, self.H0 = (h, w) if self.rot in (90, 270) else (w, h)  # size before rotation
-        self.s = info.scale or 1.0
-        self.ox, self.oy = (info.crop.x, info.crop.y) if info.crop else (0.0, 0.0)
+    Preprocessing crops, scales and turns the scan; this undoes it (:meth:`to_file`) and does it
+    again (:meth:`to_page`). Everything that shows or stores coordinates in the file's pixels (the
+    evaluation, test cases, the correction pad, training samples) goes through here, so the
+    arithmetic of the turn is written once."""
 
-    def point(self, p) -> tuple[float, float]:
-        """A working-image point in original pixels, rounded to 0.1."""
+    def __init__(self, width: int, height: int, rotation: int = 0, scale: float = 1.0, origin: tuple[float, float] = (0.0, 0.0)):
+        """The working page's size, then how it was made: the clockwise quarter turn applied after
+        the crop, the scale (page / cropped file) and the crop's top-left corner in the file."""
+        self.rot = int(rotation or 0) % 360
+        self.W0, self.H0 = (height, width) if self.rot in (90, 270) else (width, height)  # size before the turn
+        self.s = scale or 1.0
+        self.ox, self.oy = origin
+
+    @classmethod
+    def of_image(cls, info) -> "PageTransform":
+        """From a graph's :class:`~drawing_identifier.schema.ImageInfo` (crop as a box)."""
+        origin = (info.crop.x, info.crop.y) if info.crop else (0.0, 0.0)
+        return cls(info.width, info.height, info.rotation, info.scale, origin)
+
+    @classmethod
+    def of_page(cls, page) -> "PageTransform":
+        """From the database's :class:`~drawing_identifier.db.documents.PageRef` (crop as ``[x, y, w, h]``)."""
+        origin = (page.crop[0], page.crop[1]) if page.crop else (0.0, 0.0)
+        return cls(page.width, page.height, page.rotation, page.scale, origin)
+
+    def to_file(self, p) -> tuple[float, float]:
+        """A working-page point in the file's pixels, rounded to 0.1."""
         x, y = p
         if self.rot == 90:
             x, y = y, self.H0 - 1 - x
@@ -68,8 +86,8 @@ class _ToOriginal:
             x, y = self.W0 - 1 - y, x
         return (round(x / self.s + self.ox, 1), round(y / self.s + self.oy, 1))
 
-    def back(self, p) -> tuple[float, float]:
-        """An original-pixel point in the working image: :meth:`point` undone (crop, scale, then the turn)."""
+    def to_page(self, p) -> tuple[float, float]:
+        """A point in the file's pixels on the working page: :meth:`to_file` undone (crop, scale, then the turn)."""
         x, y = (p[0] - self.ox) * self.s, (p[1] - self.oy) * self.s
         if self.rot == 90:
             x, y = self.H0 - 1 - y, x
@@ -79,12 +97,12 @@ class _ToOriginal:
             x, y = y, self.W0 - 1 - x
         return (round(x, 2), round(y, 2))
 
-    def box(self, b):
-        """A working-image box in original pixels (the box round its four mapped corners)."""
+    def box_to_file(self, b):
+        """A working-page box in the file's pixels (the box round its four mapped corners)."""
         from .schema import BBox
 
         x0, y0, x1, y1 = b.xyxy
-        return BBox.from_points([self.point((x0, y0)), self.point((x1, y1)), self.point((x0, y1)), self.point((x1, y0))])
+        return BBox.from_points([self.to_file((x0, y0)), self.to_file((x1, y1)), self.to_file((x0, y1)), self.to_file((x1, y0))])
 
 
 # ------------------------------------------------------------ matching
@@ -131,20 +149,6 @@ def _box_iou_matrix(a, b) -> np.ndarray:
                 v = 0.3
             M[i, j] = v
     return M
-
-
-def cer(a: str, b: str) -> float:
-    """Character error rate of ``b`` against the reference ``a`` (edit distance / reference length)."""
-    a, b = a.strip(), b.strip()
-    if not a:
-        return 0.0 if not b else 1.0
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
-    return prev[-1] / len(a)
 
 
 @dataclass

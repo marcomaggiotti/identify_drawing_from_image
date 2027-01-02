@@ -12,7 +12,7 @@ import pytest
 from drawing_identifier import Orchestrator, load_config
 from drawing_identifier.schema import DiagramGraph
 from drawing_identifier.testcases import TestCaseStore
-from drawing_identifier.ui_diagram_case import DiagramToCase
+from drawing_identifier.ui_diagram_case import CaseForm, DiagramToCase
 from drawing_identifier.ui_diagram_view import DiagramSegments, Shown
 
 FORM = ("names", "label", "words", "egif", "filled", "draft", "pad", "info", "drafts", "msg")
@@ -143,7 +143,7 @@ class _Tab:
 
     def add(self, name, late=None):
         """*Add to the test case* was pressed."""
-        self.put(FORM, self.form.on_add(name, self.on["drafts"], self.on["draft"], *self.sent(late).values()))
+        self.put(FORM, self.form.on_add(name, CaseForm.of(self.on["drafts"], self.on["draft"], *self.sent(late).values())))
 
     def shows(self, index):
         """Everything on screen is diagram ``index``: the picture's segments and the form, which lists
@@ -218,11 +218,11 @@ def test_what_is_on_screen_is_left_alone_when_the_reading_is_the_same(tab):
     """While an analysis runs the form is filled in again and again: a word being typed, or a stroke
     being drawn, must not be replaced by the same form."""
     shown = Shown(tab.shown.image, tab.shown.graph.model_copy(deep=True), tab.shown.page_path, run=tab.shown.run)
-    _, out = tab.form.on_reading(shown, tab.on["drafts"], tab.on["draft"], *tab.sent().values())
+    _, out = tab.form.on_reading(shown, CaseForm.of(tab.on["drafts"], tab.on["draft"], *tab.sent().values()))
     out = dict(zip(FORM, out))
     assert all(out[k] == {} for k in ("label", "words", "egif", "pad", "info"))
     typing = {**tab.sent(), "words": "being typ"}
-    _, out = tab.form.on_reading(_read_again(tab.shown, words="read"), tab.on["drafts"], tab.on["draft"], *typing.values())
+    _, out = tab.form.on_reading(_read_again(tab.shown, words="read"), CaseForm.of(tab.on["drafts"], tab.on["draft"], *typing.values()))
     out = dict(zip(FORM, out))
     assert out["words"] == {} and out["draft"].fields["words"] == "being typ" and out["egif"] != {}
 

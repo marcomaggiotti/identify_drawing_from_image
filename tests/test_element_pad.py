@@ -61,5 +61,5 @@ def test_the_component_loads_the_built_script_and_keeps_its_root():
     with gr.Blocks():
         pad = ui_element_pad.element_pad(gr, elem_id="pad-x")
     assert pad.get_block_name() == "html" and "ElementPad.mount" in pad.js_on_load
-    assert ui_element_pad._bundle_url() in pad.head and "?v=" in ui_element_pad._bundle_url()
+    assert ui_element_pad.bundle_url() in pad.head and "?v=" in ui_element_pad.bundle_url()
     assert pad.html_template == ui_element_pad.TEMPLATE and "${" not in pad.html_template  # never redrawn over the pad

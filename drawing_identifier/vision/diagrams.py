@@ -169,14 +169,9 @@ def _outlines(sealed: np.ndarray, lh: float, p: DiagramParams) -> list[Box]:
     them split the inside into pieces too small for the hole test. A line of cursive has
     a ragged outer edge; a figure drawn round something does not.
     """
-    H, W = sealed.shape
-    n, lab, st, _ = cv2.connectedComponentsWithStats(sealed.astype(np.uint8), connectivity=8)
     out = []
-    for i in range(1, n):
-        x, y, w, h, a = st[i]
-        if h < p.min_height_lines * lh or w < p.min_width_lines * lh or w * h > p.max_page_frac * W * H:
-            continue
-        cs, _ = cv2.findContours((lab[y : y + h, x : x + w] == i).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for piece, (x, y, w, h), a in _figure_sized_blobs(sealed, lh, p):
+        cs, _ = cv2.findContours(piece.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         c = max(cs, key=cv2.contourArea)
         inside = cv2.contourArea(c)
         if inside < p.min_area_lines2 * lh * lh or inside < p.outline_solidity * cv2.contourArea(cv2.convexHull(c)):
@@ -193,18 +188,24 @@ def _open_outlines(sealed: np.ndarray, lh: float, p: DiagramParams) -> list[Box]
 
     A line of prose fills its box instead of running round it, and a bracket is too small.
     """
-    H, W = sealed.shape
-    n, lab, st, _ = cv2.connectedComponentsWithStats(sealed.astype(np.uint8), connectivity=8)
     out = []
-    for i in range(1, n):
-        x, y, w, h, a = st[i]
-        if h < p.min_height_lines * lh or w < p.min_width_lines * lh or w * h > p.max_page_frac * W * H:
-            continue
-        piece = lab[y : y + h, x : x + w] == i
+    for piece, (x, y, w, h), _ in _figure_sized_blobs(sealed, lh, p):
         band = max(2, int(round(p.open_band * min(w, h))))
         if _border_share(piece, band) >= p.open_on_border and _sides_covered(piece, band, p.frame_cover) >= 3:
             out.append((int(x), int(y), int(x + w), int(y + h)))
     return out
+
+
+def _figure_sized_blobs(sealed: np.ndarray, lh: float, p: DiagramParams):
+    """Each ink blob big enough to be a figure (some text lines high and wide) but not most of the
+    page: ``(its mask in its own box, (x, y, w, h), its ink area)``. Both outline tests start here."""
+    H, W = sealed.shape
+    n, lab, st, _ = cv2.connectedComponentsWithStats(sealed.astype(np.uint8), connectivity=8)
+    for i in range(1, n):
+        x, y, w, h, a = (int(v) for v in st[i])
+        if h < p.min_height_lines * lh or w < p.min_width_lines * lh or w * h > p.max_page_frac * W * H:
+            continue
+        yield lab[y : y + h, x : x + w] == i, (x, y, w, h), a
 
 
 def _border_share(piece: np.ndarray, band: int) -> float:

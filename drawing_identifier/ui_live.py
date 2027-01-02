@@ -177,3 +177,43 @@ def request_stop(session: str | None) -> bool:
         return False
     run.stop()
     return True
+
+
+def tab_of(request: Any) -> str | None:
+    """The browser tab a Gradio request comes from (its session hash); None without a browser (tests, the API)."""
+    return getattr(request, "session_hash", None)
+
+
+def run_in_tab(request: Any, progress: Any, title: str, work: Callable[[], Any], show: Callable[[LiveRun, bool], Any]):
+    """Run ``work`` in the background for the browser tab of ``request``, so that tab's Stop button ends it.
+
+    A generator for Gradio's generator handlers: it yields ``show(live, True)`` as soon as the run
+    starts (``True``: the first view, e.g. to bring the Steps tab to the front), then
+    ``show(live, False)`` each time a step finishes or a VLM wait changes, and *returns* the run once
+    it ended or was stopped (``live = yield from run_in_tab(...)``). The progress bar is titled
+    ``title``. The Analyse button, each step button and *Re-process it alone* all run through here,
+    so starting, registering for Stop and waiting are written once.
+    """
+    from .ui_progress import ProgressTracker
+
+    live = LiveRun(ProgressTracker(progress, title)).start(work)
+    with registered(tab_of(request), live):
+        yield show(live, True)
+        for _ in live.changes():
+            yield show(live, False)
+    return live
+
+
+def stop_handler(gr: Any) -> Callable[..., None]:
+    """The handler of a Stop button: stop the run of the browser tab it is pressed in, at its next
+    step; a toast says whether there was one. Gradio passes the request (its session hash names the tab)."""
+
+    def stop(request=None) -> None:
+        """Ask this tab's running analysis to stop; say so in a toast."""
+        if request_stop(tab_of(request)):
+            gr.Info("Stopping: the steps done so far stay in the Steps tab. A VLM or OCR call already running finishes first, in the background.")
+        else:
+            gr.Info("No analysis is running.")
+
+    stop.__annotations__["request"] = gr.Request
+    return stop

@@ -333,7 +333,7 @@ def test_diagram_view_adds_a_diagram_to_a_case(tmp_path):
 
     from drawing_identifier.agents import Orchestrator
     from drawing_identifier.config import load_config
-    from drawing_identifier.ui_diagram_case import DiagramToCase
+    from drawing_identifier.ui_diagram_case import CaseForm, DiagramToCase
     from drawing_identifier.ui_diagram_view import Shown
 
     cfg = tmp_path / "c.yaml"
@@ -342,7 +342,7 @@ def test_diagram_view_adds_a_diagram_to_a_case(tmp_path):
     shown = Shown(res.context.image, res.graph, EXAMPLE)
     gr = _FakeGr()
     form = DiagramToCase(gr, str(cfg))
-    names, label, words, egif, filled, draft, drawing, info, drafts, msg = form.on_pick(shown, None, None, None, "", "", "", "", 1)
+    names, label, words, egif, filled, draft, drawing, info, drafts, msg = form.on_pick(shown, CaseForm.of(None, None, None, "", "", "", ""), 1)
     d = res.graph.diagrams[1]  # the one with an oval
     assert label == d["id"] and label in msg and draft.view().k > 1
     sources = [e["source"] for e in json.loads(drawing)["elements"]]  # the app's lines and ovals are on the pad
@@ -351,20 +351,20 @@ def test_diagram_view_adds_a_diagram_to_a_case(tmp_path):
     assert rot in (90, 270) and draft.rotation == rot  # the page is on its side: the pad shows the diagram upright
     v = draft.view()
     assert v.shown_size == v.size[::-1]  # turned: width and height swapped
-    out = form.on_add("my page", drafts, draft, drawing, label, "man disgraced", "", filled)
+    out = form.on_add("my page", CaseForm.of(drafts, draft, drawing, label, "man disgraced", "", filled))
     cases, msg = out[0], out[-1]
     assert cases["value"] == "my-page" and "Created the test case **my-page**" in msg
     case = TestCaseStore(tmp_path / "cases").load("my-page")
     assert case.diagrams[0].label == d["id"] and case.diagrams[0].text == "man disgraced" and len(case.diagrams[0].lines) == len(draft.lines())
     assert len(case.diagrams[0].ovals) == len(d.get("shape_ids", [])) and case.rotation == rot  # the case shows the page upright too
-    msg = form.on_add("my-page", out[-2], out[5], None, "", "man", "", out[4])[-1]  # the same diagram again: replaced
+    msg = form.on_add("my-page", CaseForm.of(out[-2], out[5], None, "", "man", "", out[4]))[-1]  # the same diagram again: replaced
     assert "Added to **my-page**" in msg and len(TestCaseStore(tmp_path / "cases").load("my-page").diagrams) == 1
     other = tmp_path / "other.png"
     cv2.imwrite(str(other), cv2.imread(EXAMPLE)[:300])
     TestCaseStore(tmp_path / "cases").create("other", other)
-    form.on_add("other", drafts, draft, None, "", "", "", filled)
+    form.on_add("other", CaseForm.of(drafts, draft, None, "", "", "", filled))
     assert "another page" in gr.warned
-    form.on_add("x", None, None, None, "", "", "", "")
+    form.on_add("x", CaseForm.of(None, None, None, "", "", "", ""))
     assert "pick a diagram" in gr.warned
 
 

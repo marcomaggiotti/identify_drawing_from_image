@@ -801,7 +801,7 @@ The code follows the rules of Robert C. Martin's *Clean Code*:
 * **Few arguments.** Long argument lists became objects:
   * training options: `VLMTrainingOptions`, `OCRTraining`, `DetectorTraining`, `TesseractTraining`;
   * the Benchmark tab's inputs: `_Form`;
-  * the Analyse tab's choices: `_AnalyseChoices`.
+  * the Analyse tab's choices: `AnalyseChoices` (in `ui_analysis.py`).
 * **No duplication.** Shared helpers are written once (for example `drop_dangling_references` and `ui_components.Components`).
 
 | Measure | Before | After |
@@ -858,6 +858,49 @@ Most functions that still take more than 6 arguments are either Gradio event han
 * consensus votes and VLM answer parsing;
 * test-case comparisons.
 
+### Third pass: *The Pragmatic Programmer*, *A Philosophy of Software Design*, *Refactoring*, *Clean Code*
+
+This pass looked for what the first two left. What each book pointed at, and what changed:
+
+* ***A Philosophy of Software Design* (deep modules, information hiding).** 17 helpers named as private (`_…`) were used by other modules, most through imports hidden inside functions to dodge circular imports. Each became a deliberate, documented interface in the module that owns the knowledge:
+  * `ui_analysis.py` is new: what the Analyse tab *does* (its choices, the config, running the analysis, filling every view), apart from `ui.py`, which only lays the tab out. The step-by-step panel and *Re-process it alone* now import it at the top instead of reaching into `ui.py`.
+  * `ui_live.run_in_tab` runs work in the background for one browser tab, so that tab's Stop button ends it. Analyse, each step button and *Re-process it alone* each repeated this start / register-for-Stop / yield-while-running loop; now they call it. The pass-through `_registered` is gone.
+  * `evaluation.PageTransform`: the one place that maps the working page to the file's pixels and back (`to_file`, `to_page`, `box_to_file`). The database had a third copy of the same turn/scale/crop arithmetic (`page_to_original`), which now delegates to it.
+  * `vision.topology.attach_endpoints`, `testcases.found.found_shape` / `found_line` / `found_text`, `synthetic.dataset.yolo_lines`, `progress.stop_event`, `ui_element_pad.bundle_url`: the helpers other modules needed, now public, with their index or internals still hidden.
+* ***The Pragmatic Programmer* (DRY: one place for each piece of knowledge; orthogonality).**
+  * "The part of a graph that is one diagram" was in the *database* package, so the test cases, training samples and editor all depended on `db`. It is now `DiagramGraph.part` / `DiagramGraph.diagram_part`.
+  * "The EGIF of one diagram", written three times with its `try/except`, is now `eg.diagram_egif`.
+  * The edit distance had two copies. `evaluation.cer` is now the one in `transcription.metrics`.
+  * The safe-file-name rule and the page stem had two copies. Both are now in `file_names.py`, so a diagram downloaded and saved as a training sample gets the same name.
+  * The two outline tests of the diagram finder shared their blob loop. It is now `_figure_sized_blobs`.
+* ***Refactoring* (named refactorings, one at a time, behaviour kept).**
+  * *Move Function*: the Analyse logic went into `ui_analysis.py`, the graph parts into `schema.py`, and `diagram_egif` into `eg.py`.
+  * *Introduce Parameter Object*: the test-case form's seven values, which travelled together through four handlers (a data clump), are `ui_diagram_case.CaseForm`.
+  * *Extract Function* / *Extract Class*:
+    * `graph_from_draft` is split into `_Corrections` (what each pad element becomes) and `_replace_segments`;
+    * `HuggingFaceBackend._load` is split from `_load_weights`;
+    * `build_app` is split from `_connect_diagrams_tab`, and `_analyse_controls` from `_analysis_options`.
+  * *Remove Dead Code*: a `HELP` text in `ui_stepwise.py` was defined twice; the first one was never used.
+* ***Clean Code*.** Names say what things are (`PageTransform.to_page` instead of `back`; `found_text`). Every new function has a docstring that says what it does and why.
+
+| Measure (same script before and after this pass) | Before | After |
+|---|---|---|
+| Private (`_…`) names imported by other modules | 17 | 0 |
+| Copies of the page ↔ file coordinate arithmetic | 3 | 1 |
+| Copies of "the EGIF of one diagram" | 3 | 1 |
+| Repeated 6-line code blocks (not counting import lists) | 6 | 0 |
+| Functions longer than 40 lines | 8 | 4 (UI layouts and the default workflow's table) |
+
+**Behaviour is unchanged.** These outputs are the same, with timings left out, before and after this pass:
+* the full analysis of every example page;
+* the step notebook's text;
+* the diagrams as the test cases see them;
+* the DOT, Mermaid and text descriptions;
+* every diagram's training sample;
+* a synthetic page.
+
+The test suite passes and the web UI was checked in a browser. The one visible difference is in what `diagram_name` returns: it is now safe as a file name (`logic_III_D2` instead of `logic III_D2`). The downloaded file already had that name.
+
 ## Project layout
 
 ```
@@ -880,10 +923,10 @@ drawing_identifier/
                  editor.py (+ ui_element_editor.py, ui_element_pad.py): the test case editor: the diagram's elements as the drawing pad edits them, and the turn
                  legend.py: the elements' colours and names in words
   eg.py          existential-graph interpreter (EGIF + first-order logic)   workflow.py  editable agent workflow
-  ui.py (Analyse tab), ui_bench.py (Benchmark), ui_database.py (Database), ui_testcases.py (Test cases), ui_agents.py (Agents), ui_workflow.py + resources/workflow_editor.* (Workflow),
+  ui.py (the Analyse tab's layout), ui_analysis.py (what Analyse does: its choices, running it, every result view), ui_live.py (a run in the background the Stop button can end), ui_bench.py (Benchmark), ui_database.py (Database), ui_testcases.py (Test cases), ui_agents.py (Agents), ui_workflow.py + resources/workflow_editor.* (Workflow),
   ui_diagram_view.py (a picked diagram, its segments and the values of the one clicked), ui_diagram_case.py (its "Add to a test case" form), ui_element_pad.py (the drawing pad: React, in frontend/element_pad), ui_uploads.py (Windows: a file being sent is never overwritten),
   ui_vlm.py (VLM readings panel), ui_progress.py (progress bar), ui_components.py (shared component bag)
-  progress.py    progress events   step_tools.py  the tools and settings shown for each workflow step
+  progress.py    progress events   step_tools.py  the tools and settings shown for each workflow step   file_names.py  how files saved for a diagram are named
 configs/example.yaml   examples/images   testcases/ (your marked pages)   scripts/download_fonts.py   tests/
 ```
 

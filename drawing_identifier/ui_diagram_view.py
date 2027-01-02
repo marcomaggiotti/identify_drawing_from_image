@@ -69,7 +69,7 @@ class Shown:
 class DiagramSegments:
     """The handlers of the diagram view. ``gr`` is the Gradio module, ``v`` the result views."""
 
-    # what the Analyse button sets after the other result views (in ui._ResultViews.OUTPUTS); the change
+    # what the Analyse button sets after the other result views (in ui_analysis.OUTPUTS); the change
     # of ``shown`` then opens a diagram
     ANALYSIS_OUTPUTS = ("segment_info", "shown", "picked")
     # what opening a diagram changes
